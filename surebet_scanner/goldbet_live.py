@@ -1,0 +1,1839 @@
+"""Goldbet 라이브 보드를 설치된 Microsoft Edge에서 읽어 Quote 로 넘긴다.
+
+라이브 페이지에서 종목별 getOverviewLive 의 leo 를 읽는다.
+개요에 스프레드가 없는 경기만 getDetailsEventLive 로 보충한다.
+결과는 parse_goldbet 이 읽는 goldbet-live 항목이다.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import queue
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from .board import QuoteBoard
+from .goldbet import parse_goldbet
+from .models import LINE_QUANT, ODDS_QUANT, PERIODS, SPORTS, parse_decimal
+
+logger = logging.getLogger("surebet")
+RAW_LOG_PATH = Path("logs") / "goldbet.log"
+_raw_lock = threading.Lock()
+_raw_logger: logging.Logger | None = None
+
+HOME_URL = "https://www.goldbet.it/"
+LIVE_URL = "https://www.goldbet.it/scommesse/live"
+OVERVIEW_IDS = (1, 2, 5)
+OVERVIEW_PAUSE = 1
+DETAIL_BATCH = 20
+DETAIL_REFRESH = timedelta(seconds=4)
+REOPEN_PAUSE = 2
+
+CLICK_STARS = (
+    "document.querySelectorAll('.row--teams_live_star.material-icons')"
+    ".forEach(el => el.click());"
+)
+CLICK_PREFERITI = (
+    "Array.from(document.getElementsByClassName('item__description accapoText'))"
+    ".find(el => el.innerText.trim().toLowerCase() === 'preferiti')?.click();"
+)
+FETCH_OVERVIEWS = """
+async (ids) => {
+  const headers = {
+    "accept": "application/json, text/plain, */*",
+    "accept-language": "en-US,en;q=0.9",
+    "content-type": "application/json",
+    "x-acceptconsent": "true",
+    "x-brand": "1",
+    "x-idcanale": "1",
+    "x-verticale": "8"
+  };
+  const out = [];
+  await Promise.all(ids.map(async (id) => {
+    const url = "https://www.goldbet.it/api/sport/live/getOverviewLive?idDiscipline="
+      + id + "&idTab=0&isFromUser=false";
+    try {
+      const res = await fetch(url, {headers, method: "GET", credentials: "include"});
+      out.push({id: String(id), ok: res.ok, body: await res.text()});
+    } catch (err) {
+      out.push({id: String(id), ok: false, body: ""});
+    }
+  }));
+  return out;
+}
+"""
+FETCH_DETAILS = """
+async (jobs) => {
+  const headers = {
+    "accept": "application/json, text/plain, */*",
+    "accept-language": "en-US,en;q=0.9",
+    "content-type": "application/json",
+    "x-acceptconsent": "true",
+    "x-brand": "1",
+    "x-idcanale": "1",
+    "x-verticale": "8"
+  };
+  const out = [];
+  await Promise.all(jobs.map(async (job) => {
+    const url = "https://www.goldbet.it/api/sport/live/getDetailsEventLive/"
+      + job.sid + "/" + job.eid;
+    try {
+      const res = await fetch(url, {headers, method: "GET", credentials: "include"});
+      out.push({eid: String(job.eid), ok: res.ok, body: await res.text()});
+    } catch (err) {
+      out.push({eid: String(job.eid), ok: false, body: ""});
+    }
+  }));
+  return out;
+}
+"""
+
+_SPORT_BY_NAME = {"calcio": "Soccer", "basket": "Basketball", "tennis": "Tennis"}
+_SPORT_BY_SID = {"1": "Soccer", "2": "Basketball", "5": "Tennis"}
+_NAME_SPLIT = re.compile(r"\s+(?:-|–|—|vs\.?|v)\s+", re.IGNORECASE)
+_DROP_MARKET = re.compile(
+    r"entrambe|both\s+teams|\bbtts\b|"
+    r"goal\s*/\s*no\s*goal|gol\s*/\s*no\s*gol|corner|calci\s+d.angolo|"
+    r"cartell|ammoniz|marcatore|player|assist",
+    re.IGNORECASE,
+)
+_DOUBLE = re.compile(r"doppia\s+chance|double\s+chance", re.IGNORECASE)
+_TEAM_TOTAL = re.compile(r"squadra|team\s+total|home\s+total|away\s+total", re.IGNORECASE)
+_HOME_TEAM = re.compile(r"\bcasa\b|\bhome\b", re.IGNORECASE)
+_AWAY_TEAM = re.compile(r"\bospite\b|\baway\b", re.IGNORECASE)
+_HAND = re.compile(r"\bhand\b", re.IGNORECASE)
+_THREE_WAY = re.compile(r"1\s*x\s*2", re.IGNORECASE)
+_DNB = re.compile(r"\bdnb\b|draw\s+no\s+bet", re.IGNORECASE)
+_MONEY = re.compile(
+    r"1\s*x\s*2|esito\s+finale|money\s*line|match\s+winner|"
+    r"vincitore(?:\s+incontro)?|vincente\s+incontro|"
+    r"vincente\s*\([^)]*ritiro[^)]*\)\s*set\b|"
+    r"testa\s+a\s+testa|head\s+to\s+head",
+    re.IGNORECASE,
+)
+_SET_WINNER = re.compile(r"vincente\s*\([^)]*ritiro[^)]*\)\s*set\b", re.IGNORECASE)
+_TOTAL = re.compile(r"under\s*/\s*over|over\s*/\s*under|\bu\s*/\s*o\b|\btotal(?:e|i)?\b", re.IGNORECASE)
+_SPREAD = re.compile(r"handicap|\bspread\b|\bhcp\b", re.IGNORECASE)
+_SKIP_PERIOD = re.compile(
+    r"supplement|overtime|\bot\b|corner|d'angolo|cartell|ammoniz",
+    re.IGNORECASE,
+)
+_PERIOD_RULES = tuple(
+    (name, re.compile(pattern, re.IGNORECASE))
+    for name, pattern in (
+        ("Q1", r"1\s*(?:st|°|º)?\s*(?:quarto|quarter)|primo\s+quarto|first\s+quarter|\bq1\b"),
+        ("Q2", r"2\s*(?:nd|°|º)?\s*(?:quarto|quarter)|secondo\s+quarto|second\s+quarter|\bq2\b"),
+        ("Q3", r"3\s*(?:rd|°|º)?\s*(?:quarto|quarter)|terzo\s+quarto|third\s+quarter|\bq3\b"),
+        ("Q4", r"4\s*(?:th|°|º)?\s*(?:quarto|quarter)|quarto\s+quarto|fourth\s+quarter|\bq4\b"),
+        ("1H", r"1\s*(?:st|°|º)?\s*tempo|1\s*°\s*t\b|primo\s+tempo|1st\s+half|first\s+half|\b1h\b"),
+        ("2H", r"2\s*(?:nd|°|º)?\s*tempo|secondo\s+tempo|2nd\s+half|second\s+half|\b2h\b"),
+        ("Set1", r"1\s*(?:st|°|º)?\s*set|primo\s+set|first\s+set|set\s*1"),
+        ("Set2", r"2\s*(?:nd|°|º)?\s*set|secondo\s+set|second\s+set|set\s*2"),
+        ("Set3", r"3\s*(?:rd|°|º)?\s*set|terzo\s+set|third\s+set|set\s*3"),
+        ("Set4", r"4\s*(?:th|°|º)?\s*set|quarto\s+set|fourth\s+set|set\s*4"),
+        ("Set5", r"5\s*(?:th|°|º)?\s*set|quinto\s+set|fifth\s+set|set\s*5"),
+    )
+)
+_MONEY_SIDE = {
+    "1": "1",
+    "casa": "1",
+    "home": "1",
+    "x": "X",
+    "pareggio": "X",
+    "draw": "X",
+    "2": "2",
+    "ospite": "2",
+    "away": "2",
+    "trasferta": "2",
+}
+_DC_SIDE = {"1x": "1X", "x2": "X2", "12": "12"}
+_TOTAL_SIDE = {
+    "over": "Over",
+    "piu": "Over",
+    "più": "Over",
+    "under": "Under",
+    "meno": "Under",
+}
+_SPREAD_SIDE = {
+    "1": "Home",
+    "casa": "Home",
+    "home": "Home",
+    "2": "Away",
+    "ospite": "Away",
+    "away": "Away",
+    "trasferta": "Away",
+}
+
+
+@dataclass
+class LiveEvent:
+    sport: str
+    sid: str
+    event_id: str
+    league: str
+    home: str
+    away: str
+    score: str = ""
+    list_items: list[dict] = field(default_factory=list)
+    detail_items: list[dict] | None = None
+    detail_at: datetime | None = None
+    aams_id: str = ""
+    tournament_id: str = ""
+    event_name: str = ""
+    sport_name: str = ""
+    first_team: str = ""
+    second_team: str = ""
+
+
+@dataclass
+class LeoParse:
+    events: list[LiveEvent]
+    unknown_labels: list[str]
+    bad_names: list[str]
+
+
+def split_event_name(name: str) -> tuple[str, str] | None:
+    parts = [part.strip() for part in _NAME_SPLIT.split(str(name or "").strip()) if part.strip()]
+    if len(parts) != 2:
+        return None
+    return parts[0], parts[1]
+
+
+def parse_leo(payload: object) -> LeoParse:
+    rows = payload.get("leo") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return LeoParse([], [], [])
+    events: list[LiveEvent] = []
+    unknown: list[str] = []
+    bad_names: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        sport_name = str(row.get("snm") or "").casefold()
+        sport = _SPORT_BY_NAME.get(sport_name)
+        if sport is None:
+            continue
+        sid = str(row.get("sid") or "")
+        if _SPORT_BY_SID.get(sid) != sport:
+            continue
+        event_id = str(row.get("eid") or "")
+        raw_name = str(row.get("enm") or "")
+        names = split_event_name(raw_name)
+        if names is None or not event_id:
+            bad_names.append(raw_name or event_id or "(empty)")
+            continue
+        event = LiveEvent(
+            sport=sport,
+            sid=sid,
+            event_id=event_id,
+            league=str(row.get("tdsc") or ""),
+            home=names[0],
+            away=names[1],
+            score=_score_text(row),
+            **_event_facts(row, names[0], names[1]),
+        )
+        items, labels = markets_to_items(row.get("mktWbG"), event)
+        event.list_items = items
+        events.append(event)
+        unknown.extend(labels)
+    return LeoParse(events, unknown, bad_names)
+
+
+def apply_detail(event: LiveEvent, payload: object) -> tuple[str, list[dict], list[str]] | None:
+    if not isinstance(payload, dict) or "mktWbD" not in payload:
+        return None
+    nested = payload.get("event") if isinstance(payload.get("event"), dict) else {}
+    score = _score_text(payload) or _score_text(nested) or event.score
+    facts = _event_facts(payload, event.home, event.away)
+    scored = LiveEvent(
+        sport=event.sport,
+        sid=str(payload.get("sid") or event.sid),
+        event_id=str(payload.get("eid") or event.event_id),
+        league=str(payload.get("tdsc") or event.league),
+        home=event.home,
+        away=event.away,
+        score=score,
+        aams_id=facts["aams_id"] or event.aams_id,
+        tournament_id=facts["tournament_id"] or event.tournament_id,
+        event_name=facts["event_name"] or event.event_name,
+        sport_name=facts["sport_name"] or event.sport_name,
+        first_team=facts["first_team"] or event.first_team,
+        second_team=facts["second_team"] or event.second_team,
+    )
+    items, labels = markets_to_items(payload.get("mktWbD"), scored)
+    return score, items, labels
+
+
+def markets_to_items(container: object, event: LiveEvent) -> tuple[list[dict], list[str]]:
+    found: list[dict] = []
+    unknown: list[str] = []
+    seen: set[str] = set()
+
+    def push_unknown(label: str) -> None:
+        if label and label not in seen:
+            seen.add(label)
+            unknown.append(label)
+
+    for market in _market_nodes(container):
+        name = str(market.get("mn") or "").strip()
+        kind = _market_kind(name)
+        if kind is None and event.sport == "Basketball" and _DNB.search(name):
+            kind = "money"
+        if kind is None:
+            push_unknown(name or "(empty)")
+            continue
+        if kind == "drop":
+            continue
+        if kind == "money" and event.sport == "Basketball" and _THREE_WAY.search(name):
+            continue
+        for line, selections, group_key in _selection_groups(market):
+            period = _period_of(name, selections, group_key)
+            if period is None:
+                push_unknown(name)
+                continue
+            if kind == "double":
+                if event.sport != "Soccer" or period != "FT":
+                    continue
+                rows = _double_rows(selections, push_unknown, name)
+            elif kind in {"home_total", "away_total"}:
+                soccer_team = event.sport == "Soccer" and period in {"FT", "1H"}
+                basketball_team = event.sport == "Basketball" and period == "FT"
+                if not soccer_team and not basketball_team:
+                    continue
+                rows = _team_total_rows(kind, line, selections, push_unknown, name)
+            else:
+                rows = _rows_for_group(kind, line, selections, push_unknown, name)
+            for outcome, odds, pick in rows:
+                found.append(_item(event, period, outcome, odds, _line_scope(name), name, pick))
+    return _drop_tennis_collisions(found, event.sport), unknown
+
+
+def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
+    _step(session.goto, HOME_URL)
+    if source.stopped():
+        return
+    while not source.stopped() and not _step(session.goto, LIVE_URL):
+        source._stop.wait(1)
+    while not source.stopped():
+        source.refresh_overview(session)
+        if source.stopped():
+            return
+        source.refresh_missing_spreads(session)
+        if source.stopped():
+            return
+        sleep(session, OVERVIEW_PAUSE)
+
+
+def _step(action, *args) -> bool:
+    try:
+        action(*args)
+        return True
+    except Exception:
+        logger.warning("goldbet 페이지 동작 실패")
+        return False
+
+
+def run_browser(source: "GoldbetLiveSource") -> None:
+    """스캐너가 멈출 때까지 Edge를 유지한다. 수집이 끊기면 프로세스는 두고 다시 붙는다."""
+    session = None
+    try:
+        while not source.stopped():
+            try:
+                if session is None or not session.process_alive():
+                    if session is not None:
+                        session.close()
+                        session = None
+                    session = CdpSession(source.proxy, source.ingest_leo)
+                    session.open()
+                else:
+                    session.reconnect()
+                run_session(source, session, source.sleep_with_odds)
+            except FileNotFoundError:
+                logger.warning("edge 가 없어 goldbet 라이브를 시작하지 않는다")
+                source.mark_failed()
+                return
+            except ProxyAuthError as exc:
+                logger.warning("goldbet 프록시를 열지 못한다: %s", exc)
+                source.mark_failed()
+                return
+            except Exception:
+                logger.exception("goldbet 수집이 멈췄다")
+                source.mark_failed()
+                if session is not None:
+                    session.drop_sockets()
+                if not source.stopped():
+                    source._stop.wait(REOPEN_PAUSE)
+    finally:
+        if session is not None:
+            session.close()
+
+
+class ProxyAuthError(Exception):
+    pass
+
+
+_BACKGROUND = """
+importScripts("config.js");
+
+chrome.proxy.settings.set({
+  value: {
+    mode: "fixed_servers",
+    rules: {
+      singleProxy: {
+        scheme: PROXY_CONFIG.scheme,
+        host: PROXY_CONFIG.host,
+        port: PROXY_CONFIG.port
+      }
+    }
+  },
+  scope: "regular"
+});
+""".strip()
+
+_AUTH_LISTENER = """
+chrome.webRequest.onAuthRequired.addListener(
+  (details) => {
+    if (!details.isProxy) {
+      return {};
+    }
+    return {
+      authCredentials: {
+        username: PROXY_CONFIG.username,
+        password: PROXY_CONFIG.password
+      }
+    };
+  },
+  {urls: ["<all_urls>"]},
+  ["blocking"]
+);
+""".strip()
+
+
+def chrome_proxy_scheme(scheme: str) -> str:
+    folded = (scheme or "http").casefold()
+    if folded in {"http", "https"}:
+        return "http"
+    if folded == "socks5h":
+        return "socks5"
+    if folded in {"socks5", "socks4"}:
+        return folded
+    raise ProxyAuthError("지원하지 않는 프록시 스킴")
+
+
+def proxy_extension_config(proxy: str) -> dict:
+    text = proxy.strip()
+    parsed = urlparse(text if "://" in text else f"http://{text}")
+    if not parsed.hostname or not parsed.port:
+        raise ProxyAuthError("프록시 포트가 없다")
+    return {
+        "scheme": chrome_proxy_scheme(parsed.scheme or "http"),
+        "host": parsed.hostname,
+        "port": parsed.port,
+        "username": unquote(parsed.username) if parsed.username else "",
+        "password": unquote(parsed.password) if parsed.password else "",
+    }
+
+
+def write_proxy_extension(proxy: str, folder: Path) -> Path:
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    config = proxy_extension_config(proxy)
+    manifest = {
+        "manifest_version": 3,
+        "name": "Goldbet proxy",
+        "version": "1.0",
+        "permissions": ["proxy", "webRequest", "webRequestAuthProvider"],
+        "host_permissions": ["<all_urls>"],
+        "background": {"service_worker": "background.js"},
+    }
+    script = _BACKGROUND
+    if config["username"] or config["password"]:
+        script = f"{script}\n\n{_AUTH_LISTENER}\n"
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (folder / "config.js").write_text(
+        "const PROXY_CONFIG = " + json.dumps(config, ensure_ascii=False) + ";\n",
+        encoding="utf-8",
+    )
+    (folder / "background.js").write_text(script + "\n", encoding="utf-8")
+    return folder
+
+
+def edge_launch_args(
+    port: int,
+    cache_root: Path,
+    profile: Path,
+    extension_dir: Path | None = None,
+) -> list[str]:
+    """Edge 실행 인자. 프로필은 임시 디렉터리 하나다."""
+    root = Path(cache_root)
+    args = [
+        f"--remote-debugging-port={port}",
+        "--remote-allow-origins=*",
+        f"--explicitly-allowed-ports={port + 2}",
+    ]
+    if extension_dir is None:
+        args.append("--bwsi")
+    args.extend(
+        [
+            "--no-first-run",
+            f"--media-cache-dir={root / 'Data' / 'media'}",
+            f"--disk-cache-dir={root / 'Data' / 'cache'}",
+            "--disable-default-apps",
+            "--no-default-browser-check",
+            "--disable-breakpad",
+            "--disable-features=DisableLoadExtensionCommandLineSwitch",
+            "--window-size=1500,900",
+            f"--user-data-dir={Path(profile)}",
+        ]
+    )
+    if extension_dir is not None:
+        folder = str(Path(extension_dir))
+        args.append(f"--disable-extensions-except={folder}")
+        args.append(f"--load-extension={folder}")
+    return args
+
+
+def _browser_from_file(name: str) -> Path | None:
+    path = Path.cwd() / name
+    if not path.is_file():
+        return None
+    lines = path.read_text(encoding="utf-8").strip().splitlines()
+    if not lines:
+        return None
+    candidate = Path(lines[0].strip().strip('"'))
+    return candidate if candidate.is_file() else None
+
+
+def find_edge() -> Path | None:
+    for name in ("Edge.txt", "chromePath.txt"):
+        found = _browser_from_file(name)
+        if found is not None:
+            return found
+    candidates = [
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    found = shutil.which("msedge")
+    return Path(found) if found else None
+
+
+def leo_payload(body: str) -> dict | None:
+    """JSON object that carries a ``leo`` list, or ``None``."""
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if isinstance(payload, dict) and isinstance(payload.get("leo"), list):
+        return payload
+    return None
+
+
+def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
+    """받은 Goldbet 본문만 파일에 남긴다. 프록시와 쿠키는 넣지 않는다."""
+    record = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "kind": kind,
+        "url": url,
+        "status": status,
+        "body": body,
+    }
+    line = json.dumps(record, ensure_ascii=False, default=str)
+    _raw_file_logger().info(line)
+
+
+def _raw_file_logger() -> logging.Logger:
+    global _raw_logger
+    with _raw_lock:
+        if _raw_logger is not None:
+            return _raw_logger
+        RAW_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        raw = logging.getLogger("surebet.goldbet.raw")
+        raw.setLevel(logging.INFO)
+        raw.propagate = False
+        handler = logging.FileHandler(RAW_LOG_PATH, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        raw.addHandler(handler)
+        _raw_logger = raw
+        return raw
+
+
+def _reset_raw_logger() -> None:
+    global _raw_logger
+    with _raw_lock:
+        if _raw_logger is None:
+            return
+        for handler in list(_raw_logger.handlers):
+            handler.close()
+            _raw_logger.removeHandler(handler)
+        _raw_logger = None
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _get_json(port: int, path: str) -> object:
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
+    with urllib.request.urlopen(request, timeout=2) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+class CdpConnection:
+    """One DevTools websocket. ``call`` sends a command and waits for its result."""
+
+    def __init__(self, ws_url: str):
+        self._sock, self._buffer = _open_websocket(ws_url)
+        self._write = threading.Lock()
+        self._wait = threading.Condition()
+        self._pending: dict[int, dict] = {}
+        self._next = 0
+        self._dom_lock = threading.Lock()
+        self._dom_count = 0
+        self._events: queue.Queue = queue.Queue()
+        self.on_event = None
+        self._closed = False
+        self._reader = threading.Thread(target=self._read_loop, name="goldbet-cdp", daemon=True)
+        self._worker = threading.Thread(target=self._event_loop, name="goldbet-cdp-events", daemon=True)
+        self._reader.start()
+        self._worker.start()
+
+    @property
+    def dom_count(self) -> int:
+        with self._dom_lock:
+            return self._dom_count
+
+    def call(self, method: str, params: dict | None = None, timeout: float = 20) -> dict:
+        with self._wait:
+            self._next += 1
+            message_id = self._next
+            slot = {"ready": False, "result": None, "error": None}
+            self._pending[message_id] = slot
+        payload = {"id": message_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        self._send_text(json.dumps(payload))
+        deadline = time.monotonic() + timeout
+        with self._wait:
+            while not slot["ready"]:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._pending.pop(message_id, None)
+                    raise TimeoutError(method)
+                self._wait.wait(remaining)
+        if slot["error"] is not None:
+            raise RuntimeError(str(slot["error"]))
+        result = slot["result"]
+        return result if isinstance(result, dict) else {}
+
+    def close(self) -> None:
+        self._closed = True
+        self._events.put(None)
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+        with self._wait:
+            for slot in self._pending.values():
+                slot["error"] = "closed"
+                slot["ready"] = True
+            self._wait.notify_all()
+
+    def _send_text(self, text: str) -> None:
+        data = text.encode("utf-8")
+        header = bytearray([0x81])
+        size = len(data)
+        if size < 126:
+            header.append(0x80 | size)
+        elif size < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", size))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", size))
+        mask = os.urandom(4)
+        header.extend(mask)
+        masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(data))
+        with self._write:
+            self._sock.sendall(bytes(header) + masked)
+
+    def _recv_exact(self, size: int) -> bytes:
+        while len(self._buffer) < size:
+            chunk = self._sock.recv(max(4096, size - len(self._buffer)))
+            if not chunk:
+                raise ConnectionError("closed")
+            self._buffer += chunk
+        data = self._buffer[:size]
+        self._buffer = self._buffer[size:]
+        return data
+
+    def _read_frame(self) -> tuple[int, int, bytes]:
+        header = self._recv_exact(2)
+        fin = header[0] & 0x80
+        opcode = header[0] & 0x0F
+        length = header[1] & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", self._recv_exact(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", self._recv_exact(8))[0]
+        mask = self._recv_exact(4) if header[1] & 0x80 else b""
+        payload = self._recv_exact(length) if length else b""
+        if mask:
+            payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+        return fin, opcode, payload
+
+    def _read_loop(self) -> None:
+        try:
+            while not self._closed:
+                pieces = []
+                opcode = 0
+                while True:
+                    fin, frame_opcode, payload = self._read_frame()
+                    if frame_opcode == 8:
+                        return
+                    if frame_opcode == 9:
+                        self._send_pong(payload)
+                        continue
+                    if frame_opcode == 10:
+                        continue
+                    if frame_opcode in {0, 1}:
+                        if frame_opcode == 1:
+                            opcode = 1
+                        pieces.append(payload)
+                        if fin:
+                            break
+                if opcode == 1 and pieces:
+                    self._dispatch(b"".join(pieces).decode("utf-8", "replace"))
+        except Exception:
+            if not self._closed:
+                self.close()
+
+    def _send_pong(self, payload: bytes) -> None:
+        header = bytearray([0x8A])
+        size = len(payload)
+        if size < 126:
+            header.append(0x80 | size)
+        else:
+            return
+        mask = os.urandom(4)
+        header.extend(mask)
+        masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+        with self._write:
+            try:
+                self._sock.sendall(bytes(header) + masked)
+            except OSError:
+                pass
+
+    def _dispatch(self, text: str) -> None:
+        try:
+            message = json.loads(text)
+        except json.JSONDecodeError:
+            return
+        if "id" in message:
+            with self._wait:
+                slot = self._pending.get(message["id"])
+                if slot is not None:
+                    if "error" in message:
+                        slot["error"] = message["error"]
+                    else:
+                        slot["result"] = message.get("result")
+                    slot["ready"] = True
+                    self._wait.notify_all()
+            return
+        method = message.get("method")
+        if not method:
+            return
+        if method == "Page.domContentEventFired":
+            with self._dom_lock:
+                self._dom_count += 1
+        self._events.put((method, message.get("params") or {}))
+
+    def _event_loop(self) -> None:
+        while True:
+            item = self._events.get()
+            if item is None:
+                return
+            handler = self.on_event
+            if handler is None:
+                continue
+            try:
+                handler(*item)
+            except Exception:
+                logger.warning("goldbet 페이지 동작 실패")
+
+
+def _open_websocket(ws_url: str) -> tuple[socket.socket, bytes]:
+    parsed = urlparse(ws_url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 80
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    sock = socket.create_connection((host, port), timeout=10)
+    key = base64.b64encode(os.urandom(16)).decode()
+    request = (
+        f"GET {path} HTTP/1.1\r\n"
+        f"Host: {host}:{port}\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        "\r\n"
+    )
+    sock.sendall(request.encode("ascii"))
+    response = b""
+    while b"\r\n\r\n" not in response:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise ConnectionError("websocket handshake")
+        response += chunk
+    head, _, extra = response.partition(b"\r\n\r\n")
+    status = head.split(b"\r\n", 1)[0]
+    if b" 101 " not in status:
+        raise ConnectionError(status.decode("utf-8", "replace"))
+    sock.settimeout(None)
+    return sock, extra
+
+
+def _json_response(params: dict) -> bool:
+    response = params.get("response") or {}
+    if "json" in str(response.get("mimeType") or "").casefold():
+        return True
+    headers = response.get("headers") or {}
+    if isinstance(headers, dict):
+        for key, value in headers.items():
+            if str(key).casefold() == "content-type" and "json" in str(value).casefold():
+                return True
+    return False
+
+
+class CdpSession:
+    def __init__(self, proxy: str, on_leo):
+        self.proxy = proxy
+        self._on_leo = on_leo
+        self._proc: subprocess.Popen | None = None
+        self._port: int | None = None
+        self._browser: CdpConnection | None = None
+        self._page: CdpConnection | None = None
+        self._extension_dir: Path | None = None
+
+    def open(self) -> None:
+        edge = find_edge()
+        if edge is None:
+            raise FileNotFoundError("msedge")
+        self._extension_dir = self._prepare_extension()
+        self._start_edge(edge)
+
+    def _prepare_extension(self) -> Path | None:
+        if not self.proxy:
+            return None
+        folder = Path(tempfile.mkdtemp(prefix="goldbet-proxy-"))
+        try:
+            write_proxy_extension(self.proxy, folder)
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        return folder
+
+    def process_alive(self) -> bool:
+        proc = self._proc
+        return proc is not None and proc.poll() is None
+
+    def reconnect(self) -> None:
+        """같은 Edge 프로세스의 페이지에 소켓만 다시 연다."""
+        self.drop_sockets()
+        port = self._port
+        if port is None or not self.process_alive():
+            raise RuntimeError("edge exited")
+        self._attach(port)
+
+    def _start_edge(self, edge: Path) -> None:
+        port = _free_port()
+        self._port = port
+        cache_root = Path.cwd() / "Chrome_data" / "BetDev"
+        for folder in (
+            cache_root / "Data" / "media",
+            cache_root / "Data" / "cache",
+        ):
+            folder.mkdir(parents=True, exist_ok=True)
+        profile = Path(tempfile.gettempdir()) / f"chrome-profile-{uuid.uuid4()}"
+        profile.mkdir(parents=True, exist_ok=True)
+        command = [str(edge), *edge_launch_args(port, cache_root, profile, self._extension_dir)]
+        self._proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._attach(port)
+
+    def _attach(self, port: int) -> None:
+        page_url = _page_socket(port, self._proc)
+        version = _get_json(port, "/json/version")
+        browser_url = version.get("webSocketDebuggerUrl") if isinstance(version, dict) else None
+        if not browser_url:
+            raise RuntimeError("cdp")
+        self._browser = CdpConnection(browser_url)
+        self._page = CdpConnection(page_url)
+        self._read_brands()
+        created = self._browser.call("Target.createTarget", {"url": "about:blank"})
+        target_id = str(created.get("targetId") or "")
+        if not target_id:
+            raise RuntimeError("cdp page")
+        self._close_other_targets(port, target_id)
+        blank_url = _target_socket(port, target_id, self._proc)
+        self._page.close()
+        self._page = CdpConnection(blank_url)
+        self._page.on_event = self._on_cdp_event
+        self._page.call("DOM.enable")
+        self._page.call("Network.enable")
+        self._page.call("Page.enable")
+        self._page.call("Console.enable")
+        self._browser.call("Target.setDiscoverTargets", {"discover": True})
+        self.goto(HOME_URL)
+
+    def _read_brands(self) -> None:
+        if self._brand_value() is None:
+            time.sleep(2)
+            self._brand_value()
+
+    def _brand_value(self):
+        try:
+            return self._evaluate(
+                "JSON.stringify(window.navigator.userAgentData && window.navigator.userAgentData.brands)"
+            )
+        except Exception:
+            return None
+
+    def _close_other_targets(self, port: int, target_id: str) -> None:
+        browser = self._browser
+        if browser is None:
+            raise RuntimeError("cdp")
+        targets = _get_json(port, "/json/list")
+        if not isinstance(targets, list):
+            return
+        for item in targets:
+            if not isinstance(item, dict):
+                continue
+            other = str(item.get("id") or "")
+            if item.get("type") != "page" or not other or other == target_id:
+                continue
+            try:
+                browser.call("Target.closeTarget", {"targetId": other})
+            except RuntimeError:
+                continue
+
+    def goto(self, url: str) -> None:
+        page = self._require_page()
+        before = page.dom_count
+        page.call("Page.navigate", {"url": url}, timeout=20)
+        deadline = time.monotonic() + 20
+        while page.dom_count == before:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("domContentEventFired")
+            time.sleep(0.05)
+
+    def click_stars(self) -> None:
+        self._evaluate(CLICK_STARS)
+
+    def click_preferiti(self) -> None:
+        self._evaluate(CLICK_PREFERITI)
+
+    def fetch_overviews(self, sport_ids: tuple[int, ...] | list[int]) -> list:
+        expression = f"({FETCH_OVERVIEWS})({json.dumps(list(sport_ids))})"
+        value = self._evaluate(expression, await_promise=True)
+        return value if isinstance(value, list) else []
+
+    def fetch_details(self, jobs: list[dict]) -> list:
+        expression = f"({FETCH_DETAILS})({json.dumps(jobs)})"
+        value = self._evaluate(expression, await_promise=True)
+        return value if isinstance(value, list) else []
+
+    def drop_sockets(self) -> None:
+        page = self._page
+        self._page = None
+        if page is not None:
+            page.close()
+        browser = self._browser
+        self._browser = None
+        if browser is not None:
+            browser.close()
+
+    def close(self) -> None:
+        self.drop_sockets()
+        proc = self._proc
+        self._proc = None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if self._extension_dir is not None:
+            shutil.rmtree(self._extension_dir, ignore_errors=True)
+            self._extension_dir = None
+
+    def _require_page(self) -> CdpConnection:
+        if self._page is None:
+            raise RuntimeError("cdp")
+        return self._page
+
+    def _evaluate(self, expression: str, await_promise: bool = False):
+        result = self._require_page().call(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "returnByValue": True,
+                "awaitPromise": await_promise,
+            },
+            timeout=20,
+        )
+        if result.get("exceptionDetails"):
+            raise RuntimeError("evaluate")
+        remote = result.get("result") or {}
+        if remote.get("subtype") == "error":
+            raise RuntimeError(remote.get("description") or "evaluate")
+        return remote.get("value")
+
+    def _on_cdp_event(self, method: str, params: dict) -> None:
+        if method != "Network.responseReceived" or not _json_response(params):
+            return
+        response = params.get("response") or {}
+        if _already_fetched(str(response.get("url") or "")):
+            return
+        request_id = params.get("requestId")
+        page = self._page
+        if not request_id or page is None:
+            return
+        try:
+            result = page.call("Network.getResponseBody", {"requestId": request_id}, timeout=10)
+            body = result.get("body") or ""
+            if result.get("base64Encoded"):
+                body = base64.b64decode(body).decode("utf-8", "replace")
+        except Exception:
+            return
+        payload = leo_payload(body)
+        if payload is not None:
+            response = params.get("response") or {}
+            status = response.get("status")
+            log_raw(
+                "leo",
+                payload,
+                url=str(response.get("url") or ""),
+                status=status if isinstance(status, int) else None,
+            )
+            self._on_leo(payload)
+
+
+def _already_fetched(url: str) -> bool:
+    return "getOverviewLive" in url or "getDetailsEventLive" in url
+
+
+def _overview_url(sport_id: str) -> str:
+    return (
+        "https://www.goldbet.it/api/sport/live/getOverviewLive"
+        f"?idDiscipline={sport_id}&idTab=0&isFromUser=false"
+    )
+
+
+def _has_spread(items: list[dict]) -> bool:
+    for item in items:
+        head = str(item.get("outcome") or "").split(" ", 1)[0].casefold()
+        if head in {"home", "away"}:
+            return True
+    return False
+
+
+def _has_money_pair(items: list[dict], period: str) -> bool:
+    sides = {
+        str(item.get("outcome") or "")
+        for item in items
+        if str(item.get("period") or "") == period and str(item.get("outcome") or "") in {"1", "2"}
+    }
+    return sides == {"1", "2"}
+
+
+def _needs_detail(event, now: datetime) -> bool:
+    if event.detail_at is not None and now - event.detail_at < DETAIL_REFRESH:
+        return False
+    if not _has_spread(event.list_items):
+        return True
+    if event.sport == "Basketball":
+        return not _has_money_pair(event.list_items, "FT")
+    if event.sport != "Tennis":
+        return False
+    if not _has_money_pair(event.list_items, "FT"):
+        return True
+    return not any(_has_money_pair(event.list_items, f"Set{number}") for number in range(1, 6))
+
+
+def _quote_key(item: dict) -> tuple:
+    outcome = str(item.get("outcome") or "")
+    period = str(item.get("period") or "")
+    raw_id = str(item.get("raw_id") or "")
+    if outcome in {"1", "X", "2"}:
+        return (raw_id, period, "money", outcome)
+    if outcome in {"1X", "X2", "12"}:
+        return (raw_id, period, "double", outcome)
+    return (raw_id, period, _family(outcome), _abs_line(outcome))
+
+
+def _merge_quote_items(list_items: list[dict], detail_items: list[dict] | None) -> list[dict]:
+    if not detail_items:
+        return list(list_items)
+    covered = {_quote_key(item) for item in list_items}
+    merged = list(list_items)
+    for item in detail_items:
+        if _quote_key(item) in covered:
+            continue
+        merged.append(item)
+    return merged
+
+
+def _page_socket(port: int, proc: subprocess.Popen | None = None) -> str:
+    deadline = time.monotonic() + 15
+    version = None
+    while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError("edge exited")
+        try:
+            version = _get_json(port, "/json/version")
+            break
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            time.sleep(0.1)
+    if not isinstance(version, dict) or not version.get("webSocketDebuggerUrl"):
+        raise TimeoutError("cdp")
+    while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError("edge exited")
+        try:
+            targets = _get_json(port, "/json/list")
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            time.sleep(0.1)
+            continue
+        found = _page_target(targets)
+        if found:
+            return found
+        time.sleep(0.1)
+    raise TimeoutError("cdp page")
+
+
+def _target_socket(port: int, target_id: str, proc: subprocess.Popen | None = None) -> str:
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError("edge exited")
+        try:
+            targets = _get_json(port, "/json/list")
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            time.sleep(0.1)
+            continue
+        if isinstance(targets, list):
+            for item in targets:
+                if (
+                    isinstance(item, dict)
+                    and item.get("id") == target_id
+                    and item.get("webSocketDebuggerUrl")
+                ):
+                    return item["webSocketDebuggerUrl"]
+        time.sleep(0.1)
+    raise TimeoutError("cdp page")
+
+
+def _page_target(targets: object) -> str | None:
+    if not isinstance(targets, list):
+        return None
+    found = None
+    for item in targets:
+        if isinstance(item, dict) and item.get("type") == "page" and item.get("webSocketDebuggerUrl"):
+            found = item["webSocketDebuggerUrl"]
+    return found
+
+
+class GoldbetLiveSource:
+    book = "goldbet"
+
+    def __init__(self, proxy: str = "", sports: tuple[str, ...] = SPORTS, runner=None, now=None):
+        self.proxy = proxy
+        self.sports = sports
+        self._runner = runner or run_browser
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._events: dict[str, LiveEvent] = {}
+        self._spread_cursor = 0
+        self._items: list[dict] | None = None
+        self._success_at: datetime | None = None
+        self._generation = 0
+        self._seen_generation = -1
+        self._fail_gen = 0
+        self._applied_fail = 0
+
+    def start(self, board: QuoteBoard) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._runner, args=(self,), name="goldbet-live", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
+            thread.join(timeout=5)
+
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def poll(self, board: QuoteBoard, now: datetime) -> None:
+        with self._lock:
+            items = None if self._items is None else list(self._items)
+            success_at = self._success_at
+            generation = self._generation
+            fail_gen = self._fail_gen
+        if items is not None and generation != self._seen_generation and success_at is not None:
+            parsed = parse_goldbet({"ok": True, "items": items}, success_at)
+            for label in parsed.unknown_labels:
+                logger.info("goldbet 라벨 드롭 %s", label)
+            board.replace_book(self.book, parsed.quotes, success_at, self.sports)
+            self._seen_generation = generation
+            self._applied_fail = fail_gen
+            return
+        if fail_gen != self._applied_fail:
+            board.fail_book(self.book, self.sports)
+            self._applied_fail = fail_gen
+
+    def ingest_leo(self, payload: object, replace_sports: set[str] | None = None) -> None:
+        if not isinstance(payload, dict) or not isinstance(payload.get("leo"), list):
+            return
+        parsed = parse_leo(payload)
+        for label in parsed.unknown_labels:
+            logger.info("goldbet 라벨 드롭 %s", label)
+        for name in parsed.bad_names:
+            logger.info("goldbet 이름 분리 실패 %s", name)
+        with self._lock:
+            if replace_sports is None:
+                merged: dict[str, LiveEvent] = {}
+            else:
+                merged = {
+                    event_id: event
+                    for event_id, event in self._events.items()
+                    if event.sport not in replace_sports
+                }
+            for event in parsed.events:
+                old = self._events.get(event.event_id)
+                if old is not None and old.detail_items is not None:
+                    event.detail_items = _retarget_score(old.detail_items, event.score or old.score)
+                    event.detail_at = old.detail_at
+                    if not event.score:
+                        event.score = old.score
+                merged[event.event_id] = event
+            self._events = merged
+            empty = not merged
+        if empty:
+            self.publish(self._now())
+
+    def refresh_overview(self, session) -> None:
+        try:
+            results = session.fetch_overviews(OVERVIEW_IDS)
+        except Exception:
+            logger.warning("goldbet 개요 요청 실패")
+            self.mark_failed()
+            return
+        if not isinstance(results, list):
+            self.mark_failed()
+            return
+        rows: list = []
+        refreshed: set[str] = set()
+        for result in results:
+            if not isinstance(result, dict):
+                continue
+            sport_id = str(result.get("id") or "")
+            sport = _SPORT_BY_SID.get(sport_id)
+            url = _overview_url(sport_id)
+            body_text = result.get("body") or ""
+            if not result.get("ok"):
+                continue
+            try:
+                payload = json.loads(body_text)
+            except json.JSONDecodeError:
+                log_raw("leo", {"error": body_text[:200]}, url=url)
+                continue
+            log_raw("leo", payload, url=url, status=200)
+            leo = payload.get("leo") if isinstance(payload, dict) else None
+            if not isinstance(leo, list) or sport is None:
+                continue
+            refreshed.add(sport)
+            rows.extend(leo)
+        if not refreshed:
+            self.mark_failed()
+            return
+        self.ingest_leo({"leo": rows}, replace_sports=refreshed)
+        self.publish(self._now())
+
+    def refresh_missing_spreads(self, session) -> None:
+        now = self._now()
+        with self._lock:
+            missing = [event for event in self._events.values() if _needs_detail(event, now)]
+            if not missing:
+                return
+            start = self._spread_cursor % len(missing)
+            batch = [missing[(start + offset) % len(missing)] for offset in range(min(DETAIL_BATCH, len(missing)))]
+            self._spread_cursor = start + len(batch)
+        jobs = [{"sid": event.sid, "eid": event.event_id} for event in batch]
+        try:
+            results = session.fetch_details(jobs)
+        except Exception:
+            logger.warning("goldbet 배당 요청 실패")
+            return
+        if not isinstance(results, list):
+            return
+        by_id = {event.event_id: event for event in batch}
+        any_ok = False
+        for result in results:
+            if not isinstance(result, dict) or not result.get("ok"):
+                continue
+            event = by_id.get(str(result.get("eid")))
+            if event is None:
+                continue
+            detail_url = (
+                "https://www.goldbet.it/api/sport/live/getDetailsEventLive/"
+                + str(event.sid)
+                + "/"
+                + event.event_id
+            )
+            body_text = result.get("body") or ""
+            try:
+                payload = json.loads(body_text)
+            except json.JSONDecodeError:
+                log_raw("detail", {"error": body_text[:200]}, url=detail_url)
+                continue
+            log_raw("detail", payload, url=detail_url, status=200)
+            applied = apply_detail(event, payload)
+            if applied is None:
+                continue
+            score, items, labels = applied
+            for label in labels:
+                logger.info("goldbet 라벨 드롭 %s", label)
+            with self._lock:
+                current = self._events.get(event.event_id)
+                if current is None:
+                    continue
+                current.score = score or current.score
+                current.list_items = _retarget_score(current.list_items, current.score)
+                current.detail_items = items
+                current.detail_at = self._now()
+            any_ok = True
+        if any_ok:
+            self.publish(self._now())
+
+    def publish(self, when: datetime) -> None:
+        with self._lock:
+            items: list[dict] = []
+            for event in self._events.values():
+                items.extend(_merge_quote_items(event.list_items, event.detail_items))
+            self._items = items
+            self._success_at = when
+            self._generation += 1
+
+    def mark_failed(self) -> None:
+        with self._lock:
+            self._fail_gen += 1
+
+    def sleep_with_odds(self, session, seconds: float) -> None:
+        self._stop.wait(seconds)
+
+
+def proxy_config(proxy: str) -> dict:
+    text = proxy.strip()
+    parsed = urlparse(text if "://" in text else f"http://{text}")
+    host = parsed.hostname or ""
+    server = f"{parsed.scheme}://{host}"
+    if parsed.port:
+        server = f"{server}:{parsed.port}"
+    config = {"server": server}
+    if parsed.username:
+        config["username"] = unquote(parsed.username)
+    if parsed.password:
+        config["password"] = unquote(parsed.password)
+    return config
+
+
+def _id_text(value: object) -> str:
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    text = str(value).strip()
+    if text.endswith(".0") and text[:-2].replace("-", "", 1).isdigit():
+        return text[:-2]
+    return text
+
+
+def _selection_pick(row: dict) -> dict:
+    spread = row.get("sNL")
+    return {
+        "si": _id_text(row.get("si")),
+        "oi": _id_text(row.get("oi")),
+        "mi": _id_text(row.get("mi")),
+        "mti": _id_text(row.get("mti")),
+        "sn": str(row.get("sn") or "").strip(),
+        "sNL": "" if spread is None else str(spread),
+    }
+
+
+def _event_facts(row: dict, home: str, away: str) -> dict:
+    nested = row.get("event") if isinstance(row.get("event"), dict) else {}
+
+    def pick(key: str) -> object:
+        value = row.get(key)
+        if value in (None, "") and nested:
+            return nested.get(key)
+        return value
+
+    board = row.get("scrbrd") if isinstance(row.get("scrbrd"), dict) else None
+    if board is None and isinstance(nested.get("scrbrd"), dict):
+        board = nested["scrbrd"]
+    first = str((board or {}).get("t1") or "").strip()
+    second = str((board or {}).get("t2") or "").strip()
+    return {
+        "aams_id": _id_text(pick("aid")),
+        "tournament_id": _id_text(pick("tid")),
+        "event_name": str(pick("enm") or "").strip(),
+        "sport_name": str(pick("snm") or "").strip(),
+        "first_team": first or home,
+        "second_team": second or away,
+    }
+
+
+def _item(event: LiveEvent, period: str, outcome: str, odds: str, scope: str, market_name: str, pick: dict) -> dict:
+    return {
+        "bookmaker": "goldbet",
+        "opbookmaker": "goldbet-live",
+        "sport": event.sport,
+        "league": event.league,
+        "homeTeam": event.home,
+        "awayTeam": event.away,
+        "period": period,
+        "outcome": outcome,
+        "odds": odds,
+        "raw_id": event.event_id,
+        "extra": {
+            "score": event.score,
+            "suspended": False,
+            "goldbet": {
+                "selId": pick.get("si") or "",
+                "oddsId": pick.get("oi") or "",
+                "markId": pick.get("mi") or "",
+                "markTypId": pick.get("mti") or "",
+                "selName": pick.get("sn") or "",
+                "spreadId": pick.get("sNL") or "",
+                "markName": market_name,
+                "evtId": event.event_id,
+                "disId": event.sid,
+                "aamsId": event.aams_id,
+                "tId": event.tournament_id,
+                "evtName": event.event_name,
+                "sportName": event.sport_name,
+                "firstTeam": event.first_team or event.home,
+                "secondTeam": event.second_team or event.away,
+                "tName": event.league,
+            },
+        },
+        "_scope": scope,
+    }
+
+
+def _retarget_score(items: list[dict], score: str) -> list[dict]:
+    copied = []
+    for item in items:
+        extra = dict(item.get("extra") or {})
+        extra["score"] = score
+        copied.append({**item, "extra": extra})
+    return copied
+
+
+def _market_nodes(container: object) -> list[dict]:
+    nodes = []
+    for value in _object_values(container):
+        if "mn" in value:
+            nodes.append(value)
+            continue
+        for inner in _object_values(value):
+            if "mn" in inner:
+                nodes.append(inner)
+    return nodes
+
+
+def _selection_groups(market: dict) -> list[tuple[Decimal | None, list[dict], str]]:
+    groups = []
+    ms = market.get("ms")
+    if isinstance(ms, dict):
+        entries = [(str(key), value) for key, value in ms.items() if isinstance(value, dict)]
+    elif isinstance(ms, list):
+        entries = [("", value) for value in ms if isinstance(value, dict)]
+    else:
+        entries = []
+    for key, node in entries:
+        body = node if "asl" in node or "sl" in node else None
+        if body is None:
+            for inner in _object_values(node):
+                if "asl" in inner or "sl" in inner:
+                    body = inner
+                    break
+        if body is None:
+            continue
+        selections = [row for row in body.get("asl") or [] if isinstance(row, dict)]
+        groups.append((_line(body.get("sl")), selections, key))
+    return groups
+
+
+def _object_values(node: object) -> list[dict]:
+    if isinstance(node, dict):
+        return [value for value in node.values() if isinstance(value, dict)]
+    if isinstance(node, list):
+        return [value for value in node if isinstance(value, dict)]
+    return []
+
+
+def _market_kind(name: str) -> str | None:
+    if _DOUBLE.search(name):
+        return "double"
+    if _DROP_MARKET.search(name):
+        return "drop"
+    if _TOTAL.search(name):
+        if _HOME_TEAM.search(name):
+            return "home_total"
+        if _AWAY_TEAM.search(name):
+            return "away_total"
+        return "total"
+    if _TEAM_TOTAL.search(name):
+        return "drop"
+    if _SPREAD.search(name):
+        return "spread"
+    if _MONEY.search(name) and not _HAND.search(name):
+        return "money"
+    return None
+
+
+def _line_scope(name: str) -> str:
+    folded = name.casefold()
+    game = "gioch" in folded or "game" in folded
+    sett = "set" in folded
+    if game and not sett:
+        return "game"
+    if sett and not game:
+        return "set"
+    return "match"
+
+
+def _period_of(name: str, selections: list[dict], group_key: str = "") -> str | None:
+    labels = " ".join(str(row.get("sNL") or "") for row in selections)
+    text = f"{name} {labels}"
+    if _SKIP_PERIOD.search(text):
+        return None
+    for period, pattern in _PERIOD_RULES:
+        if pattern.search(text):
+            return period if period in PERIODS else None
+    set_period = _set_winner_period(name, group_key)
+    if set_period is not None:
+        return set_period
+    if _SET_WINNER.search(name):
+        return None
+    return "FT"
+
+
+def _set_winner_period(name: str, group_key: str) -> str | None:
+    if not _SET_WINNER.search(name):
+        return None
+    try:
+        number = int(str(group_key).strip())
+    except ValueError:
+        return None
+    if 1 <= number <= 5:
+        return f"Set{number}"
+    return None
+
+
+def _team_total_rows(kind, line, selections, push_unknown, market_name) -> list[tuple[str, str, dict]]:
+    prefix = "Home" if kind == "home_total" else "Away"
+    return [
+        (f"{prefix} {outcome}", odds, pick)
+        for outcome, odds, pick in _total_rows(_open_rows(selections), line, push_unknown, market_name)
+    ]
+
+
+def _rows_for_group(kind, line, selections, push_unknown, market_name) -> list[tuple[str, str, dict]]:
+    open_rows = _open_rows(selections)
+    if kind == "money":
+        return _money_rows(open_rows, push_unknown, market_name)
+    if kind == "total":
+        return _total_rows(open_rows, line, push_unknown, market_name)
+    return _spread_rows(selections, open_rows, line, push_unknown, market_name)
+
+
+def _open_rows(selections) -> list[tuple[str, str, dict]]:
+    open_rows = []
+    for row in selections:
+        if _locked(row):
+            continue
+        odds = _odds_text(row.get("ov"))
+        if odds is None:
+            continue
+        side = str(row.get("sn") or "").strip()
+        open_rows.append((side, odds, _selection_pick(row)))
+    return open_rows
+
+
+def _double_rows(selections, push_unknown, market_name) -> list[tuple[str, str, dict]]:
+    found = []
+    for row in selections:
+        if _locked(row):
+            continue
+        odds = _odds_text(row.get("ov"))
+        if odds is None:
+            continue
+        side = _DC_SIDE.get(str(row.get("sn") or "").strip().casefold())
+        if side is None:
+            push_unknown(f"{market_name} / {row.get('sn')}")
+            continue
+        found.append((side, odds, _selection_pick(row)))
+    return found
+
+
+def _money_rows(rows, push_unknown, market_name) -> list[tuple[str, str, dict]]:
+    found = []
+    for side, odds, pick in rows:
+        outcome = _MONEY_SIDE.get(side.casefold())
+        if outcome is None:
+            push_unknown(f"{market_name} / {side}")
+            continue
+        found.append((outcome, odds, pick))
+    return found
+
+
+def _total_rows(rows, line, push_unknown, market_name) -> list[tuple[str, str, dict]]:
+    if line is None or line <= 0:
+        push_unknown(market_name)
+        return []
+    number = _format_number(line)
+    found = []
+    for side, odds, pick in rows:
+        outcome = _TOTAL_SIDE.get(side.casefold())
+        if outcome is None:
+            push_unknown(f"{market_name} / {side}")
+            continue
+        found.append((f"{outcome} {number}", odds, pick))
+    return found
+
+
+def _spread_rows(selections, rows, line, push_unknown, market_name) -> list[tuple[str, str, dict]]:
+    if line is None:
+        push_unknown(market_name)
+        return []
+    present = set()
+    for row in selections:
+        side = _SPREAD_SIDE.get(str(row.get("sn") or "").strip().casefold())
+        if side:
+            present.add(side)
+    both = {"Home", "Away"} <= present
+    found = []
+    for side, odds, pick in rows:
+        outcome = _SPREAD_SIDE.get(side.casefold())
+        if outcome is None:
+            push_unknown(f"{market_name} / {side}")
+            continue
+        used = -line if both and outcome == "Away" else line
+        found.append((f"{outcome} {_format_signed(used)}", odds, pick))
+    return found
+
+
+def _drop_tennis_collisions(items: list[dict], sport: str) -> list[dict]:
+    if sport != "Tennis":
+        return [_public_item(item) for item in items]
+    groups: dict[tuple, set[str]] = {}
+    for item in items:
+        if item["outcome"][:1].isdigit() or item["outcome"] in {"1", "X", "2"}:
+            continue
+        key = (item["raw_id"], item["period"], _family(item["outcome"]), _abs_line(item["outcome"]))
+        groups.setdefault(key, set()).add(item["_scope"])
+    blocked = {key for key, scopes in groups.items() if "set" in scopes and "game" in scopes}
+    for raw_id, period, _family_name, number in blocked:
+        logger.info("goldbet 테니스 라인 충돌 %s %s", period, number)
+    kept = []
+    for item in items:
+        if item["outcome"][:1].isdigit() or item["outcome"] in {"1", "X", "2"}:
+            kept.append(_public_item(item))
+            continue
+        key = (item["raw_id"], item["period"], _family(item["outcome"]), _abs_line(item["outcome"]))
+        if key in blocked:
+            continue
+        kept.append(_public_item(item))
+    return kept
+
+
+def _public_item(item: dict) -> dict:
+    return {key: value for key, value in item.items() if key != "_scope"}
+
+
+def _family(outcome: str) -> str:
+    head = outcome.split(" ", 1)[0].casefold()
+    if head in {"over", "under"}:
+        return "total"
+    return "spread"
+
+
+def _abs_line(outcome: str) -> str:
+    parts = outcome.split()
+    if len(parts) < 2:
+        return ""
+    number = _line(parts[-1])
+    if number is None:
+        return parts[-1]
+    return _format_number(abs(number))
+
+
+def _locked(row: dict) -> bool:
+    if row.get("suspended") is True:
+        return True
+    return row.get("ms") in (0, "0", False)
+
+
+def _odds_text(value: object) -> str | None:
+    odds = parse_decimal(value)
+    if odds is None:
+        return None
+    odds = odds.quantize(ODDS_QUANT)
+    if odds <= 1:
+        return None
+    return format(odds, "f")
+
+
+def _line(value: object) -> Decimal | None:
+    parsed = parse_decimal(value)
+    if parsed is None:
+        return None
+    return parsed.quantize(LINE_QUANT)
+
+
+def _format_number(value: Decimal) -> str:
+    text = format(value.quantize(LINE_QUANT), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _format_signed(value: Decimal) -> str:
+    text = _format_number(value)
+    if value > 0:
+        return f"+{text}"
+    return text
+
+
+_SET_PHASE = {
+    "FIRST_SET": 1,
+    "SECOND_SET": 2,
+    "THIRD_SET": 3,
+    "FOURTH_SET": 4,
+    "FIFTH_SET": 5,
+}
+_POINT_TOKEN = frozenset({"0", "15", "30", "40", "ad", "a"})
+
+
+def _score_text(node: object) -> str:
+    if not isinstance(node, dict):
+        return ""
+    board = node.get("scrbrd")
+    if isinstance(board, dict):
+        found = _board_score(board)
+        if found:
+            return found
+    raw = node.get("score")
+    if raw is None:
+        raw = node.get("scr")
+    if raw is None:
+        raw = node.get("sc")
+    if isinstance(raw, str):
+        compact = raw.replace(" ", "")
+        if re.fullmatch(r"\d+-\d+", compact):
+            return compact
+    if isinstance(raw, dict) and raw.get("home") is not None and raw.get("away") is not None:
+        return f"{raw['home']}-{raw['away']}"
+    for home_key, away_key in (("hs", "as"), ("homeScore", "awayScore"), ("scrH", "scrA"), ("hsc", "asc")):
+        if node.get(home_key) is not None and node.get(away_key) is not None:
+            return f"{node[home_key]}-{node[away_key]}"
+    return ""
+
+
+def _board_score(board: dict) -> str:
+    phase = str(board.get("eventPhaseDesc") or "")
+    current = _SET_PHASE.get(phase)
+    if current is not None:
+        return _sets_won(board.get("tS1"), board.get("tS2"), current)
+    home = _whole_number(board.get("mS1"))
+    away = _whole_number(board.get("mS2"))
+    if home is None or away is None:
+        return ""
+    return f"{home}-{away}"
+
+
+def _sets_won(left: object, right: object, current_set: int) -> str:
+    if current_set <= 1:
+        return "0-0"
+    if not isinstance(left, list) or not isinstance(right, list):
+        return ""
+    home_games = _set_games(left, current_set)
+    away_games = _set_games(right, current_set)
+    home_sets = 0
+    away_sets = 0
+    for index in range(current_set - 1):
+        if index >= len(home_games) or index >= len(away_games):
+            return ""
+        if home_games[index] > away_games[index]:
+            home_sets += 1
+        elif away_games[index] > home_games[index]:
+            away_sets += 1
+    return f"{home_sets}-{away_sets}"
+
+
+def _set_games(values: list, current_set: int) -> list[int]:
+    text = [str(item).strip() for item in values]
+    if len(text) >= current_set + 1 and text[-1].casefold() in _POINT_TOKEN:
+        text = text[:current_set]
+    elif len(text) > current_set:
+        text = text[:current_set]
+    games: list[int] = []
+    for item in text:
+        number = _whole_number(item)
+        if number is None:
+            return []
+        games.append(number)
+    return games
+
+
+def _whole_number(value: object) -> int | None:
+    text = str(value if value is not None else "").strip()
+    if not text or not text.lstrip("-").isdigit():
+        return None
+    return int(text)

@@ -1,0 +1,238 @@
+import json
+import shutil
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+from surebet_scanner.match import AliasBook, EventMatcher, orient
+from surebet_scanner.models import HOME, SPREAD, Quote
+from surebet_scanner.names import player_score, tokens
+
+NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
+
+
+def q(**kwargs) -> Quote:
+    base = dict(
+        book="goldbet",
+        sport="Soccer",
+        source_event_id="1",
+        league="Serie A",
+        home="Juventus",
+        away="Milan",
+        period="FT",
+        market="Moneyline",
+        line=None,
+        side=HOME,
+        odds=Decimal("2.00"),
+        score="1-0",
+        received_at=NOW,
+    )
+    base.update(kwargs)
+    return Quote(**base)
+
+
+class MatchTests(unittest.TestCase):
+    def test_alias_links_italian_and_english_names(self):
+        aliases = AliasBook()
+        aliases.manual[("goldbet", "Inter")] = "inter"
+        aliases.manual[("pinnacle", "Internazionale")] = "inter"
+        aliases.manual[("goldbet", "Milan")] = "milan"
+        aliases.manual[("pinnacle", "AC Milan")] = "milan"
+        plain = EventMatcher()
+        waiting = plain.match(
+            [
+                q(home="Inter", away="Milan"),
+                q(book="pinnacle", source_event_id="9", home="Internazionale", away="AC Milan"),
+            ]
+        )
+        self.assertEqual(waiting, [])
+        self.assertTrue(plain.pending)
+
+        linked = EventMatcher(aliases).match(
+            [
+                q(home="Inter", away="Milan"),
+                q(book="pinnacle", source_event_id="9", home="Internazionale", away="AC Milan"),
+            ]
+        )
+        self.assertEqual(len(linked), 1)
+        self.assertEqual(linked[0].home, "inter")
+        self.assertEqual(linked[0].away, "milan")
+
+    def test_reversed_tennis_links_and_score_mismatch_does_not(self):
+        matcher = EventMatcher()
+        linked = matcher.match(
+            [
+                q(
+                    sport="Tennis",
+                    home="Alcaraz",
+                    away="Sinner",
+                    score="0-1",
+                    league="ATP",
+                ),
+                q(
+                    book="pinnacle",
+                    sport="Tennis",
+                    source_event_id="5",
+                    home="Jannik Sinner",
+                    away="Carlos Alcaraz",
+                    score="1-0",
+                    league="WTA",
+                ),
+            ]
+        )
+        self.assertEqual(len(linked), 1)
+        self.assertEqual(linked[0].home, "Alcaraz")
+        self.assertEqual(linked[0].scores["pinnacle"], "0-1")
+
+        blocked = matcher.match(
+            [
+                q(score="1-0"),
+                q(book="pinnacle", source_event_id="8", score="2-0"),
+            ]
+        )
+        self.assertEqual(blocked, [])
+
+    def test_one_goldbet_event_links_one_pinnacle_family(self):
+        linked = EventMatcher().match(
+            [
+                q(source_event_id="1"),
+                q(book="pinnacle", source_event_id="10"),
+                q(book="pinnacle", source_event_id="11"),
+            ]
+        )
+        self.assertEqual(len(linked), 1)
+        self.assertIn("pinnacle:10", linked[0].id)
+        self.assertNotIn("pinnacle:11", linked[0].id)
+
+    def test_auto_alias_is_saved_and_manual_wins(self):
+        folder = Path(tempfile.mkdtemp())
+        path = folder / "aliases.json"
+        try:
+            matcher = EventMatcher(AliasBook.load(path))
+            matcher.match(
+                [
+                    q(home="Juventus FC", away="Milan"),
+                    q(book="pinnacle", source_event_id="4", home="Juventus", away="Milan"),
+                ]
+            )
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            raws = {row["raw"] for row in saved["auto"]}
+            self.assertIn("Juventus FC", raws)
+            self.assertIn("Juventus", raws)
+            self.assertTrue(all(row["canonical"] == "juventus" for row in saved["auto"] if "Juventus" in row["raw"]))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+        book = AliasBook()
+        book.manual[("goldbet", "Inter")] = "inter"
+        book.auto[("goldbet", "Inter")] = "wrong"
+        book.learn("goldbet", "Inter", "other")
+        self.assertEqual(book.lookup("goldbet", "Inter"), "inter")
+        self.assertEqual(book.auto[("goldbet", "Inter")], "wrong")
+
+    def test_school_abbreviation_links_when_the_mascot_matches(self):
+        linked = EventMatcher().match(
+            [
+                q(
+                    sport="Basketball",
+                    league="UAAP",
+                    home="Nu Bulldogs",
+                    away="Ateneo Blue Eagles",
+                    score="40-38",
+                ),
+                q(
+                    book="pinnacle",
+                    sport="Basketball",
+                    source_event_id="9",
+                    league="UAAP",
+                    home="NU Bulldogs",
+                    away="ADMU Blue Eagles",
+                    score="40-38",
+                ),
+            ]
+        )
+        self.assertEqual(len(linked), 1)
+        self.assertGreaterEqual(player_score(tokens("Ateneo Blue Eagles"), tokens("ADMU Blue Eagles")), 0.9)
+
+    def test_university_initials_link_when_the_mascot_matches(self):
+        linked = EventMatcher().match(
+            [
+                q(sport="Basketball", home="NU Bulldogs", away="Ateneo Blue Eagles", score="10-8"),
+                q(
+                    book="pinnacle",
+                    sport="Basketball",
+                    source_event_id="9",
+                    home="National University Bulldogs",
+                    away="Ateneo Blue Eagles",
+                    score="10-8",
+                ),
+            ]
+        )
+        self.assertEqual(len(linked), 1)
+        self.assertGreaterEqual(
+            player_score(tokens("NU Bulldogs"), tokens("National University Bulldogs")),
+            0.9,
+        )
+
+    def test_shared_place_name_does_not_link_a_different_mascot(self):
+        score = player_score(tokens("Los Angeles Lakers"), tokens("Los Angeles Clippers"))
+        self.assertLess(score, 0.82)
+        linked = EventMatcher().match(
+            [
+                q(sport="Basketball", home="Boston Celtics", away="Los Angeles Lakers", score="20-18"),
+                q(
+                    book="pinnacle",
+                    sport="Basketball",
+                    source_event_id="9",
+                    home="Boston Celtics",
+                    away="Los Angeles Clippers",
+                    score="20-18",
+                ),
+            ]
+        )
+        self.assertEqual(linked, [])
+
+    def test_longer_school_prefix_does_not_share_the_mascot_score(self):
+        score = player_score(tokens("Michigan State Spartans"), tokens("San Jose State Spartans"))
+        self.assertLess(score, 0.82)
+        linked = EventMatcher().match(
+            [
+                q(sport="Basketball", home="Duke", away="Michigan State Spartans", score="20-18"),
+                q(
+                    book="pinnacle",
+                    sport="Basketball",
+                    source_event_id="9",
+                    home="Duke",
+                    away="San Jose State Spartans",
+                    score="20-18",
+                ),
+            ]
+        )
+        self.assertEqual(linked, [])
+
+    def test_orient_flips_spread_and_keeps_total(self):
+        spread = orient(
+            q(
+                home="Sinner",
+                away="Alcaraz",
+                market=SPREAD,
+                line=Decimal("1.5"),
+                side="Away",
+                score="1-0",
+            ),
+            True,
+        )
+        self.assertEqual(spread.home, "Alcaraz")
+        self.assertEqual(spread.away, "Sinner")
+        self.assertEqual(spread.side, HOME)
+        self.assertEqual(spread.line, Decimal("-1.5"))
+        self.assertEqual(spread.score, "0-1")
+        total = orient(q(market="Total", line=Decimal("2.5"), side="Over", score="1-0"), True)
+        self.assertEqual(total.side, "Over")
+        self.assertEqual(total.line, Decimal("2.5"))
+
+
+if __name__ == "__main__":
+    unittest.main()

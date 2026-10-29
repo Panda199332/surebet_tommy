@@ -1,0 +1,98 @@
+"""팀 이름 정규화와 스코어 비교."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+_SPACE = re.compile(r"[^a-z0-9\s]+")
+_SCORE = re.compile(r"^\s*(\d+)\s*[-:]\s*(\d+)\s*$")
+_DROP = frozenset({"fc", "ac", "as", "bc", "bk", "calcio", "cf", "sc"})
+
+
+def tokens(name: str) -> tuple[str, ...]:
+    text = unicodedata.normalize("NFKD", name)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = _SPACE.sub(" ", text.casefold())
+    out = []
+    for part in text.split():
+        if len(part) <= 1 or part in _DROP:
+            continue
+        out.append(part)
+    return tuple(out)
+
+
+def jaccard(left: tuple[str, ...], right: tuple[str, ...]) -> float:
+    a, b = set(left), set(right)
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def player_score(left_tokens: tuple[str, ...], right_tokens: tuple[str, ...]) -> float:
+    score = jaccard(left_tokens, right_tokens)
+    shared = set(left_tokens) & set(right_tokens)
+    subset = set(left_tokens) <= set(right_tokens) or set(right_tokens) <= set(left_tokens)
+    if subset and any(len(tok) >= 4 for tok in shared):
+        score = max(score, 0.9)
+    if _same_mascot_suffix(left_tokens, right_tokens) or _acronym_of(left_tokens, right_tokens):
+        score = max(score, 0.9)
+    return score
+
+
+def _same_mascot_suffix(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+    """끝 토큰이 두 개 이상 같고 앞자리만 하나씩 다르면 같은 팀이다."""
+    shared = 0
+    while shared < len(left) and shared < len(right) and left[-1 - shared] == right[-1 - shared]:
+        shared += 1
+    return shared >= 2 and len(left) - shared == 1 and len(right) - shared == 1
+
+
+def _acronym_of(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+    """끝 이름이 같고 한쪽 한 단어가 다른 쪽 나머지 단어의 첫 글자면 같은 팀이다."""
+    if len(left) < 2 or len(right) < 2 or left[-1] != right[-1] or len(left[-1]) < 4:
+        return False
+    return _initials(left[:-1], right[:-1]) or _initials(right[:-1], left[:-1])
+
+
+def _initials(short: tuple[str, ...], long: tuple[str, ...]) -> bool:
+    if len(short) != 1 or len(long) < 2:
+        return False
+    word = short[0]
+    if len(word) != len(long):
+        return False
+    return word == "".join(part[0] for part in long)
+
+
+def parse_score(score: str) -> tuple[int, int] | None:
+    match = _SCORE.match(score or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def oriented_score(score: str, flipped: bool) -> tuple[int, int] | None:
+    parsed = parse_score(score)
+    if parsed is None:
+        return None
+    if flipped:
+        return parsed[1], parsed[0]
+    return parsed
+
+
+def scores_agree(left: str, right: str, flipped: bool) -> bool:
+    """양쪽 스코어가 있을 때만 검사한다. 한쪽이 비어 있으면 매칭 단계에서는 통과한다."""
+    if not (left or "").strip() or not (right or "").strip():
+        return True
+    a = oriented_score(left, False)
+    b = oriented_score(right, flipped)
+    if a is None or b is None:
+        return False
+    return a == b
+
+
+def swap_score_text(score: str) -> str:
+    parsed = parse_score(score)
+    if parsed is None:
+        return score
+    return f"{parsed[1]}-{parsed[0]}"

@@ -1,0 +1,43 @@
+{
+  "sport_id": 3,
+  "sport_name": "Basketball",
+  "last": 70,
+  "stale": false,
+  "events": [
+    {
+      "event_id": 7,
+      "home": "Lakers",
+      "away": "Celtics",
+      "league_name": "NBA",
+      "event_type": "live",
+      "is_have_odds": true,
+      "periods": {
+        "num_0": {
+          "number": 0,
+          "description": "Game",
+          "money_line": {"home": 1.91, "away": 1.95},
+          "spreads": {"-4.5": {"hdp": -4.5, "home": 1.9, "away": 1.9}},
+          "totals": {"220.5": {"points": 220.5, "over": 1.87, "under": 1.95}}
+        },
+        "num_3": {
+          "number": 3,
+          "description": "1st Quarter",
+          "money_line": {"home": 1.83, "away": 2.02}
+        },
+        "num_4": {
+          "number": 4,
+          "description": "OT",
+          "money_line": {"home": 1.9, "away": 1.9}
+        }
+      },
+      "state": {"home": {"score": 30}, "away": {"score": 28}}
+    },
+    {
+      "event_id": 8,
+      "home": "Ghost",
+      "away": "Team",
+      "is_have_odds": false,
+      "periods": {}
+    }
+  ]
+}

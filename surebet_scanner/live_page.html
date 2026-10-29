@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live surebets</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #1b2838;
+    --muted: #667085;
+    --line: #d7dee6;
+    --paper: #eef1f4;
+    --panel: #fff;
+    --bar: #16324f;
+    --green: #1f9d55;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 14px/1.4 "Segoe UI", sans-serif;
+    color: var(--ink);
+    background: var(--paper);
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 12px 20px;
+    background: var(--bar);
+    color: #fff;
+  }
+  header h1 { margin: 0; font-size: 18px; font-weight: 650; }
+  header p { margin: 0; color: #c5d0dc; }
+  main { display: flex; min-height: calc(100vh - 48px); }
+  aside {
+    width: 300px;
+    flex: none;
+    padding: 16px;
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+    overflow: auto;
+    max-height: calc(100vh - 48px);
+  }
+  form { margin: 0; }
+  .saved {
+    display: grid;
+    grid-template-columns: auto 1fr auto auto;
+    gap: 6px;
+    align-items: center;
+    margin: 4px 0;
+    padding: 4px;
+    border-radius: 4px;
+  }
+  .saved.selected { background: #e7eef6; }
+  .filter-name, .row-button, #addFilter {
+    padding: 4px 6px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: #fff;
+  }
+  .filter-name { width: 100%; }
+  .row-button, #addFilter { cursor: pointer; }
+  .row-button:disabled { cursor: default; color: var(--muted); }
+  #addFilter { margin: 6px 0 14px; }
+  fieldset { border: 0; margin: 0 0 14px; padding: 0; }
+  legend { font-weight: 650; margin-bottom: 6px; }
+  label { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  input[type="number"] {
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: #fff;
+  }
+  .hint { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+  .book { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; }
+  section { flex: 1; padding: 12px 16px; min-width: 0; }
+  article {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+  }
+  .profit {
+    flex: none;
+    min-width: 76px;
+    padding: 10px 8px;
+    border-radius: 4px;
+    background: var(--green);
+    color: #fff;
+    font-weight: 700;
+    text-align: center;
+  }
+  .event { flex: 1; min-width: 0; }
+  .event h2 { margin: 0; font-size: 15px; font-weight: 650; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .legs { display: flex; gap: 8px; flex: none; }
+  .leg {
+    min-width: 112px;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: #fff;
+  }
+  .leg .name { font-size: 12px; font-weight: 650; }
+  .leg .side { margin-top: 2px; font-size: 12px; color: var(--muted); }
+  .odds {
+    display: inline-block;
+    margin-top: 4px;
+    padding: 2px 8px;
+    border: 1px solid #b7c3d0;
+    border-radius: 3px;
+    font-weight: 700;
+  }
+  .stake { margin-top: 2px; color: var(--muted); font-size: 12px; }
+  .empty { color: var(--muted); padding: 24px 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live surebets</h1>
+  <p id="status">Loading</p>
+</header>
+<main>
+  <aside>
+    <fieldset>
+      <legend>Filters</legend>
+      <p class="hint">A row stays when any enabled filter matches.</p>
+      <div id="savedFilters"></div>
+      <button type="button" id="addFilter">Add</button>
+    </fieldset>
+  <form id="filters">
+    <fieldset>
+      <legend>Surebet %</legend>
+      <div class="pair">
+        <input id="minProfit" type="number" step="0.01" placeholder="Min">
+        <input id="maxProfit" type="number" step="0.01" placeholder="Max">
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Age (sec)</legend>
+      <div class="pair">
+        <input id="minAge" type="number" step="1" min="0" placeholder="Min">
+        <input id="maxAge" type="number" step="1" min="0" placeholder="Max">
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Odds</legend>
+      <div class="pair">
+        <input id="minOdds" type="number" step="0.001" min="1" placeholder="Min">
+        <input id="maxOdds" type="number" step="0.001" min="1" placeholder="Max">
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Bookmakers</legend>
+      <p class="hint">Every leg must be an allowed book, and each required book must be on a leg. bet365 quotes are not connected yet.</p>
+      <div class="book"><label><input type="checkbox" data-book="goldbet" checked> goldbet</label><label><input type="checkbox" data-required="goldbet"> Required</label></div>
+      <div class="book"><label><input type="checkbox" data-book="pinnacle" checked> pinnacle</label><label><input type="checkbox" data-required="pinnacle"> Required</label></div>
+      <div class="book"><label><input type="checkbox" data-book="bet365" checked> bet365</label><label><input type="checkbox" data-required="bet365"> Required</label></div>
+    </fieldset>
+    <fieldset>
+      <legend>Sports</legend>
+      <label><input type="checkbox" data-sport="Soccer" checked> Soccer</label>
+      <label><input type="checkbox" data-sport="Basketball" checked> Basketball</label>
+      <label><input type="checkbox" data-sport="Tennis" checked> Tennis</label>
+    </fieldset>
+    <fieldset>
+      <legend>Periods</legend>
+      <label><input type="checkbox" data-period="FT" checked> FT</label>
+      <label><input type="checkbox" data-period="1H" checked> 1H</label>
+      <label><input type="checkbox" data-period="2H" checked> 2H</label>
+      <label><input type="checkbox" data-period="Q1" checked> Q1</label>
+      <label><input type="checkbox" data-period="Q2" checked> Q2</label>
+      <label><input type="checkbox" data-period="Q3" checked> Q3</label>
+      <label><input type="checkbox" data-period="Q4" checked> Q4</label>
+      <label><input type="checkbox" data-period="Set1" checked> Set1</label>
+      <label><input type="checkbox" data-period="Set2" checked> Set2</label>
+      <label><input type="checkbox" data-period="Set3" checked> Set3</label>
+      <label><input type="checkbox" data-period="Set4" checked> Set4</label>
+      <label><input type="checkbox" data-period="Set5" checked> Set5</label>
+    </fieldset>
+    <fieldset>
+      <legend>Markets</legend>
+      <label><input type="checkbox" data-market="ml" checked> 1X2 &amp; Moneyline</label>
+      <label><input type="checkbox" data-market="handicap" checked> Handicap</label>
+      <label><input type="checkbox" data-market="total" checked> Total</label>
+    </fieldset>
+    <fieldset>
+      <legend>Lines</legend>
+      <label><input type="checkbox" id="hideInteger"> Hide integer values</label>
+      <label><input type="checkbox" id="hideQuarter"> Hide quarter values</label>
+    </fieldset>
+  </form>
+  </aside>
+  <section>
+    <div id="list"></div>
+  </section>
+</main>
+<script>
+const GROUPS = {
+  ml: ["Moneyline", "DC-01", "DC-02", "DC-03", "DC-04", "DC-05", "DC-06"],
+  handicap: ["Spread", "SetSpread"],
+  total: ["Total", "SetTotal", "HomeTotal", "AwayTotal"]
+};
+const STORAGE = "surebet-live-filter";
+const form = document.getElementById("filters");
+const list = document.getElementById("list");
+const status = document.getElementById("status");
+
+function fractionDigits(line) {
+  let text = String(line || "").trim();
+  if (!text) return null;
+  if (text[0] === "+" || text[0] === "-") text = text.slice(1);
+  if (!text.includes(".")) return "0";
+  const digits = text.split(".")[1].replace(/0+$/, "");
+  return digits || "0";
+}
+
+function groupOf(market) {
+  for (const [name, markets] of Object.entries(GROUPS)) {
+    if (markets.includes(market)) return name;
+  }
+  return null;
+}
+
+function blank(value) {
+  return value === "" || value == null;
+}
+
+function keep(item, spec, now) {
+  if (!spec.sports.includes(item.sport) || !spec.periods.includes(item.period)) return false;
+  const group = groupOf(item.market);
+  if (!group || !spec.markets.includes(group)) return false;
+  const percent = Number(item.profit) * 100;
+  if (!blank(spec.minProfit) && percent < Number(spec.minProfit)) return false;
+  if (!blank(spec.maxProfit) && percent > Number(spec.maxProfit)) return false;
+  const age = (Date.parse(now) - Date.parse(item.detected_at)) / 1000;
+  if (!blank(spec.minAge) && age < Number(spec.minAge)) return false;
+  if (!blank(spec.maxAge) && age > Number(spec.maxAge)) return false;
+  const books = item.legs.map(leg => leg.book);
+  if (!books.length || books.some(book => !spec.books.includes(book))) return false;
+  if (spec.required.some(book => !books.includes(book))) return false;
+  for (const leg of item.legs) {
+    const odds = Number(leg.odds);
+    if (!blank(spec.minOdds) && odds < Number(spec.minOdds)) return false;
+    if (!blank(spec.maxOdds) && odds > Number(spec.maxOdds)) return false;
+  }
+  if (group === "handicap" || group === "total") {
+    const digits = fractionDigits(item.line);
+    if (spec.hideInteger && digits === "0") return false;
+    if (spec.hideQuarter && (digits === "25" || digits === "75")) return false;
+  }
+  return true;
+}
+
+function checked(selector) {
+  return [...form.querySelectorAll(selector)].filter(node => node.checked).map(node => node.dataset.book || node.dataset.required || node.dataset.sport || node.dataset.period || node.dataset.market);
+}
+
+function specFromForm() {
+  return {
+    minProfit: document.getElementById("minProfit").value,
+    maxProfit: document.getElementById("maxProfit").value,
+    minAge: document.getElementById("minAge").value,
+    maxAge: document.getElementById("maxAge").value,
+    minOdds: document.getElementById("minOdds").value,
+    maxOdds: document.getElementById("maxOdds").value,
+    books: checked("[data-book]"),
+    required: checked("[data-required]"),
+    sports: checked("[data-sport]"),
+    periods: checked("[data-period]"),
+    markets: checked("[data-market]"),
+    hideInteger: document.getElementById("hideInteger").checked,
+    hideQuarter: document.getElementById("hideQuarter").checked
+  };
+}
+
+function setChecked(selector, values) {
+  const chosen = new Set(values || []);
+  form.querySelectorAll(selector).forEach(node => {
+    const key = node.dataset.book || node.dataset.required || node.dataset.sport || node.dataset.period || node.dataset.market;
+    node.checked = chosen.has(key);
+  });
+}
+
+function applySpec(spec) {
+  for (const id of ["minProfit", "maxProfit", "minAge", "maxAge", "minOdds", "maxOdds"]) {
+    const value = spec && spec[id] != null ? spec[id] : "";
+    document.getElementById(id).value = value;
+  }
+  setChecked("[data-book]", spec.books);
+  setChecked("[data-required]", spec.required);
+  setChecked("[data-sport]", spec.sports);
+  setChecked("[data-period]", spec.periods);
+  setChecked("[data-market]", spec.markets);
+  document.getElementById("hideInteger").checked = Boolean(spec.hideInteger);
+  document.getElementById("hideQuarter").checked = Boolean(spec.hideQuarter);
+}
+
+function cloneSpec(spec) {
+  return JSON.parse(JSON.stringify(spec));
+}
+
+function newId() {
+  return crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2);
+}
+
+function active() {
+  return filters.find(item => item.id === activeId) || filters[0];
+}
+
+function rememberForm() {
+  const current = active();
+  if (current) current.spec = specFromForm();
+}
+
+function persist() {
+  localStorage.setItem(STORAGE, JSON.stringify({ filters, activeId }));
+  const specs = filters.filter(filter => filter.enabled).map(filter => filter.spec);
+  fetch("/api/filters", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(specs)
+  }).catch(() => {});
+}
+
+function legacySpec(state) {
+  form.querySelectorAll("input").forEach(node => {
+    const key = node.id || node.dataset.book || node.dataset.required || node.dataset.sport || node.dataset.period || node.dataset.market;
+    const kind = node.dataset.book ? "book" : node.dataset.required ? "required" : node.dataset.sport ? "sport" : node.dataset.period ? "period" : node.dataset.market ? "market" : "field";
+    const value = state[kind + ":" + key];
+    if (value == null) return;
+    if (node.type === "checkbox") node.checked = Boolean(value);
+    else node.value = value;
+  });
+  return specFromForm();
+}
+
+function normalize(row) {
+  const spec = Object.assign(cloneSpec(DEFAULT_SPEC), row && row.spec || {});
+  for (const key of ["books", "required", "sports", "periods", "markets"]) {
+    spec[key] = Array.isArray(spec[key]) ? spec[key].slice() : DEFAULT_SPEC[key].slice();
+  }
+  return {
+    id: String(row && row.id || newId()),
+    name: row && row.name ? String(row.name) : "Filter",
+    enabled: !row || row.enabled !== false,
+    spec
+  };
+}
+
+function loadFilters() {
+  const raw = localStorage.getItem(STORAGE);
+  if (!raw) {
+    filters = [normalize({ name: "Filter 1", enabled: true, spec: DEFAULT_SPEC })];
+    activeId = filters[0].id;
+    return;
+  }
+  let state;
+  try { state = JSON.parse(raw); } catch { state = null; }
+  if (state && Array.isArray(state.filters) && state.filters.length) {
+    filters = state.filters.map(normalize);
+    activeId = filters.some(item => item.id === state.activeId) ? state.activeId : filters[0].id;
+    applySpec(active().spec);
+    return;
+  }
+  if (state && typeof state === "object") {
+    filters = [normalize({ name: "Filter 1", enabled: true, spec: legacySpec(state) })];
+    activeId = filters[0].id;
+    persist();
+    return;
+  }
+  filters = [normalize({ name: "Filter 1", enabled: true, spec: DEFAULT_SPEC })];
+  activeId = filters[0].id;
+}
+
+function paintFilters() {
+  const box = document.getElementById("savedFilters");
+  box.innerHTML = filters.map(filter => {
+    const selected = filter.id === activeId ? " selected" : "";
+    const locked = filters.length === 1 ? " disabled" : "";
+    return "<div class=\"saved" + selected + "\" data-id=\"" + esc(filter.id) + "\">" +
+      "<input type=\"checkbox\" class=\"on\"" + (filter.enabled ? " checked" : "") + ">" +
+      "<input type=\"text\" class=\"filter-name\" value=\"" + esc(filter.name) + "\">" +
+      "<button type=\"button\" class=\"row-button copy\">Copy</button>" +
+      "<button type=\"button\" class=\"row-button drop\"" + locked + ">Del</button></div>";
+  }).join("");
+}
+
+function markSelected() {
+  document.querySelectorAll(".saved").forEach(row => {
+    row.classList.toggle("selected", row.dataset.id === activeId);
+  });
+}
+
+function selectFilter(id) {
+  if (!id || id === activeId) return;
+  rememberForm();
+  activeId = id;
+  applySpec(active().spec);
+  persist();
+  markSelected();
+  render(latest);
+}
+
+function addFilter() {
+  rememberForm();
+  const created = normalize({
+    name: "Filter " + (filters.length + 1),
+    enabled: true,
+    spec: DEFAULT_SPEC
+  });
+  filters.push(created);
+  activeId = created.id;
+  applySpec(created.spec);
+  persist();
+  paintFilters();
+  render(latest);
+}
+
+function copyFilter(id) {
+  rememberForm();
+  const source = filters.find(item => item.id === id);
+  if (!source) return;
+  const created = normalize({
+    name: source.name + " copy",
+    enabled: source.enabled,
+    spec: source.spec
+  });
+  filters.push(created);
+  activeId = created.id;
+  applySpec(created.spec);
+  persist();
+  paintFilters();
+  render(latest);
+}
+
+function deleteFilter(id) {
+  if (filters.length < 2) return;
+  const index = filters.findIndex(item => item.id === id);
+  if (index < 0) return;
+  filters.splice(index, 1);
+  if (activeId === id) {
+    activeId = filters[Math.max(0, index - 1)].id;
+    applySpec(active().spec);
+  }
+  persist();
+  paintFilters();
+  render(latest);
+}
+
+function esc(text) {
+  return String(text).replace(/[&<>"']/g, ch => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[ch]);
+}
+
+function marketLabel(item) {
+  const line = item.line ? " " + item.line : "";
+  return item.period + " " + item.market + line;
+}
+
+function render(data) {
+  const source = Array.isArray(data.compares) ? data.compares : data.surebets;
+  const rows = source.filter(item => filters.some(filter => filter.enabled && keep(item, filter.spec, data.now)));
+  rows.sort((a, b) => Number(b.profit) - Number(a.profit));
+  status.textContent = rows.length + " matched";
+  if (!rows.length) {
+    list.innerHTML = '<p class="empty">No matched full-time prices.</p>';
+    return;
+  }
+  list.innerHTML = rows.map(item => {
+    const age = Math.max(0, Math.round((Date.parse(data.now) - Date.parse(item.detected_at)) / 1000));
+    const percent = Number(item.profit) * 100;
+    const profit = (percent > 0 ? "+" : "") + percent.toFixed(2);
+    const legs = item.legs.map(leg => {
+      const pick = item.line ? esc(leg.side) + " " + esc(item.line) : esc(leg.side);
+      return "<div class=\"leg\"><div class=\"name\">" + esc(leg.book) + "</div><div class=\"side\">" + pick +
+        "</div><div class=\"odds\">" + esc(leg.odds) + "</div><div class=\"stake\">" +
+        (Number(leg.stake) * 100).toFixed(1) + "%</div></div>";
+    }).join("");
+    return "<article><div class=\"profit\">" + profit + "%</div><div class=\"event\"><h2>" +
+      esc(item.home) + " vs " + esc(item.away) + "</h2><div class=\"meta\">" +
+      esc(item.sport) + " · " + esc(item.league) + " · " + esc(marketLabel(item)) + " · " + age +
+      "s</div></div><div class=\"legs\">" + legs + "</div></article>";
+  }).join("");
+}
+
+let latest = { now: new Date().toISOString(), surebets: [] };
+let filters = [];
+let activeId = null;
+const DEFAULT_SPEC = specFromForm();
+
+form.addEventListener("change", event => {
+  const required = event.target.dataset.required;
+  if (required && event.target.checked) {
+    const book = form.querySelector('[data-book="' + required + '"]');
+    if (book) book.checked = true;
+  }
+  const book = event.target.dataset.book;
+  if (book && !event.target.checked) {
+    const mark = form.querySelector('[data-required="' + book + '"]');
+    if (mark) mark.checked = false;
+  }
+  rememberForm();
+  persist();
+  render(latest);
+});
+form.addEventListener("input", () => {
+  rememberForm();
+  persist();
+  render(latest);
+});
+
+document.getElementById("savedFilters").addEventListener("change", event => {
+  const row = event.target.closest(".saved");
+  if (!row || !event.target.classList.contains("on")) return;
+  const filter = filters.find(item => item.id === row.dataset.id);
+  if (!filter) return;
+  filter.enabled = event.target.checked;
+  persist();
+  render(latest);
+});
+document.getElementById("savedFilters").addEventListener("input", event => {
+  if (!event.target.classList.contains("filter-name")) return;
+  const filter = filters.find(item => item.id === event.target.closest(".saved").dataset.id);
+  if (!filter) return;
+  filter.name = event.target.value;
+  persist();
+});
+document.getElementById("savedFilters").addEventListener("focusin", event => {
+  const row = event.target.closest(".saved");
+  if (row) selectFilter(row.dataset.id);
+});
+document.getElementById("savedFilters").addEventListener("click", event => {
+  const row = event.target.closest(".saved");
+  if (!row) return;
+  if (event.target.classList.contains("copy")) {
+    copyFilter(row.dataset.id);
+    return;
+  }
+  if (event.target.classList.contains("drop")) {
+    deleteFilter(row.dataset.id);
+    return;
+  }
+  if (!event.target.classList.contains("on")) selectFilter(row.dataset.id);
+});
+document.getElementById("addFilter").addEventListener("click", addFilter);
+
+async function tick() {
+  try {
+    const response = await fetch("/api/surebets");
+    if (!response.ok) throw new Error(String(response.status));
+    latest = await response.json();
+    render(latest);
+  } catch {
+    status.textContent = "Could not load the list";
+  }
+}
+
+loadFilters();
+persist();
+paintFilters();
+tick();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>

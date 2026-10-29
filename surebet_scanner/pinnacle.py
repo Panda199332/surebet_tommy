@@ -1,0 +1,1212 @@
+"""pinnapi 라이브 WebSocket을 Quote 로 바꾼다.
+
+wss://pinnapi.com/ws/feed 가 축구·농구·테니스 라이브 프레임을 보낸다.
+끊기면 GET /kit/v1/markets?sport_id=&event_type=live&when_stale=hide 로 메운다.
+since 증분은 쓰지 않는다.
+REST 기간은 description 으로만 접는다.
+테니스 부모의 스프레드·토탈은 세트 라인이고, (Games) 자식만 게임 라인이다.
+소켓 matchup 은 participants 와 markets 로 온다.
+period 0 머니라인은 풀타임 1X2, 테니스 period 1–5 머니라인은 Set1–Set5 다.
+축구 period 1 머니라인·토탈·팀 토탈은 전반이다.
+농구 라이브 period 정수는 0 풀타임, 1·2 전후반, 3–6 1–4쿼터다. REST 기간은 설명으로만 접는다.
+농구 쿼터 머니라인과 쿼터 팀 토탈은 넣지 않는다. 농구 팀 토탈은 period 0 만 홈·원정으로 나눈다.
+period 0 토탈은 풀타임 오버/언더다. 농구 period 0 스프레드는 홈 라인 하나의 풀타임 핸디캡이다.
+축구 팀 토탈은 키 끝의 home/away 로 홈·원정 토탈을 나눈다.
+미국식 가격은 소수 배당으로 바꾼다. 대체 토탈 라인도 라인 번호 그대로 둔다.
+테니스 세트 토탈은 부모 경기에 있고, 게임 토탈은 (Games) 자식에만 있다.
+게임 토탈은 선수 이름이 같은 부모 경기의 id 로 붙인다. parentId 가 달라도 그 id 를 쓴다.
+코너처럼 괄호로 끝나는 다른 파생 경기는 넣지 않는다.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+import socket
+import ssl
+import struct
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from urllib import error, request
+from urllib.parse import quote, urlparse
+
+from .board import QuoteBoard, QuoteRef
+from .models import (
+    AWAY,
+    DOUBLE_CHANCE,
+    DRAW,
+    AWAY_TOTAL,
+    HOME,
+    HOME_TOTAL,
+    LINE_QUANT,
+    MONEYLINE,
+    ODDS_QUANT,
+    OVER,
+    SET_SPREAD,
+    SET_TOTAL,
+    SPREAD,
+    TOTAL,
+    UNDER,
+    Quote,
+    line_token,
+    parse_decimal,
+)
+
+logger = logging.getLogger("surebet")
+RAW_LOG_PATH = Path("logs") / "pinnacle.log"
+_raw_lock = threading.Lock()
+_raw_logger: logging.Logger | None = None
+
+SPORT_IDS = {"Soccer": 1, "Tennis": 2, "Basketball": 3}
+SPORT_BY_ID = {sport_id: name for name, sport_id in SPORT_IDS.items()}
+SCALE_MAX_RPS = 30
+DEFAULT_RPS = 20
+FEED_URL = "wss://pinnapi.com/ws/feed"
+
+_SECT_BY_MARKET = {
+    MONEYLINE: "Moneyline",
+    SPREAD: "Spreads",
+    SET_SPREAD: "Spreads",
+    TOTAL: "Totals",
+    SET_TOTAL: "Totals",
+}
+_BASKETBALL_LIVE_PERIODS = {1: "1H", 2: "2H", 3: "Q1", 4: "Q2", 5: "Q3", 6: "Q4"}
+_PERIOD_BY_DESCRIPTION = {
+    "game": "FT",
+    "match": "FT",
+    "full time": "FT",
+    "ft": "FT",
+    "1st half": "1H",
+    "first half": "1H",
+    "2nd half": "2H",
+    "second half": "2H",
+    "1st quarter": "Q1",
+    "first quarter": "Q1",
+    "2nd quarter": "Q2",
+    "second quarter": "Q2",
+    "3rd quarter": "Q3",
+    "third quarter": "Q3",
+    "4th quarter": "Q4",
+    "fourth quarter": "Q4",
+    "1st set": "Set1",
+    "set 1": "Set1",
+    "first set": "Set1",
+    "2nd set": "Set2",
+    "set 2": "Set2",
+    "second set": "Set2",
+    "3rd set": "Set3",
+    "set 3": "Set3",
+    "third set": "Set3",
+    "4th set": "Set4",
+    "set 4": "Set4",
+    "fourth set": "Set4",
+    "5th set": "Set5",
+    "set 5": "Set5",
+    "fifth set": "Set5",
+}
+
+_GAMES_SUFFIX = re.compile(r"\s*\(Games\)\s*$", re.IGNORECASE)
+_DERIVATIVE_NAME = re.compile(r"\s*\([^)]+\)\s*$")
+_DESIGNATION = {"home": HOME, "away": AWAY, "draw": DRAW}
+_DC_DESIGNATION = {
+    "1x": "1X",
+    "x2": "X2",
+    "12": "12",
+    "home_draw": "1X",
+    "homedraw": "1X",
+    "draw_away": "X2",
+    "drawaway": "X2",
+    "home_away": "12",
+    "homeaway": "12",
+}
+
+
+class RateLimit(Exception):
+    pass
+
+
+class PinnacleError(Exception):
+    def __init__(self, status: int):
+        super().__init__(f"pinnacle http {status}")
+        self.status = status
+
+
+@dataclass(frozen=True)
+class DropRef:
+    event_id: str
+    period_number: int
+    sect: str
+    outcome: str
+    line: str
+    sport: str
+    source_event_id: str
+    period: str
+    market: str
+    side: str
+
+    def quote_ref(self) -> QuoteRef:
+        return QuoteRef(self.source_event_id, self.period, self.market, self.side, self.line)
+
+
+@dataclass
+class PinnacleParse:
+    quotes: list[Quote]
+    refs: list[DropRef] = field(default_factory=list)
+    stale: bool = False
+    unknown_periods: list[str] = field(default_factory=list)
+
+
+def parse_pinnacle(payload: object, sport: str, received_at: datetime) -> PinnacleParse:
+    if not isinstance(payload, dict):
+        return PinnacleParse([])
+    if payload.get("hidden") == "stale" or payload.get("stale") is True:
+        return PinnacleParse([], stale=True)
+
+    events = payload.get("events") or []
+    if not isinstance(events, list):
+        return PinnacleParse([])
+
+    parents: dict[object, dict] = {}
+    children: list[dict] = []
+    matchups: list[dict] = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        if event.get("event_type") not in (None, "live"):
+            continue
+        if not event.get("is_have_odds", True):
+            continue
+        if _is_matchup(event):
+            matchups.append(event)
+            continue
+        if not event.get("periods"):
+            continue
+        if event.get("parent_id"):
+            children.append(event)
+        else:
+            parents[event.get("event_id")] = event
+
+    quotes: list[Quote] = []
+    refs: list[DropRef] = []
+    unknown: list[str] = []
+    seen: set[str] = set()
+
+    def note(label: str) -> None:
+        if label not in seen:
+            seen.add(label)
+            unknown.append(label)
+
+    def take(event, names_from, kind) -> None:
+        found, indexed = _event_quotes(event, names_from, sport, kind, received_at, note)
+        quotes.extend(found)
+        refs.extend(indexed)
+
+    parent_ids = _tennis_parent_ids(matchups) if sport == "Tennis" else {}
+    for event in matchups:
+        quotes.extend(_matchup_quotes(event, sport, received_at, parent_ids))
+
+    for event in parents.values():
+        take(event, event, "match")
+
+    if sport == "Tennis":
+        for event in children:
+            parent = parents.get(event.get("parent_id"))
+            names_from = parent or event
+            take(event, names_from, "games")
+
+    return PinnacleParse(quotes, refs, stale=False, unknown_periods=unknown)
+
+
+def _is_matchup(event: dict) -> bool:
+    if event.get("type") == "matchup":
+        return True
+    return isinstance(event.get("participants"), list) and isinstance(event.get("markets"), list)
+
+
+def _tennis_parent_ids(matchups: list[dict]) -> dict[tuple[str, str], object]:
+    found: dict[tuple[str, str], object] = {}
+    for event in matchups:
+        pair = _matchup_name_pair(event)
+        if pair is None or pair[2]:
+            continue
+        parent_id = event.get("event_id", event.get("id"))
+        if parent_id is not None:
+            found[(pair[0], pair[1])] = parent_id
+    return found
+
+
+def _matchup_name_pair(event: dict) -> tuple[str, str, bool] | None:
+    participants = event.get("participants")
+    if not isinstance(participants, list):
+        return None
+    home = _aligned(participants, "home")
+    away = _aligned(participants, "away")
+    if home is None or away is None:
+        return None
+    home_name = str(home.get("name") or "").strip()
+    away_name = str(away.get("name") or "").strip()
+    if not home_name or not away_name:
+        return None
+    games = bool(_GAMES_SUFFIX.search(home_name) and _GAMES_SUFFIX.search(away_name))
+    if (_DERIVATIVE_NAME.search(home_name) or _DERIVATIVE_NAME.search(away_name)) and not games:
+        return None
+    return _name_key(home_name), _name_key(away_name), games
+
+
+def _name_key(name: str) -> str:
+    return _GAMES_SUFFIX.sub("", name).strip().casefold()
+
+
+def _matchup_quotes(
+    event: dict,
+    sport: str,
+    received_at: datetime,
+    parent_ids: dict[tuple[str, str], object] | None = None,
+) -> list[Quote]:
+    participants = event.get("participants")
+    if not isinstance(participants, list):
+        return []
+    home = _aligned(participants, "home")
+    away = _aligned(participants, "away")
+    if home is None or away is None:
+        return []
+    home_name = str(home.get("name") or "").strip()
+    away_name = str(away.get("name") or "").strip()
+    if not home_name or not away_name:
+        return []
+    games = bool(_GAMES_SUFFIX.search(home_name) and _GAMES_SUFFIX.search(away_name))
+    if (_DERIVATIVE_NAME.search(home_name) or _DERIVATIVE_NAME.search(away_name)) and not games:
+        return []
+    if games:
+        home_name = _GAMES_SUFFIX.sub("", home_name).strip()
+        away_name = _GAMES_SUFFIX.sub("", away_name).strip()
+        named = (parent_ids or {}).get((_name_key(home_name), _name_key(away_name)))
+        source_id = named if named is not None else event.get("parentId", event.get("parent_id"))
+    else:
+        source_id = event.get("event_id", event.get("id"))
+    if source_id is None or not home_name or not away_name:
+        return []
+    league = event.get("league_name")
+    if not league:
+        league = event.get("league")
+    if isinstance(league, dict):
+        league = league.get("name") or ""
+    markets = event.get("markets")
+    if not isinstance(markets, list):
+        return []
+    score = _participant_score(home, away, sport)
+    quotes: list[Quote] = []
+    for market in markets:
+        if not isinstance(market, dict):
+            continue
+        kind = _matchup_market_kind(market)
+        if kind is None or (kind == "double" and sport != "Soccer"):
+            continue
+        if games and kind != "total":
+            continue
+        if kind == "total" and sport == "Tennis" and not games:
+            continue
+        if kind == "team_total" and sport not in {"Soccer", "Basketball"}:
+            continue
+        period_name = _matchup_period_name(sport, kind, market.get("period"))
+        if period_name is None:
+            continue
+        if str(market.get("status") or "open").casefold() != "open":
+            continue
+        if kind == "spread" and sport != "Basketball":
+            continue
+        if kind not in {"total", "spread", "team_total"} and market.get("isAlternate"):
+            continue
+        prices = market.get("prices")
+        if not isinstance(prices, list):
+            continue
+        spread_line = _spread_home_line(prices) if kind == "spread" else None
+        if kind == "spread" and spread_line is None:
+            continue
+        for row in prices:
+            if not isinstance(row, dict):
+                continue
+            label = str(row.get("designation") or "").casefold().replace("-", "_").replace(" ", "")
+            line = None
+            if kind == "moneyline":
+                side = _DESIGNATION.get(label)
+                market_name = MONEYLINE
+            elif kind == "total":
+                side = {"over": OVER, "under": UNDER}.get(label)
+                market_name = TOTAL
+                line = parse_decimal(row.get("points"))
+                if side is None or line is None or line <= 0:
+                    continue
+                line = line.quantize(LINE_QUANT)
+            elif kind == "spread":
+                side = {"home": HOME, "away": AWAY}.get(label)
+                market_name = SPREAD
+                line = spread_line
+            elif kind == "team_total":
+                side = {"over": OVER, "under": UNDER}.get(label)
+                market_name = _team_total_name(market)
+                line = parse_decimal(row.get("points"))
+                if side is None or market_name is None or line is None or line <= 0:
+                    continue
+                line = line.quantize(LINE_QUANT)
+            else:
+                side = _DC_DESIGNATION.get(label)
+                market_name = DOUBLE_CHANCE
+            if side is None:
+                continue
+            quote = _quote(
+                "pinnacle",
+                sport,
+                source_id,
+                str(league or ""),
+                home_name,
+                away_name,
+                period_name,
+                market_name,
+                line,
+                side,
+                _american_decimal(row.get("price")),
+                score,
+                received_at,
+            )
+            if quote is not None:
+                quotes.append(quote)
+    return quotes
+
+
+def _matchup_market_kind(market: dict) -> str | None:
+    raw = str(market.get("type") or "").casefold().replace("-", "").replace("_", "")
+    bits = str(market.get("key") or "").casefold().split(";")
+    token = bits[2] if len(bits) >= 3 else ""
+    if raw == "doublechance" or token in {"dc", "doublechance"}:
+        return "double"
+    if raw == "moneyline" or token == "m":
+        return "moneyline"
+    if raw == "total" or token == "ou":
+        return "total"
+    if raw == "teamtotal" or token == "tt":
+        return "team_total"
+    if raw == "spread" or token == "s":
+        return "spread"
+    return None
+
+
+def _team_total_name(market: dict) -> str | None:
+    bits = str(market.get("key") or "").casefold().split(";")
+    team = bits[-1] if bits else ""
+    if team == "home":
+        return HOME_TOTAL
+    if team == "away":
+        return AWAY_TOTAL
+    return None
+
+
+def _spread_home_line(prices: list) -> Decimal | None:
+    home_line = None
+    away_line = None
+    for row in prices:
+        if not isinstance(row, dict):
+            continue
+        label = str(row.get("designation") or "").casefold().replace("-", "_").replace(" ", "")
+        points = parse_decimal(row.get("points"))
+        if points is None:
+            continue
+        points = points.quantize(LINE_QUANT)
+        if label == "home":
+            home_line = points
+        elif label == "away":
+            away_line = points
+    if home_line is None or away_line is None or away_line != -home_line:
+        return None
+    return home_line
+
+
+def _aligned(participants: list, alignment: str) -> dict | None:
+    for row in participants:
+        if isinstance(row, dict) and str(row.get("alignment") or "").casefold() == alignment:
+            return row
+    return None
+
+
+def _matchup_period_name(sport: str, kind: str, value: object) -> str | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    if number == 0:
+        return "FT"
+    if sport == "Basketball":
+        period = _BASKETBALL_LIVE_PERIODS.get(number)
+        if period is None or kind == "team_total":
+            return None
+        if kind == "moneyline" and period not in {"1H", "2H"}:
+            return None
+        if kind in {"moneyline", "total", "spread"}:
+            return period
+        return None
+    if sport == "Soccer" and number == 1 and kind in {"moneyline", "total", "team_total"}:
+        return "1H"
+    if sport == "Tennis" and kind == "moneyline" and 1 <= number <= 5:
+        return f"Set{number}"
+    return None
+
+
+def _american_decimal(price: object) -> Decimal | None:
+    number = parse_decimal(price)
+    if number is None or number == 0:
+        return None
+    hundred = Decimal(100)
+    if number > 0:
+        return Decimal(1) + number / hundred
+    return Decimal(1) + hundred / abs(number)
+
+
+def _participant_score(home: dict, away: dict, sport: str) -> str:
+    key = "setsWon" if sport == "Tennis" else "score"
+    left = home.get("state") if isinstance(home.get("state"), dict) else {}
+    right = away.get("state") if isinstance(away.get("state"), dict) else {}
+    if left.get(key) is None or right.get(key) is None:
+        return ""
+    return f"{left[key]}-{right[key]}"
+
+
+def _event_quotes(event, names_from, sport, kind, received_at, note) -> tuple[list[Quote], list[DropRef]]:
+    if kind == "games":
+        source_id = event.get("parent_id") or names_from.get("event_id")
+    else:
+        source_id = names_from.get("event_id")
+    if source_id is None:
+        return [], []
+    home = _clean_name(names_from.get("home"))
+    away = _clean_name(names_from.get("away"))
+    if not home or not away:
+        return [], []
+    league = str(names_from.get("league_name") or names_from.get("league") or "")
+    score = _match_score(names_from if names_from.get("state") else event, sport)
+    out: list[Quote] = []
+    refs: list[DropRef] = []
+    periods = event.get("periods") or {}
+    if not isinstance(periods, dict):
+        return [], []
+    for period in periods.values():
+        if not isinstance(period, dict):
+            continue
+        description = str(period.get("description") or "").strip()
+        if not description:
+            note(f"#{period.get('number')}")
+            continue
+        mapped = _PERIOD_BY_DESCRIPTION.get(description.casefold())
+        if mapped is None:
+            note(description)
+            continue
+        found, indexed = _prices(
+            period,
+            sport=sport,
+            kind=kind,
+            book="pinnacle",
+            source_event_id=str(source_id),
+            price_event_id=str(event.get("event_id") or source_id),
+            period_number=_period_number(period),
+            league=league,
+            home=home,
+            away=away,
+            period_name=mapped,
+            score=score,
+            received_at=received_at,
+        )
+        out.extend(found)
+        refs.extend(indexed)
+    return out, refs
+
+
+def _period_number(period: dict) -> int | None:
+    number = period.get("number")
+    if number is None:
+        return None
+    try:
+        return int(number)
+    except (TypeError, ValueError):
+        return None
+
+
+def _prices(
+    period, sport, kind, book, source_event_id, price_event_id, period_number,
+    league, home, away, period_name, score, received_at,
+):
+    quotes = []
+    refs: list[DropRef] = []
+
+    def add(market, line, side, price):
+        quote = _quote(
+            book, sport, source_event_id, league, home, away,
+            period_name, market, line, side, price, score, received_at,
+        )
+        if quote is None:
+            return
+        quotes.append(quote)
+        if period_number is None:
+            return
+        refs.append(
+            DropRef(
+                event_id=price_event_id,
+                period_number=period_number,
+                sect=_SECT_BY_MARKET[market],
+                outcome=side,
+                line=line_token(quote.line),
+                sport=sport,
+                source_event_id=str(source_event_id),
+                period=period_name,
+                market=market,
+                side=side,
+            )
+        )
+    if kind == "match":
+        money = period.get("money_line") or {}
+        if isinstance(money, dict):
+            mapping = ((HOME, money.get("home")), (DRAW, money.get("draw")), (AWAY, money.get("away")))
+            for side, price in mapping:
+                add(MONEYLINE, None, side, price)
+        spread_market = SET_SPREAD if sport == "Tennis" else SPREAD
+        total_market = SET_TOTAL if sport == "Tennis" else TOTAL
+    else:
+        spread_market = SPREAD
+        total_market = TOTAL
+
+    spreads = period.get("spreads") or {}
+    if isinstance(spreads, dict):
+        for key, row in spreads.items():
+            if not isinstance(row, dict):
+                continue
+            line = parse_decimal(row.get("hdp", key))
+            if line is None:
+                continue
+            line = line.quantize(LINE_QUANT)
+            for side, price_key in ((HOME, "home"), (AWAY, "away")):
+                add(spread_market, line, side, row.get(price_key))
+
+    totals = period.get("totals") or {}
+    if isinstance(totals, dict):
+        for key, row in totals.items():
+            if not isinstance(row, dict):
+                continue
+            line = parse_decimal(row.get("points", key))
+            if line is None or line <= 0:
+                continue
+            line = line.quantize(LINE_QUANT)
+            for side, price_key in ((OVER, "over"), (UNDER, "under")):
+                add(total_market, line, side, row.get(price_key))
+    return quotes, refs
+
+
+def _quote(book, sport, source_event_id, league, home, away, period, market, line, side, price, score, received_at):
+    odds = parse_decimal(price)
+    if odds is None:
+        return None
+    odds = odds.quantize(ODDS_QUANT)
+    if odds <= 1:
+        return None
+    return Quote(
+        book=book,
+        sport=sport,
+        source_event_id=str(source_event_id),
+        league=league,
+        home=home,
+        away=away,
+        period=period,
+        market=market,
+        line=line.quantize(LINE_QUANT) if isinstance(line, Decimal) else None,
+        side=side,
+        odds=odds,
+        score=score,
+        received_at=received_at,
+    )
+
+
+def _clean_name(value: object) -> str:
+    text = str(value or "").strip()
+    return _GAMES_SUFFIX.sub("", text).strip()
+
+
+def _match_score(event: dict, sport: str) -> str:
+    state = event.get("state") or {}
+    if not isinstance(state, dict):
+        return ""
+    home = state.get("home") or {}
+    away = state.get("away") or {}
+    if not isinstance(home, dict) or not isinstance(away, dict):
+        return ""
+    key = "setsWon" if sport == "Tennis" else "score"
+    if home.get(key) is None or away.get(key) is None:
+        return ""
+    return f"{home[key]}-{away[key]}"
+
+
+def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
+    """받은 Pinnacle 본문만 파일에 남긴다. 요청 헤더와 API 키는 넣지 않는다."""
+    record = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "kind": kind,
+        "url": url,
+        "status": status,
+        "body": body,
+    }
+    line = json.dumps(record, ensure_ascii=False, default=str)
+    raw = _raw_file_logger()
+    raw.info(line)
+
+
+def _raw_file_logger() -> logging.Logger:
+    global _raw_logger
+    with _raw_lock:
+        if _raw_logger is not None:
+            return _raw_logger
+        RAW_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        raw = logging.getLogger("surebet.pinnacle.raw")
+        raw.setLevel(logging.INFO)
+        raw.propagate = False
+        handler = logging.FileHandler(RAW_LOG_PATH, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        raw.addHandler(handler)
+        _raw_logger = raw
+        return raw
+
+
+def _reset_raw_logger() -> None:
+    global _raw_logger
+    with _raw_lock:
+        if _raw_logger is None:
+            return
+        for handler in list(_raw_logger.handlers):
+            handler.close()
+            _raw_logger.removeHandler(handler)
+        _raw_logger = None
+
+
+def urllib_transport(url: str, headers: dict[str, str], timeout: float = 10) -> tuple[int, object]:
+    req = request.Request(url, headers={**headers, "User-Agent": "surebet-scanner"})
+    try:
+        with request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+            payload = json.loads(body)
+            log_raw("markets", payload, url=url, status=resp.status)
+            return resp.status, payload
+    except error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            payload = {"error": raw[:200]}
+        log_raw("markets", payload, url=url, status=exc.code)
+        return exc.code, payload
+
+
+class PinnacleApi:
+    def __init__(self, base: str, key: str, transport=urllib_transport):
+        self.base = base.rstrip("/")
+        self.key = key
+        self.transport = transport
+
+    def markets(self, sport_id: int) -> dict:
+        url = (
+            f"{self.base}/kit/v1/markets"
+            f"?sport_id={sport_id}&event_type=live&when_stale=hide"
+        )
+        status, payload = self.transport(url, {"x-portal-apikey": self.key})
+        if status == 429:
+            raise RateLimit()
+        if status != 200 or not isinstance(payload, dict):
+            raise PinnacleError(status)
+        return payload
+
+
+class PinnacleSource:
+    book = "pinnacle"
+
+    def __init__(self, api: PinnacleApi, sports: tuple[str, ...] = ("Soccer", "Basketball", "Tennis"), rps: float = DEFAULT_RPS):
+        self.api = api
+        self.sports = sports
+        self.target_rps = _cap_rps(rps)
+        self.feed_stale = False
+        self._events: dict[str, dict[str, dict]] = {sport: {} for sport in sports}
+        self._lock = threading.Lock()
+        self.feed = LiveFeed(self)
+
+    def subscribe_message(self) -> dict:
+        sport_ids = [sport_id for sport_id in (1, 2, 3) if SPORT_BY_ID[sport_id] in self.sports]
+        return {"type": "subscribe", "streams": ["live"], "sport_ids": sport_ids, "status": True}
+
+    def start(self, board: QuoteBoard) -> None:
+        self.feed.start(board)
+
+    def stop(self) -> None:
+        self.feed.stop()
+
+    def poll(self, board: QuoteBoard, now: datetime) -> None:
+        return
+
+    def handle(self, message: dict, board: QuoteBoard, now: datetime) -> str:
+        kind = message.get("type")
+        if kind == "ping":
+            return "pong"
+        if kind == "error" and message.get("error") == "plan_lacks_ws":
+            logger.warning("pinnacle 플랜에 WebSocket이 없다")
+            self.feed.reconnect = False
+            for sport in self.sports:
+                board.fail_sport(self.book, sport)
+            return "stop"
+        if kind == "status":
+            stale = message.get("stale") is True
+            with self._lock:
+                self.feed_stale = stale
+            if stale:
+                logger.warning("pinnacle stale")
+                for sport in self.sports:
+                    board.exclude_sport(self.book, sport)
+            return "continue"
+        if self.feed_stale:
+            return "continue"
+        if kind == "snapshot":
+            self._apply_snapshot(message, board, now)
+            return "continue"
+        if kind == "live":
+            self._apply_live(message, board, now)
+            return "continue"
+        return "continue"
+
+    def backfill(self, board: QuoteBoard, now: datetime) -> None:
+        if self.feed_stale:
+            return
+        for sport in self.sports:
+            try:
+                payload = self.api.markets(SPORT_IDS[sport])
+            except RateLimit:
+                logger.warning("pinnacle 429 %s", sport)
+                board.fail_sport(self.book, sport)
+                continue
+            except (PinnacleError, OSError, TimeoutError):
+                logger.warning("pinnacle 요청 실패 %s", sport)
+                board.fail_sport(self.book, sport)
+                continue
+            if payload.get("stale") is True or payload.get("hidden") == "stale":
+                logger.warning("pinnacle stale %s", sport)
+                board.exclude_sport(self.book, sport)
+                continue
+            self._store_sport(sport, payload.get("events") or [])
+            self._publish(sport, board, now)
+
+    def _apply_snapshot(self, message: dict, board: QuoteBoard, now: datetime) -> None:
+        sport = _sport_of(message)
+        events = message.get("events")
+        if sport not in self.sports or not isinstance(events, list):
+            return
+        if events and not any(_feed_event(item) for item in events):
+            logger.info("pinnacle snapshot 형식이 스냅샷 파서와 다르다 %s", sport)
+            return
+        self._store_sport(sport, events)
+        self._publish(sport, board, now)
+
+    def _apply_live(self, message: dict, board: QuoteBoard, now: datetime) -> None:
+        sport = _sport_of(message)
+        rec = message.get("rec")
+        if sport not in self.sports or not isinstance(rec, dict):
+            return
+        event_id = _event_id(rec)
+        if event_id is None:
+            return
+        op = message.get("op")
+        with self._lock:
+            store = self._events.setdefault(sport, {})
+            if op == "del":
+                store.pop(event_id, None)
+            elif op in {"add", "upd"} and isinstance(rec.get("periods"), dict):
+                current = store.get(event_id, {})
+                incoming = dict(rec)
+                incoming["event_id"] = rec.get("event_id", event_id)
+                if op == "upd" and current:
+                    store[event_id] = _merge_event(current, incoming)
+                else:
+                    store[event_id] = incoming
+            elif op in {"add", "upd"} and _is_matchup(rec):
+                current = store.get(event_id, {})
+                incoming = dict(rec)
+                incoming["event_id"] = rec.get("event_id", event_id)
+                if op == "upd" and current:
+                    if isinstance(incoming.get("markets"), list):
+                        incoming["markets"] = _merge_markets(current.get("markets") or [], incoming["markets"])
+                    else:
+                        incoming["markets"] = current.get("markets", [])
+                    store[event_id] = {**current, **incoming}
+                else:
+                    store[event_id] = incoming
+            else:
+                logger.info("pinnacle live 레코드를 파서에 넣지 않는다 %s %s", sport, event_id)
+                return
+        self._publish(sport, board, now)
+
+    def _store_sport(self, sport: str, events: list) -> None:
+        store: dict[str, dict] = {}
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            event_id = _event_id(event)
+            if event_id is None:
+                continue
+            stored = dict(event)
+            stored["event_id"] = event.get("event_id", event_id)
+            store[event_id] = stored
+        with self._lock:
+            self._events[sport] = store
+
+    def _publish(self, sport: str, board: QuoteBoard, now: datetime) -> None:
+        with self._lock:
+            events = list(self._events.get(sport, {}).values())
+        parsed = parse_pinnacle({"events": events}, sport, now)
+        for label in parsed.unknown_periods:
+            logger.info("pinnacle 기간 드롭 %s %s", sport, label)
+        board.replace_sport(self.book, sport, parsed.quotes, now)
+
+
+class LiveFeed:
+    def __init__(self, source: PinnacleSource):
+        self.source = source
+        self.reconnect = True
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._read = self._read_network
+
+    def start(self, board: QuoteBoard) -> None:
+        if self._thread is not None:
+            return
+        self._board = board
+        self._thread = threading.Thread(target=self._run, name="pinnacle-ws", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.reconnect = False
+
+    def _run(self) -> None:
+        delay = 1.0
+        attempt = 0
+        while not self._stop.is_set() and self.reconnect:
+            try:
+                self._read(reconnect=attempt > 0)
+                delay = 1.0
+            except Exception:
+                if not self.reconnect or self._stop.is_set():
+                    break
+                logger.warning("pinnacle WebSocket 재접속")
+            else:
+                if not self.reconnect or self._stop.is_set():
+                    break
+                logger.warning("pinnacle WebSocket 재접속")
+            if self._stop.wait(delay):
+                break
+            delay = min(delay * 2, 30)
+            attempt += 1
+
+    def _read_network(self, reconnect: bool = False) -> None:
+        host = urlparse(self.source.api.base).hostname or "pinnapi.com"
+        conn = _open_feed(host, self.source.api.key)
+        try:
+            if conn.denied is not None:
+                log_raw("ws", conn.denied, url=FEED_URL, status=conn.status)
+                self.source.handle(conn.denied, self._board, datetime.now(timezone.utc))
+                return
+            _send_text(conn, json.dumps(self.source.subscribe_message()))
+            if reconnect:
+                self.source.backfill(self._board, datetime.now(timezone.utc))
+            while not self._stop.is_set() and self.reconnect:
+                text = _recv_text(conn)
+                if text is None:
+                    return
+                try:
+                    message = json.loads(text)
+                except json.JSONDecodeError:
+                    log_raw("ws", text, url=FEED_URL)
+                    continue
+                if not isinstance(message, dict):
+                    log_raw("ws", message, url=FEED_URL)
+                    continue
+                log_raw("ws", message, url=FEED_URL)
+                action = self.source.handle(message, self._board, datetime.now(timezone.utc))
+                if action == "pong":
+                    _send_text(conn, json.dumps({"type": "pong"}))
+                elif action == "stop":
+                    return
+        finally:
+            conn.close()
+
+
+def _cap_rps(rps: float) -> float:
+    try:
+        value = float(rps)
+    except (TypeError, ValueError):
+        return float(DEFAULT_RPS)
+    if value <= 0:
+        return float(DEFAULT_RPS)
+    return min(value, float(SCALE_MAX_RPS))
+
+
+class _FeedConn:
+    def __init__(self, sock: socket.socket, buf: bytes = b""):
+        self.sock = sock
+        self.buf = buf
+        self.denied: dict | None = None
+        self.status: int | None = None
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def _open_feed(host: str, key: str) -> _FeedConn:
+    raw = socket.create_connection((host, 443), timeout=10)
+    tls = ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+    token = base64.b64encode(os.urandom(16)).decode("ascii")
+    path = "/ws/feed?key=" + quote(key, safe="")
+    tls.sendall(
+        (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {token}\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            "\r\n"
+        ).encode("ascii")
+    )
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = tls.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    head, _, rest = data.partition(b"\r\n\r\n")
+    status_line = head.split(b"\r\n", 1)[0].decode("latin1", "replace")
+    parts = status_line.split(" ", 2)
+    status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    conn = _FeedConn(tls, rest)
+    conn.status = status
+    if status == 101:
+        tls.settimeout(None)
+        return conn
+    body = rest
+    length = 0
+    for line in head.decode("latin1", "replace").split("\r\n")[1:]:
+        if line.lower().startswith("content-length:"):
+            length = int(line.split(":", 1)[1].strip() or 0)
+    while len(body) < length:
+        chunk = tls.recv(4096)
+        if not chunk:
+            break
+        body += chunk
+    text = body[: length or len(body)].decode("utf-8", "replace")
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        payload = {"type": "error", "error": text[:200]}
+    if not isinstance(payload, dict):
+        payload = {"type": "error", "error": text[:200]}
+    if status == 403 and payload.get("error") is None:
+        payload = {"type": "error", "error": "plan_lacks_ws"}
+    if "type" not in payload:
+        payload = {"type": "error", **payload}
+    conn.denied = payload
+    return conn
+
+
+def _send_text(conn: _FeedConn, text: str) -> None:
+    payload = text.encode("utf-8")
+    header = bytearray([0x81])
+    size = len(payload)
+    if size < 126:
+        header.append(0x80 | size)
+    elif size < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", size))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", size))
+    mask = os.urandom(4)
+    header.extend(mask)
+    masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    conn.sock.sendall(bytes(header) + masked)
+
+
+def _recv_text(conn: _FeedConn) -> str | None:
+    while True:
+        frame = _read_frame(conn)
+        if frame is None:
+            return None
+        opcode, payload = frame
+        if opcode == 8:
+            return None
+        if opcode == 9:
+            _send_control(conn, 0x8A, payload)
+            continue
+        if opcode == 10:
+            continue
+        if opcode == 1:
+            return payload.decode("utf-8", "replace")
+
+
+def _send_control(conn: _FeedConn, opcode: int, payload: bytes) -> None:
+    if len(payload) > 125:
+        return
+    header = bytearray([opcode, 0x80 | len(payload)])
+    mask = os.urandom(4)
+    header.extend(mask)
+    masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    conn.sock.sendall(bytes(header) + masked)
+
+
+def _read_frame(conn: _FeedConn) -> tuple[int, bytes] | None:
+    header = _take(conn, 2)
+    if header is None:
+        return None
+    opcode = header[0] & 0x0F
+    masked = header[1] & 0x80
+    length = header[1] & 0x7F
+    if length == 126:
+        extra = _take(conn, 2)
+        if extra is None:
+            return None
+        length = struct.unpack("!H", extra)[0]
+    elif length == 127:
+        extra = _take(conn, 8)
+        if extra is None:
+            return None
+        length = struct.unpack("!Q", extra)[0]
+    mask = b""
+    if masked:
+        mask = _take(conn, 4) or b""
+        if len(mask) != 4:
+            return None
+    payload = _take(conn, length) if length else b""
+    if payload is None:
+        return None
+    if masked:
+        payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    return opcode, payload
+
+
+def _take(conn: _FeedConn, count: int) -> bytes | None:
+    while len(conn.buf) < count:
+        chunk = conn.sock.recv(4096)
+        if not chunk:
+            return None
+        conn.buf += chunk
+    out = conn.buf[:count]
+    conn.buf = conn.buf[count:]
+    return out
+
+
+def _feed_event(item: object) -> bool:
+    return isinstance(item, dict) and (isinstance(item.get("periods"), dict) or _is_matchup(item))
+
+
+def _event_id(rec: dict) -> str | None:
+    value = rec.get("event_id")
+    if value is None:
+        value = rec.get("id")
+    if value is None or value == "":
+        return None
+    return str(value)
+
+
+def _market_parts(market: dict) -> tuple:
+    return (
+        str(market.get("type") or ""),
+        str(market.get("period") or ""),
+        str(bool(market.get("isAlternate"))),
+        str(market.get("side") or ""),
+    )
+
+
+def _merge_markets(current: list, incoming: list) -> list:
+    merged: list = []
+    by_key: dict[str, int] = {}
+    by_parts: dict[tuple, list[int]] = {}
+    for market in current:
+        if not isinstance(market, dict):
+            continue
+        index = len(merged)
+        merged.append(market)
+        key = str(market.get("key") or "")
+        if key:
+            by_key[key] = index
+        by_parts.setdefault(_market_parts(market), []).append(index)
+    for market in incoming:
+        if not isinstance(market, dict):
+            continue
+        key = str(market.get("key") or "")
+        if key and key in by_key:
+            merged[by_key[key]] = market
+            continue
+        if not key:
+            hits = by_parts.get(_market_parts(market), [])
+            if len(hits) == 1:
+                previous = merged[hits[0]]
+                replacement = dict(market)
+                if previous.get("key"):
+                    replacement["key"] = previous["key"]
+                merged[hits[0]] = replacement
+                continue
+        index = len(merged)
+        merged.append(market)
+        if key:
+            by_key[key] = index
+        by_parts.setdefault(_market_parts(market), []).append(index)
+    return merged
+
+
+def _merge_event(current: dict, rec: dict) -> dict:
+    merged = dict(current)
+    for key, value in rec.items():
+        if key == "markets":
+            continue
+        if key == "periods" and isinstance(value, dict) and isinstance(merged.get("periods"), dict):
+            periods = dict(merged["periods"])
+            for period_key, period in value.items():
+                if isinstance(period, dict) and isinstance(periods.get(period_key), dict):
+                    periods[period_key] = _merge_dict(periods[period_key], period)
+                else:
+                    periods[period_key] = period
+            merged["periods"] = periods
+        else:
+            merged[key] = value
+    return merged
+
+
+def _merge_dict(base: dict, patch: dict) -> dict:
+    merged = dict(base)
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = {**merged[key], **value}
+        else:
+            merged[key] = value
+    return merged
+
+
+def _sport_of(drop: dict) -> str | None:
+    sport_id = drop.get("sport_id")
+    if sport_id in SPORT_BY_ID:
+        return SPORT_BY_ID[sport_id]
+    try:
+        if int(sport_id) in SPORT_BY_ID:
+            return SPORT_BY_ID[int(sport_id)]
+    except (TypeError, ValueError):
+        pass
+    name = str(drop.get("sport") or "")
+    if name in SPORT_IDS:
+        return name
+    return None

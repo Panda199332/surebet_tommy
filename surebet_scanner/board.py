@@ -1,0 +1,133 @@
+"""북별 최신 스냅샷.
+
+실패한 북은 직전 호가를 유지하고, stale 인 종목은 곧바로 계산에서 뺀다.
+빈 성공 스냅샷은 그 종목에 진행 중 경기가 없다는 뜻이다.
+스냅샷 교체와 호가 하나 수정은 같은 잠금 안에서 일어난다.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+
+from .models import SPORTS, Quote, line_token
+
+
+@dataclass(frozen=True)
+class QuoteRef:
+    source_event_id: str
+    period: str
+    market: str
+    side: str
+    line: str
+
+
+@dataclass
+class Snap:
+    book: str
+    sport: str
+    quotes: list[Quote]
+    last_success: datetime | None
+    status: str
+    excluded: bool
+
+
+@dataclass
+class QuoteBoard:
+    _snaps: dict[tuple[str, str], Snap] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def replace_sport(self, book: str, sport: str, quotes: list[Quote], now: datetime) -> None:
+        with self._lock:
+            self._snaps[(book, sport)] = Snap(
+                book=book,
+                sport=sport,
+                quotes=list(quotes),
+                last_success=now,
+                status="ok",
+                excluded=False,
+            )
+
+    def replace_book(self, book: str, quotes: list[Quote], now: datetime, sports: tuple[str, ...] = SPORTS) -> None:
+        grouped: dict[str, list[Quote]] = {sport: [] for sport in sports}
+        for quote in quotes:
+            if quote.sport in grouped:
+                grouped[quote.sport].append(quote)
+        for sport, items in grouped.items():
+            self.replace_sport(book, sport, items, now)
+
+    def patch_odds(self, book: str, sport: str, ref: QuoteRef, odds, now: datetime) -> bool:
+        with self._lock:
+            snap = self._snaps.get((book, sport))
+            if snap is None or snap.excluded:
+                return False
+            for index, quote in enumerate(snap.quotes):
+                if _matches(quote, ref):
+                    snap.quotes[index] = replace(quote, odds=odds, received_at=now)
+                    return True
+            return False
+
+    def remove_quote(self, book: str, sport: str, ref: QuoteRef) -> bool:
+        with self._lock:
+            snap = self._snaps.get((book, sport))
+            if snap is None or snap.excluded:
+                return False
+            kept = [quote for quote in snap.quotes if not _matches(quote, ref)]
+            if len(kept) == len(snap.quotes):
+                return False
+            snap.quotes = kept
+            return True
+
+    def exclude_sport(self, book: str, sport: str) -> None:
+        with self._lock:
+            snap = self._snaps.get((book, sport))
+            if snap is None:
+                self._snaps[(book, sport)] = Snap(book, sport, [], None, "stale", True)
+                return
+            snap.status = "stale"
+            snap.excluded = True
+
+    def fail_sport(self, book: str, sport: str) -> None:
+        with self._lock:
+            snap = self._snaps.get((book, sport))
+            if snap is None:
+                self._snaps[(book, sport)] = Snap(book, sport, [], None, "failed", False)
+                return
+            snap.status = "failed"
+
+    def fail_book(self, book: str, sports: tuple[str, ...] = SPORTS) -> None:
+        for sport in sports:
+            self.fail_sport(book, sport)
+
+    def active(self, now: datetime, max_age: timedelta) -> list[Quote]:
+        with self._lock:
+            out: list[Quote] = []
+            for snap in self._snaps.values():
+                if snap.excluded or snap.last_success is None:
+                    continue
+                if now - snap.last_success > max_age:
+                    continue
+                for quote in snap.quotes:
+                    if now - quote.received_at <= max_age:
+                        out.append(quote)
+            return out
+
+    def status_lines(self) -> list[str]:
+        with self._lock:
+            lines = []
+            for key in sorted(self._snaps):
+                snap = self._snaps[key]
+                ts = snap.last_success.isoformat() if snap.last_success else "-"
+                lines.append(f"{snap.book}.{snap.sport}={snap.status} last_success={ts}")
+            return lines
+
+
+def _matches(quote: Quote, ref: QuoteRef) -> bool:
+    return (
+        quote.source_event_id == ref.source_event_id
+        and quote.period == ref.period
+        and quote.market == ref.market
+        and quote.side == ref.side
+        and line_token(quote.line) == ref.line
+    )

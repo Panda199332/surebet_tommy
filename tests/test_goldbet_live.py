@@ -1,0 +1,1189 @@
+import base64
+import hashlib
+import json
+import logging
+import os
+import shutil
+import socket
+import struct
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+from surebet_scanner.board import QuoteBoard
+from surebet_scanner.config import Settings
+from surebet_scanner.goldbet import parse_goldbet
+import surebet_scanner.goldbet_live as goldbet_live
+from surebet_scanner.goldbet_live import (
+    HOME_URL,
+    LIVE_URL,
+    OVERVIEW_IDS,
+    DETAIL_REFRESH,
+    OVERVIEW_PAUSE,
+    REOPEN_PAUSE,
+    CdpConnection,
+    GoldbetLiveSource,
+    ProxyAuthError,
+    _already_fetched,
+    apply_detail,
+    edge_launch_args,
+    leo_payload,
+    parse_leo,
+    proxy_config,
+    proxy_extension_config,
+    run_session,
+    write_proxy_extension,
+)
+from surebet_scanner.models import AWAY, HOME, OVER
+from surebet_scanner.scanner import build
+
+ROOT = Path(__file__).resolve().parents[1]
+NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
+
+
+def _load(name: str):
+    return json.loads((ROOT / "samples" / name).read_text(encoding="utf-8"))
+
+
+def _priced_soccer(home_odds: str):
+    payload = _load("goldbet_leo.json")
+    for row in payload["leo"][0]["mktWbG"]["1x2"]["ms"]["main"]["asl"]:
+        if row["sn"] == "1":
+            row["ov"] = float(home_odds)
+    return payload
+
+
+def _moneyline_leo():
+    payload = _load("goldbet_leo.json")
+    payload["leo"][0]["mktWbG"].pop("hcp")
+    return payload
+
+
+def _handicap_detail():
+    return {
+        "hs": 1,
+        "as": 0,
+        "mktWbD": {
+            "h": {
+                "mn": "Handicap",
+                "ms": {
+                    "line": {
+                        "sl": "-1.5",
+                        "asl": [
+                            {"sn": "1", "ov": 1.8, "ms": 1, "sNL": ""},
+                            {"sn": "2", "ov": 2.0, "ms": 1, "sNL": ""},
+                        ],
+                    }
+                },
+            }
+        },
+    }
+
+
+class ParserTests(unittest.TestCase):
+    def test_leo_keeps_main_lines_and_drops_locked_short_and_unknown(self):
+        parsed = parse_leo(_load("goldbet_leo.json"))
+        self.assertEqual(parsed.bad_names, ["Solo Nome"])
+        self.assertEqual(parsed.unknown_labels, ["Mercato Sconosciuto"])
+        self.assertEqual(len(parsed.events), 1)
+        event = parsed.events[0]
+        self.assertEqual((event.home, event.away, event.score, event.sport), ("Juventus", "Milan", "1-0", "Soccer"))
+        quotes = parse_goldbet({"ok": True, "items": event.list_items}, NOW)
+        money = {quote.side: quote.odds for quote in quotes.quotes if quote.market == "Moneyline"}
+        self.assertEqual(money["Home"], Decimal("2.100"))
+        self.assertEqual(money["Draw"], Decimal("3.400"))
+        self.assertNotIn("Away", money)
+        over = next(quote for quote in quotes.quotes if quote.side == OVER)
+        self.assertEqual(over.odds, Decimal("1.950"))
+        self.assertEqual(over.key.line, "2.5")
+        self.assertFalse(any(quote.side == "Under" for quote in quotes.quotes))
+        spreads = [quote for quote in quotes.quotes if quote.market == "Spread"]
+        self.assertEqual({quote.side for quote in spreads}, {HOME, AWAY})
+        self.assertTrue(all(quote.key.line == "-1.5" for quote in spreads))
+        self.assertTrue(all(quote.score == "1-0" for quote in quotes.quotes))
+        self.assertTrue(all(quote.odds > 1 for quote in quotes.quotes))
+
+    def test_insert_ids_follow_the_quote_and_detail_fills_aams(self):
+        parsed = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Home - Away",
+                        "snm": "basket",
+                        "sid": "2",
+                        "eid": "31",
+                        "tdsc": "NBA",
+                        "tid": 99,
+                        "hs": 10,
+                        "as": 8,
+                        "scrbrd": {"t1": "Home Club", "t2": "Away Club", "mS1": 10, "mS2": 8},
+                        "mktWbG": {
+                            "ml": {
+                                "mn": "Testa A Testa",
+                                "ms": {
+                                    "0": {
+                                        "sl": 0,
+                                        "asl": [
+                                            {"sn": "1", "ov": 1.9, "ms": 1, "si": 11, "oi": 22, "mi": 33, "mti": 44, "sNL": "0"},
+                                            {"sn": "2", "ov": 1.9, "ms": 1, "si": 12, "oi": 23, "mi": 34, "mti": 45, "sNL": "0"},
+                                        ],
+                                    }
+                                },
+                            }
+                        },
+                    }
+                ]
+            }
+        )
+        event = parsed.events[0]
+        quotes = parse_goldbet({"ok": True, "items": event.list_items}, NOW).quotes
+        home = next(quote for quote in quotes if quote.side == HOME)
+        self.assertEqual(home.goldbet.sel_id, "11")
+        self.assertEqual(home.goldbet.odds_id, "22")
+        self.assertEqual(home.goldbet.mark_id, "33")
+        self.assertEqual(home.goldbet.mark_type_id, "44")
+        self.assertEqual(home.goldbet.sel_name, "1")
+        self.assertEqual(home.goldbet.spread_id, "0")
+        self.assertEqual(home.goldbet.mark_name, "Testa A Testa")
+        self.assertEqual(home.goldbet.event_id, "31")
+        self.assertEqual(home.goldbet.discipline_id, "2")
+        self.assertEqual(home.goldbet.tournament_id, "99")
+        self.assertEqual(home.goldbet.aams_id, "")
+        self.assertEqual(home.goldbet.event_name, "Home - Away")
+        self.assertEqual(home.goldbet.sport_name, "basket")
+        self.assertEqual(home.goldbet.first_team, "Home Club")
+        self.assertEqual(home.goldbet.second_team, "Away Club")
+        self.assertEqual(home.goldbet.league_name, "NBA")
+        detail = apply_detail(
+            event,
+            {
+                "eid": "31",
+                "sid": "2",
+                "aid": "AAMS1",
+                "tid": 99,
+                "enm": "Home - Away",
+                "snm": "basket",
+                "tdsc": "NBA",
+                "scrbrd": {"t1": "Home Club", "t2": "Away Club", "mS1": 12, "mS2": 9},
+                "mktWbD": {
+                    "ml": {
+                        "mn": "Testa A Testa",
+                        "ms": {
+                            "0": {
+                                "asl": [
+                                    {"sn": "1", "ov": 1.85, "ms": 1, "si": 11, "oi": 220, "mi": 33, "mti": 44, "sNL": "0"},
+                                    {"sn": "2", "ov": 1.95, "ms": 1, "si": 12, "oi": 230, "mi": 34, "mti": 45, "sNL": "0"},
+                                ]
+                            }
+                        },
+                    }
+                },
+            },
+        )
+        refreshed = parse_goldbet({"ok": True, "items": detail[1]}, NOW).quotes
+        home = next(quote for quote in refreshed if quote.side == HOME)
+        self.assertEqual(home.goldbet.aams_id, "AAMS1")
+        self.assertEqual(home.goldbet.odds_id, "220")
+        self.assertEqual(home.odds, Decimal("1.850"))
+
+    def test_full_time_double_chance_keeps_three_sides(self):
+        parsed = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Alianza - Marathon",
+                        "snm": "calcio",
+                        "sid": "1",
+                        "eid": "10",
+                        "tdsc": "Cup",
+                        "hs": 0,
+                        "as": 0,
+                        "mktWbG": {
+                            "dc": {
+                                "mn": "Doppia Chance",
+                                "ms": {
+                                    "main": {
+                                        "asl": [
+                                            {"sn": "1X", "ov": 1.4, "ms": 1},
+                                            {"sn": "X2", "ov": 1.5, "ms": 1},
+                                            {"sn": "12", "ov": 1.6, "ms": 1},
+                                        ]
+                                    }
+                                },
+                            },
+                            "half": {
+                                "mn": "Doppia Chance 1° Tempo",
+                                "ms": {"main": {"asl": [{"sn": "1X", "ov": 1.3, "ms": 1}]}},
+                            },
+                            "btts": {
+                                "mn": "Gol/No Gol",
+                                "ms": {"main": {"asl": [{"sn": "Gol", "ov": 1.8, "ms": 1}]}},
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+        self.assertEqual(parsed.unknown_labels, [])
+        quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
+        self.assertEqual(
+            {(quote.market, quote.side, quote.period) for quote in quotes.quotes},
+            {("DoubleChance", "1X", "FT"), ("DoubleChance", "X2", "FT"), ("DoubleChance", "12", "FT")},
+        )
+
+    def test_soccer_half_and_team_totals_keep_their_own_keys(self):
+        parsed = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Long An - Thai Nguyen",
+                        "snm": "calcio",
+                        "sid": "1",
+                        "eid": "20",
+                        "tdsc": "Cup",
+                        "hs": 0,
+                        "as": 0,
+                        "mktWbG": {
+                            "ml": {
+                                "mn": "1X2 Primo Tempo",
+                                "ms": {
+                                    "main": {
+                                        "sl": 0,
+                                        "asl": [
+                                            {"sn": "1", "ov": 2.2, "ms": 1},
+                                            {"sn": "X", "ov": 3.1, "ms": 1},
+                                            {"sn": "2", "ov": 3.4, "ms": 1},
+                                        ],
+                                    }
+                                },
+                            },
+                            "hand": {
+                                "mn": "1X2 Hand",
+                                "ms": {
+                                    "main": {
+                                        "sl": 1,
+                                        "asl": [
+                                            {"sn": "1", "ov": 2.4, "ms": 1},
+                                            {"sn": "X", "ov": 3.2, "ms": 1},
+                                            {"sn": "2", "ov": 2.6, "ms": 1},
+                                        ],
+                                    }
+                                },
+                            },
+                            "half_total": {
+                                "mn": "Under/Over 1° Tempo",
+                                "ms": {"main": {"sl": 1.5, "asl": [{"sn": "Over", "ov": 1.9, "ms": 1}, {"sn": "Under", "ov": 1.9, "ms": 1}]}},
+                            },
+                            "home": {
+                                "mn": "Under/Over Casa",
+                                "ms": {"main": {"sl": 0.5, "asl": [{"sn": "Over", "ov": 1.8, "ms": 1}, {"sn": "Under", "ov": 1.9, "ms": 1}]}},
+                            },
+                            "away_half": {
+                                "mn": "U/O Ospite 1°T",
+                                "ms": {"main": {"sl": 0.5, "asl": [{"sn": "Over", "ov": 2.1, "ms": 1}, {"sn": "Under", "ov": 1.7, "ms": 1}]}},
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+        quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
+        found = {(quote.period, quote.market, quote.side, quote.key.line) for quote in quotes.quotes}
+        self.assertIn(("1H", "Moneyline", "Home", ""), found)
+        self.assertIn(("1H", "Moneyline", "Draw", ""), found)
+        self.assertIn(("1H", "Moneyline", "Away", ""), found)
+        self.assertIn(("1H", "Total", "Over", "1.5"), found)
+        self.assertIn(("FT", "HomeTotal", "Over", "0.5"), found)
+        self.assertIn(("1H", "AwayTotal", "Under", "0.5"), found)
+        self.assertFalse(any(quote.market == "Moneyline" and quote.period == "FT" for quote in quotes.quotes))
+
+    def test_tennis_match_winner_is_full_time_moneyline(self):
+        parsed = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Bucsa - Joint",
+                        "snm": "tennis",
+                        "sid": "5",
+                        "eid": "20",
+                        "tdsc": "WTA",
+                        "mktWbG": {
+                            "match": {
+                                "mn": "Vincente Incontro (escl. ritiro)",
+                                "ms": {
+                                    "main": {
+                                        "asl": [
+                                            {"sn": "1", "ov": 1.35, "ms": 1},
+                                            {"sn": "2", "ov": 3.05, "ms": 1},
+                                        ]
+                                    }
+                                },
+                            },
+                            "set": {
+                                "mn": "Vincente (escl. ritiro) Set",
+                                "ms": {"2": {"asl": [{"sn": "1", "ov": 1.8, "ms": 1}, {"sn": "2", "ov": 1.9, "ms": 1}]}},
+                            },
+                            "game": {
+                                "mn": "T/T Set 3 Gioco 4",
+                                "ms": {"main": {"asl": [{"sn": "1", "ov": 1.47, "ms": 1}, {"sn": "2", "ov": 2.5, "ms": 1}]}},
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+        quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
+        self.assertEqual(
+            {(quote.market, quote.side, quote.period, quote.odds) for quote in quotes.quotes},
+            {
+                ("Moneyline", "Home", "FT", Decimal("1.350")),
+                ("Moneyline", "Away", "FT", Decimal("3.050")),
+                ("Moneyline", "Home", "Set2", Decimal("1.800")),
+                ("Moneyline", "Away", "Set2", Decimal("1.900")),
+            },
+        )
+
+    def test_scoreboard_uses_match_points_and_tennis_sets(self):
+        soccer = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Boyaca Chico - Junior",
+                        "snm": "calcio",
+                        "sid": "1",
+                        "eid": "16434123",
+                        "tdsc": "Colombia",
+                        "scrbrd": {
+                            "eventPhaseDesc": "SECOND_HALF",
+                            "mS1": "1",
+                            "mS2": "0",
+                            "tS1": ["1"],
+                            "tS2": ["0"],
+                        },
+                        "mktWbG": {},
+                    }
+                ]
+            }
+        )
+        self.assertEqual(soccer.events[0].score, "1-0")
+        tennis = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Camacho, Emilio - Veliz, Angel",
+                        "snm": "tennis",
+                        "sid": "5",
+                        "eid": "16428279",
+                        "tdsc": "ATP",
+                        "scrbrd": {
+                            "eventPhaseDesc": "SECOND_SET",
+                            "mS1": "15",
+                            "mS2": "30",
+                            "tS1": ["7", "2", "15"],
+                            "tS2": ["6", "3", "30"],
+                        },
+                        "mktWbG": {},
+                    }
+                ]
+            }
+        )
+        self.assertEqual(tennis.events[0].score, "1-0")
+
+    def test_detail_updates_price_period_and_drops_colliding_tennis_lines(self):
+        event = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Sinner - Alcaraz",
+                        "snm": "tennis",
+                        "sid": "5",
+                        "eid": "20",
+                        "tdsc": "ATP",
+                        "mktWbG": {},
+                    }
+                ]
+            }
+        ).events[0]
+        with self.assertLogs("surebet", level=logging.INFO) as logs:
+            applied = apply_detail(event, _load("goldbet_detail.json"))
+        self.assertIsNotNone(applied)
+        score, items, labels = applied
+        self.assertEqual(score, "1-1")
+        self.assertEqual(labels, [])
+        self.assertTrue(any("테니스 라인 충돌" in line for line in logs.output))
+        quotes = parse_goldbet({"ok": True, "items": items}, NOW)
+        self.assertFalse(any(quote.market == "Spread" for quote in quotes.quotes))
+        totals = [quote for quote in quotes.quotes if quote.side == OVER]
+        self.assertEqual(len(totals), 1)
+        self.assertEqual(totals[0].key.line, "22.5")
+        sets = [quote for quote in quotes.quotes if quote.period == "Set1"]
+        self.assertEqual({quote.side for quote in sets}, {HOME, AWAY})
+        self.assertTrue(all(quote.score == "1-1" for quote in quotes.quotes))
+
+    def test_half_and_quarter_follow_description(self):
+        event = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Lakers - Celtics",
+                        "snm": "basket",
+                        "sid": "2",
+                        "eid": "30",
+                        "tdsc": "NBA",
+                        "hs": 20,
+                        "as": 18,
+                        "mktWbG": {
+                            "q": {
+                                "mn": "Money Line",
+                                "ms": {
+                                    "a": {
+                                        "asl": [
+                                            {"sn": "1", "ov": 1.8, "ms": 1, "sNL": "1st Quarter"},
+                                            {"sn": "2", "ov": 2.0, "ms": 1, "sNL": "1st Quarter"},
+                                        ]
+                                    }
+                                },
+                            },
+                            "h": {
+                                "mn": "DNB 1° Tempo",
+                                "ms": {
+                                    "a": {
+                                        "asl": [
+                                            {"sn": "1", "ov": 1.8, "ms": 1, "sNL": ""},
+                                            {"sn": "2", "ov": 1.9, "ms": 1, "sNL": ""},
+                                        ]
+                                    }
+                                },
+                            },
+                            "three": {
+                                "mn": "1X2 1° Tempo",
+                                "ms": {
+                                    "a": {
+                                        "asl": [
+                                            {"sn": "1", "ov": 2.2, "ms": 1, "sNL": ""},
+                                            {"sn": "X", "ov": 3.1, "ms": 1, "sNL": ""},
+                                            {"sn": "2", "ov": 2.4, "ms": 1, "sNL": ""},
+                                        ]
+                                    }
+                                },
+                            },
+                        },
+                    }
+                ]
+            }
+        ).events[0]
+        quotes = parse_goldbet({"ok": True, "items": event.list_items}, NOW).quotes
+        self.assertEqual({quote.period for quote in quotes if quote.sport == "Basketball"}, {"Q1", "1H"})
+        half = [quote for quote in quotes if quote.period == "1H"]
+        self.assertEqual({quote.side for quote in half}, {"Home", "Away"})
+        self.assertTrue(all(quote.score == "20-18" for quote in quotes))
+
+    def test_basketball_dnb_and_team_totals_skip_three_way_lines(self):
+        parsed = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Pelicans - Nuggets",
+                        "snm": "basket",
+                        "sid": "2",
+                        "eid": "31",
+                        "tdsc": "NBA",
+                        "hs": 20,
+                        "as": 18,
+                        "mktWbG": {
+                            "ml": {
+                                "mn": "Testa A Testa",
+                                "ms": {"0": {"sl": 0, "asl": [{"sn": "1", "ov": 1.9, "ms": 1}, {"sn": "2", "ov": 1.9, "ms": 1}]}},
+                            },
+                            "band": {
+                                "mn": "1X2 Basket (5,5 Punti) - No Supp.",
+                                "ms": {
+                                    "0": {
+                                        "sl": 0,
+                                        "asl": [
+                                            {"sn": "1 ", "ov": 2.4, "ms": 1},
+                                            {"sn": "X ", "ov": 8.0, "ms": 1},
+                                            {"sn": "2 ", "ov": 2.5, "ms": 1},
+                                        ],
+                                    }
+                                },
+                            },
+                            "dnb": {
+                                "mn": "DNB 2° Tempo",
+                                "ms": {"0": {"sl": 0, "asl": [{"sn": "1", "ov": 1.85, "ms": 1}, {"sn": "2", "ov": 1.85, "ms": 1}]}},
+                            },
+                            "q": {
+                                "mn": "1X2 - 1° Quarto (2,5 pt)",
+                                "ms": {
+                                    "0": {
+                                        "sl": 0,
+                                        "asl": [
+                                            {"sn": "1", "ov": 2.1, "ms": 1},
+                                            {"sn": "X", "ov": 6.0, "ms": 1},
+                                            {"sn": "2", "ov": 2.2, "ms": 1},
+                                        ],
+                                    }
+                                },
+                            },
+                            "half": {
+                                "mn": "Over/Under 1° Tempo",
+                                "ms": {"115.5": {"sl": 115.5, "asl": [{"sn": "Over", "ov": 1.9, "ms": 1}, {"sn": "Under", "ov": 1.9, "ms": 1}]}},
+                            },
+                            "hspread": {
+                                "mn": "T/T Handicap 2° Tempo",
+                                "ms": {"-3.5": {"sl": -3.5, "asl": [{"sn": "1", "ov": 1.87, "ms": 1}, {"sn": "2", "ov": 1.87, "ms": 1}]}},
+                            },
+                            "qtotal": {
+                                "mn": "Under/Over 4° Quarto",
+                                "ms": {"36.5": {"sl": 36.5, "asl": [{"sn": "Under", "ov": 1.9, "ms": 1}, {"sn": "Over", "ov": 1.9, "ms": 1}]}},
+                            },
+                            "qspread": {
+                                "mn": "T/T Handicap 3° Quarto",
+                                "ms": {"-2.5": {"sl": -2.5, "asl": [{"sn": "1", "ov": 1.9, "ms": 1}, {"sn": "2", "ov": 1.9, "ms": 1}]}},
+                            },
+                            "home": {
+                                "mn": "U/O Casa",
+                                "ms": {"117.5": {"sl": 117.5, "asl": [{"sn": "Over", "ov": 1.9, "ms": 1}, {"sn": "Under", "ov": 1.9, "ms": 1}]}},
+                            },
+                            "away": {
+                                "mn": "U/O Ospite",
+                                "ms": {"121.5": {"sl": 121.5, "asl": [{"sn": "Over", "ov": 1.9, "ms": 1}, {"sn": "Under", "ov": 1.9, "ms": 1}]}},
+                            },
+                            "half_home": {
+                                "mn": "U/O Casa 1° Tempo",
+                                "ms": {"56.5": {"sl": 56.5, "asl": [{"sn": "Over", "ov": 1.9, "ms": 1}, {"sn": "Under", "ov": 1.9, "ms": 1}]}},
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+        quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
+        found = {(quote.period, quote.market, quote.side, quote.key.line) for quote in quotes.quotes}
+        self.assertIn(("FT", "Moneyline", "Home", ""), found)
+        self.assertIn(("2H", "Moneyline", "Away", ""), found)
+        self.assertIn(("1H", "Total", "Over", "115.5"), found)
+        self.assertIn(("2H", "Spread", "Home", "-3.5"), found)
+        self.assertIn(("Q4", "Total", "Under", "36.5"), found)
+        self.assertIn(("Q3", "Spread", "Away", "-2.5"), found)
+        self.assertIn(("FT", "HomeTotal", "Over", "117.5"), found)
+        self.assertIn(("FT", "AwayTotal", "Under", "121.5"), found)
+        self.assertFalse(any(quote.side == "Draw" for quote in quotes.quotes))
+        self.assertFalse(any(quote.market == "HomeTotal" and quote.period == "1H" for quote in quotes.quotes))
+        self.assertFalse(any(quote.period == "Q1" for quote in quotes.quotes))
+
+
+class SourceTests(unittest.TestCase):
+    def test_failure_keeps_previous_quotes_until_age(self):
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+        board = QuoteBoard()
+        source.ingest_leo(_load("goldbet_leo.json"))
+        source.publish(NOW)
+        source.poll(board, NOW)
+        self.assertEqual(len(board.active(NOW, timedelta(seconds=8))), 6)
+        self.assertTrue(any(quote.market == "DoubleChance" and quote.side == "1X" for quote in board.active(NOW, timedelta(seconds=8))))
+        self.assertEqual(board._snaps[("goldbet", "Soccer")].last_success, NOW)
+
+        source.mark_failed()
+        source.poll(board, NOW + timedelta(seconds=1))
+        snap = board._snaps[("goldbet", "Soccer")]
+        self.assertEqual(snap.status, "failed")
+        self.assertEqual(snap.last_success, NOW)
+        self.assertEqual(len(board.active(NOW + timedelta(seconds=1), timedelta(seconds=8))), 6)
+        self.assertEqual(board.active(NOW + timedelta(seconds=9), timedelta(seconds=8)), [])
+
+    def test_empty_leo_clears_the_book(self):
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+        board = QuoteBoard()
+        source.ingest_leo(_load("goldbet_leo.json"))
+        source.publish(NOW)
+        source.poll(board, NOW)
+        source.ingest_leo({"leo": []})
+        source.poll(board, NOW + timedelta(seconds=1))
+        self.assertEqual(board._snaps[("goldbet", "Soccer")].status, "ok")
+        self.assertEqual(board._snaps[("goldbet", "Soccer")].quotes, [])
+
+    def test_overview_refreshes_received_at_and_keeps_other_sports(self):
+        clock = {"now": NOW}
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: clock["now"])
+        soccer = _load("goldbet_leo.json")
+        basket = {
+            "leo": [
+                {
+                    "enm": "Lakers - Celtics",
+                    "snm": "basket",
+                    "sid": "2",
+                    "eid": "30",
+                    "tdsc": "NBA",
+                    "hs": 20,
+                    "as": 18,
+                    "mktWbG": {
+                        "m": {
+                            "mn": "Testa A Testa",
+                            "ms": {
+                                "a": {
+                                    "asl": [
+                                        {"sn": "1", "ov": 1.8, "ms": 1},
+                                        {"sn": "2", "ov": 2.0, "ms": 1},
+                                    ]
+                                }
+                            },
+                        },
+                        "h": {
+                            "mn": "Testa A Testa Handicap",
+                            "ms": {
+                                "line": {
+                                    "sl": "-5.5",
+                                    "asl": [
+                                        {"sn": "1", "ov": 1.9, "ms": 1},
+                                        {"sn": "2", "ov": 1.9, "ms": 1},
+                                    ],
+                                }
+                            },
+                        }
+                    },
+                }
+            ]
+        }
+
+        class Session:
+            def __init__(self):
+                self.calls = 0
+                self.detail_jobs = []
+
+            def fetch_overviews(self, sport_ids):
+                self.calls += 1
+                self.ids = list(sport_ids)
+                payload = soccer if self.calls == 1 else _priced_soccer("2.400")
+                return [
+                    {"id": "1", "ok": True, "body": json.dumps(payload)},
+                    {"id": "2", "ok": True, "body": json.dumps(basket)},
+                    {"id": "5", "ok": False, "body": ""},
+                ]
+
+            def fetch_details(self, jobs):
+                self.detail_jobs = jobs
+                return []
+
+        session = Session()
+        source.refresh_overview(session)
+        board = QuoteBoard()
+        source.poll(board, NOW)
+        home = next(
+            quote
+            for quote in board.active(NOW, timedelta(seconds=8))
+            if quote.sport == "Soccer" and quote.side == "Home" and quote.market == "Moneyline"
+        )
+        self.assertEqual(home.odds, Decimal("2.100"))
+        self.assertEqual(home.received_at, NOW)
+        self.assertTrue(any(quote.sport == "Basketball" for quote in board.active(NOW, timedelta(seconds=8))))
+        clock["now"] = NOW + timedelta(seconds=5)
+        source.refresh_overview(session)
+        source.poll(board, clock["now"])
+        home = next(
+            quote
+            for quote in board.active(clock["now"], timedelta(seconds=8))
+            if quote.sport == "Soccer" and quote.side == "Home" and quote.market == "Moneyline"
+        )
+        self.assertEqual(home.odds, Decimal("2.400"))
+        self.assertEqual(home.received_at, clock["now"])
+        self.assertTrue(any(quote.sport == "Basketball" for quote in board.active(clock["now"], timedelta(seconds=8))))
+        source.refresh_missing_spreads(session)
+        self.assertEqual(session.detail_jobs, [])
+
+    def test_detail_adds_only_the_missing_spread(self):
+        clock = {"now": NOW + timedelta(seconds=2)}
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: clock["now"])
+        source.ingest_leo(_moneyline_leo())
+
+        class Session:
+            def __init__(self):
+                self.calls = []
+
+            def fetch_details(self, jobs):
+                self.calls.append(jobs)
+                return [{"eid": job["eid"], "ok": True, "body": json.dumps(_handicap_detail())} for job in jobs]
+
+        session = Session()
+        source.refresh_missing_spreads(session)
+        self.assertEqual(session.calls, [[{"sid": "1", "eid": "10"}]])
+        board = QuoteBoard()
+        source.poll(board, clock["now"])
+        quotes = board.active(clock["now"], timedelta(seconds=8))
+        self.assertTrue(any(quote.market == "Moneyline" and quote.odds == Decimal("2.100") for quote in quotes))
+        spreads = [quote for quote in quotes if quote.market == "Spread"]
+        self.assertEqual({quote.side for quote in spreads}, {HOME, AWAY})
+        self.assertTrue(all(quote.key.line == "-1.5" for quote in spreads))
+        self.assertTrue(all(quote.received_at == clock["now"] for quote in quotes))
+        source.refresh_missing_spreads(session)
+        self.assertEqual(session.calls, [[{"sid": "1", "eid": "10"}]])
+        source.ingest_leo(_moneyline_leo())
+        source.refresh_missing_spreads(session)
+        self.assertEqual(session.calls, [[{"sid": "1", "eid": "10"}]])
+        clock["now"] = clock["now"] + DETAIL_REFRESH
+        source.refresh_missing_spreads(session)
+        self.assertEqual(session.calls, [[{"sid": "1", "eid": "10"}], [{"sid": "1", "eid": "10"}]])
+
+    def test_tennis_detail_is_requested_when_the_winner_prices_are_missing(self):
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+        source.ingest_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Broom - Demin",
+                        "snm": "tennis",
+                        "sid": "5",
+                        "eid": "20",
+                        "tdsc": "Challenger",
+                        "mktWbG": {
+                            "spread": {
+                                "mn": "Handicap Giochi",
+                                "ms": {
+                                    "line": {
+                                        "sl": "-1.5",
+                                        "asl": [
+                                            {"sn": "1", "ov": 1.9, "ms": 1},
+                                            {"sn": "2", "ov": 1.9, "ms": 1},
+                                        ],
+                                    }
+                                },
+                            }
+                        },
+                    }
+                ]
+            }
+        )
+
+        class Session:
+            def fetch_details(self, jobs):
+                self.jobs = jobs
+                return []
+
+        session = Session()
+        source.refresh_missing_spreads(session)
+        self.assertEqual(session.jobs, [{"sid": "5", "eid": "20"}])
+
+    def test_basketball_detail_is_requested_when_the_moneyline_is_missing(self):
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+        source.ingest_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Satria Muda - Rajawali Medan",
+                        "snm": "basket",
+                        "sid": "2",
+                        "eid": "30",
+                        "tdsc": "Indonesia",
+                        "hs": 47,
+                        "as": 44,
+                        "mktWbG": {
+                            "spread": {
+                                "mn": "Testa A Testa Handicap",
+                                "ms": {
+                                    "line": {
+                                        "sl": "-12.5",
+                                        "asl": [
+                                            {"sn": "1", "ov": 1.8, "ms": 1},
+                                            {"sn": "2", "ov": 1.8, "ms": 1},
+                                        ],
+                                    }
+                                },
+                            }
+                        },
+                    }
+                ]
+            }
+        )
+
+        class Session:
+            def fetch_details(self, jobs):
+                self.jobs = jobs
+                return []
+
+        session = Session()
+        source.refresh_missing_spreads(session)
+        self.assertEqual(session.jobs, [{"sid": "2", "eid": "30"}])
+
+    def test_page_fetches_are_not_read_again(self):
+        self.assertTrue(_already_fetched("https://www.goldbet.it/api/sport/live/getOverviewLive?idDiscipline=1"))
+        self.assertTrue(_already_fetched("https://www.goldbet.it/api/sport/live/getDetailsEventLive/1/10"))
+        self.assertFalse(_already_fetched("https://www.goldbet.it/api/sport/live/getLiveSportList"))
+
+    def test_browser_loop_stays_on_the_live_page(self):
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+
+        class Session:
+            def __init__(self):
+                self.urls = []
+                self.ids = []
+
+            def goto(self, url):
+                self.urls.append(url)
+
+            def fetch_overviews(self, sport_ids):
+                self.ids = list(sport_ids)
+                return [
+                    {"id": "1", "ok": True, "body": json.dumps(_load("goldbet_leo.json"))},
+                    {"id": "2", "ok": True, "body": json.dumps({"leo": []})},
+                    {"id": "5", "ok": True, "body": json.dumps({"leo": []})},
+                ]
+
+            def fetch_details(self, jobs):
+                return []
+
+        session = Session()
+        sleeps = []
+
+        def sleep(session, seconds):
+            sleeps.append(seconds)
+            source._stop.set()
+
+        run_session(source, session, sleep)
+        self.assertEqual(session.urls, [HOME_URL, LIVE_URL])
+        self.assertEqual(session.ids, list(OVERVIEW_IDS))
+        self.assertEqual(sleeps, [OVERVIEW_PAUSE])
+
+    def test_collection_break_reconnects_without_closing_edge(self):
+        source = GoldbetLiveSource(runner=lambda _source: None)
+        events = []
+
+        class Fake:
+            def __init__(self, proxy, on_leo):
+                self.alive = True
+
+            def open(self):
+                events.append("open")
+
+            def process_alive(self):
+                return self.alive
+
+            def reconnect(self):
+                events.append("reconnect")
+
+            def drop_sockets(self):
+                events.append("drop")
+
+            def close(self):
+                events.append("close")
+                self.alive = False
+
+        def session_runner(current, session, sleep):
+            events.append("run")
+            if events.count("run") == 1:
+                raise RuntimeError("cdp")
+            current._stop.set()
+
+        with (
+            patch.object(goldbet_live, "CdpSession", Fake),
+            patch.object(goldbet_live, "run_session", session_runner),
+            patch.object(goldbet_live, "REOPEN_PAUSE", 0),
+        ):
+            goldbet_live.run_browser(source)
+        self.assertEqual(events, ["open", "run", "drop", "reconnect", "run", "close"])
+
+    def test_dead_edge_is_opened_again_until_stop(self):
+        source = GoldbetLiveSource(runner=lambda _source: None)
+        events = []
+
+        class Fake:
+            def __init__(self, proxy, on_leo):
+                events.append("new")
+                self.alive = True
+
+            def open(self):
+                events.append("open")
+                if events.count("open") == 1:
+                    self.alive = False
+                    raise RuntimeError("edge exited")
+
+            def process_alive(self):
+                return self.alive
+
+            def reconnect(self):
+                events.append("reconnect")
+
+            def drop_sockets(self):
+                events.append("drop")
+
+            def close(self):
+                events.append("close")
+                self.alive = False
+
+        def session_runner(current, session, sleep):
+            events.append("run")
+            current._stop.set()
+
+        with (
+            patch.object(goldbet_live, "CdpSession", Fake),
+            patch.object(goldbet_live, "run_session", session_runner),
+            patch.object(goldbet_live, "REOPEN_PAUSE", 0),
+        ):
+            goldbet_live.run_browser(source)
+        self.assertEqual(events, ["new", "open", "drop", "close", "new", "open", "run", "close"])
+        self.assertEqual(REOPEN_PAUSE, 2)
+
+
+class WireTests(unittest.TestCase):
+    def test_missing_path_starts_live_source_and_close_stops_it(self):
+        started = {}
+
+        def runner(source):
+            started["proxy"] = source.proxy
+            source._stop.wait(1)
+
+        settings = Settings(
+            books=("goldbet",),
+            goldbet_path="",
+            goldbet_proxy="http://127.0.0.1:8080",
+            pinnacle_key="",
+            alias_path=str(Path("data") / "test-aliases-do-not-write.json"),
+        )
+        with patch("surebet_scanner.goldbet_live.run_browser", runner):
+            scanner = build(settings)
+        try:
+            for _ in range(50):
+                if "proxy" in started:
+                    break
+                time.sleep(0.01)
+            self.assertIsInstance(scanner.sources[0], GoldbetLiveSource)
+            self.assertEqual(started["proxy"], "http://127.0.0.1:8080")
+        finally:
+            scanner.close()
+        self.assertFalse(scanner.sources[0]._thread.is_alive())
+
+    def test_goldbet_path_keeps_the_file_source(self):
+        settings = Settings(
+            books=("goldbet",),
+            goldbet_path="samples/goldbet_live.json",
+            pinnacle_key="",
+            alias_path=str(Path("data") / "test-aliases-do-not-write.json"),
+        )
+        scanner = build(settings)
+        self.assertEqual(scanner.sources[0].__class__.__name__, "GoldbetFileSource")
+        scanner.close()
+
+    def test_proxy_comes_from_the_environment(self):
+        previous = os.environ.get("SUREBET_GOLDBET_PROXY")
+        path = os.environ.get("GOLDBET_SNAPSHOT")
+        os.environ["SUREBET_GOLDBET_PROXY"] = "http://user:secret@127.0.0.1:8080"
+        os.environ.pop("GOLDBET_SNAPSHOT", None)
+        try:
+            settings = Settings.from_env()
+            self.assertEqual(settings.goldbet_proxy, "http://user:secret@127.0.0.1:8080")
+            self.assertEqual(settings.goldbet_path, "")
+            self.assertEqual(
+                proxy_config(settings.goldbet_proxy),
+                {"server": "http://127.0.0.1:8080", "username": "user", "password": "secret"},
+            )
+        finally:
+            if previous is None:
+                os.environ.pop("SUREBET_GOLDBET_PROXY", None)
+            else:
+                os.environ["SUREBET_GOLDBET_PROXY"] = previous
+            if path is None:
+                os.environ.pop("GOLDBET_SNAPSHOT", None)
+            else:
+                os.environ["GOLDBET_SNAPSHOT"] = path
+
+
+class ProxyExtensionTests(unittest.TestCase):
+    def test_extension_sets_http_proxy_and_auth(self):
+        folder = Path(tempfile.mkdtemp())
+        try:
+            write_proxy_extension("https://user:secret@proxy.example:8080", folder)
+            manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                manifest["permissions"],
+                ["proxy", "webRequest", "webRequestAuthProvider"],
+            )
+            self.assertEqual(manifest["host_permissions"], ["<all_urls>"])
+            config = _proxy_config_from_script(folder / "config.js")
+            self.assertEqual(config["scheme"], "http")
+            self.assertEqual(config["host"], "proxy.example")
+            self.assertEqual(config["port"], 8080)
+            self.assertEqual(config["username"], "user")
+            self.assertEqual(config["password"], "secret")
+            background = (folder / "background.js").read_text(encoding="utf-8")
+            self.assertIn("singleProxy", background)
+            self.assertIn("onAuthRequired", background)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_socks_proxy_without_auth_skips_credentials(self):
+        config = proxy_extension_config("socks5://socks.example:1080")
+        self.assertEqual(config["scheme"], "socks5")
+        self.assertEqual(config["port"], 1080)
+        self.assertEqual(config["username"], "")
+        folder = Path(tempfile.mkdtemp())
+        try:
+            write_proxy_extension("socks5://socks.example:1080", folder)
+            background = (folder / "background.js").read_text(encoding="utf-8")
+            self.assertNotIn("onAuthRequired", background)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_socks5h_uses_socks5(self):
+        config = proxy_extension_config("socks5h://127.0.0.1:1080")
+        self.assertEqual(config["scheme"], "socks5")
+        self.assertEqual(config["host"], "127.0.0.1")
+        self.assertEqual(config["port"], 1080)
+
+    def test_missing_port_does_not_open_edge(self):
+        with self.assertRaises(ProxyAuthError):
+            proxy_extension_config("http://proxy.example")
+
+    def test_edge_launch_uses_one_profile(self):
+        cache = Path("Chrome_data") / "BetDev"
+        profile = Path(r"C:\Temp\chrome-profile-abc")
+        launch = edge_launch_args(9333, cache, profile)
+        self.assertEqual(
+            launch,
+            [
+                "--remote-debugging-port=9333",
+                "--remote-allow-origins=*",
+                "--explicitly-allowed-ports=9335",
+                "--bwsi",
+                "--no-first-run",
+                f"--media-cache-dir={cache / 'Data' / 'media'}",
+                f"--disk-cache-dir={cache / 'Data' / 'cache'}",
+                "--disable-default-apps",
+                "--no-default-browser-check",
+                "--disable-breakpad",
+                "--disable-features=DisableLoadExtensionCommandLineSwitch",
+                "--window-size=1500,900",
+                f"--user-data-dir={profile}",
+            ],
+        )
+        self.assertEqual(sum(1 for arg in launch if arg.startswith("--user-data-dir=")), 1)
+        self.assertNotIn("load-extension", json.dumps(launch))
+        self.assertNotIn("proxy", launch)
+        folder = Path(tempfile.mkdtemp())
+        try:
+            with_extension = edge_launch_args(9333, cache, profile, folder)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        self.assertNotIn("--bwsi", with_extension)
+        self.assertIn(f"--disable-extensions-except={folder}", with_extension)
+        self.assertIn(f"--load-extension={folder}", with_extension)
+
+
+class CdpTests(unittest.TestCase):
+    def test_one_command_roundtrip(self):
+        seen = []
+        ready = threading.Event()
+        holder = {}
+
+        def serve():
+            server = socket.socket()
+            server.bind(("127.0.0.1", 0))
+            holder["port"] = server.getsockname()[1]
+            server.listen(1)
+            ready.set()
+            conn, _ = server.accept()
+            try:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    data += conn.recv(4096)
+                key = data.split(b"Sec-WebSocket-Key: ", 1)[1].split(b"\r\n", 1)[0].decode()
+                accept = base64.b64encode(
+                    hashlib.sha1(
+                        (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+                    ).digest()
+                ).decode()
+                conn.sendall(
+                    (
+                        "HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Accept: {accept}\r\n"
+                        "\r\n"
+                    ).encode()
+                )
+                message = json.loads(_read_client_frame(conn))
+                seen.append(message)
+                reply = json.dumps({"id": message["id"], "result": {"value": 7}})
+                _send_server_frame(conn, reply)
+                time.sleep(0.3)
+            finally:
+                conn.close()
+                server.close()
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        link = CdpConnection(f"ws://127.0.0.1:{holder['port']}/devtools/page/test")
+        try:
+            result = link.call("Runtime.evaluate", {"expression": "1"})
+        finally:
+            link.close()
+        thread.join(2)
+        self.assertEqual(seen[0]["method"], "Runtime.evaluate")
+        self.assertEqual(seen[0]["params"], {"expression": "1"})
+        self.assertEqual(result, {"value": 7})
+
+    def test_leo_body_requires_a_list(self):
+        self.assertEqual(leo_payload('{"leo":[{"id":1}]}'), {"leo": [{"id": 1}]})
+        self.assertIsNone(leo_payload('{"ok":true}'))
+        self.assertIsNone(leo_payload('{"leo":{}}'))
+        self.assertIsNone(leo_payload("not-json"))
+
+    def test_raw_log_keeps_the_scraped_body(self):
+        folder = Path(tempfile.mkdtemp())
+        previous = goldbet_live.RAW_LOG_PATH
+        goldbet_live._reset_raw_logger()
+        goldbet_live.RAW_LOG_PATH = folder / "goldbet.log"
+        try:
+            goldbet_live.log_raw(
+                "leo",
+                {"leo": [{"enm": "A - B"}]},
+                url="https://www.goldbet.it/scommesse/live/calcio",
+                status=200,
+            )
+            text = goldbet_live.RAW_LOG_PATH.read_text(encoding="utf-8")
+            self.assertIn("A - B", text)
+            self.assertIn("calcio", text)
+            self.assertIn('"kind": "leo"', text)
+            self.assertNotIn("password", text)
+        finally:
+            goldbet_live._reset_raw_logger()
+            goldbet_live.RAW_LOG_PATH = previous
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _read_client_frame(conn) -> str:
+    def exact(size: int) -> bytes:
+        data = b""
+        while len(data) < size:
+            chunk = conn.recv(size - len(data))
+            if not chunk:
+                raise ConnectionError("closed")
+            data += chunk
+        return data
+
+    header = exact(2)
+    length = header[1] & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", exact(2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", exact(8))[0]
+    mask = exact(4) if header[1] & 0x80 else b""
+    payload = exact(length) if length else b""
+    if mask:
+        payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    return payload.decode()
+
+
+def _send_server_frame(conn, text: str) -> None:
+    data = text.encode()
+    conn.sendall(bytes([0x81, len(data)]) + data)
+
+
+def _proxy_config_from_script(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8")
+    start = text.index("{")
+    return json.loads(text[start:].rstrip().rstrip(";"))

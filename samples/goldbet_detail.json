@@ -1,0 +1,53 @@
+{
+  "hs": 1,
+  "as": 1,
+  "mktWbD": {
+    "set": {
+      "mn": "Handicap Set",
+      "ms": {
+        "line": {
+          "sl": "-1.5",
+          "asl": [
+            {"sn": "1", "ov": 1.9, "ms": 1, "sNL": ""},
+            {"sn": "2", "ov": 1.91, "ms": 1, "sNL": ""}
+          ]
+        }
+      }
+    },
+    "games": {
+      "mn": "Handicap Giochi",
+      "ms": {
+        "line": {
+          "sl": "-1.5",
+          "asl": [
+            {"sn": "1", "ov": 1.8, "ms": 1, "sNL": ""},
+            {"sn": "2", "ov": 1.81, "ms": 1, "sNL": ""}
+          ]
+        }
+      }
+    },
+    "total": {
+      "mn": "Under/Over Giochi",
+      "ms": {
+        "line": {
+          "sl": "22.5",
+          "asl": [
+            {"sn": "Over", "ov": 1.87, "ms": 1, "sNL": ""},
+            {"sn": "Under", "ov": 1.93, "ms": 1, "sNL": ""}
+          ]
+        }
+      }
+    },
+    "setwinner": {
+      "mn": "Vincitore",
+      "ms": {
+        "main": {
+          "asl": [
+            {"sn": "1", "ov": 1.7, "ms": 1, "sNL": "1° Set"},
+            {"sn": "2", "ov": 2.1, "ms": 1, "sNL": "1° Set"}
+          ]
+        }
+      }
+    }
+  }
+}

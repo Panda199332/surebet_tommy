@@ -1,0 +1,185 @@
+"""공통 호가와 슈어벳.
+
+북 원문은 어댑터 안에서 끝나고, 보드 위에는 Quote 만 있다.
+마켓 키는 기간 + 마켓 + 라인이고 사이드는 키 밖이다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Optional
+
+
+SPORTS = ("Soccer", "Basketball", "Tennis")
+
+MONEYLINE = "Moneyline"
+SPREAD = "Spread"
+TOTAL = "Total"
+HOME_TOTAL = "HomeTotal"
+AWAY_TOTAL = "AwayTotal"
+SET_SPREAD = "SetSpread"
+SET_TOTAL = "SetTotal"
+DOUBLE_CHANCE = "DoubleChance"
+
+HOME = "Home"
+DRAW = "Draw"
+AWAY = "Away"
+OVER = "Over"
+UNDER = "Under"
+ONE_X = "1X"
+X_TWO = "X2"
+ONE_TWO = "12"
+DC_CODES = ("DC-01", "DC-02", "DC-03", "DC-04", "DC-05", "DC-06")
+
+PERIODS = frozenset(
+    {"FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4", "Set1", "Set2", "Set3", "Set4", "Set5"}
+)
+
+ODDS_QUANT = Decimal("0.001")
+LINE_QUANT = Decimal("0.01")
+
+
+def parse_decimal(value: object) -> Optional[Decimal]:
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    if isinstance(value, str):
+        text = value.strip().replace(",", ".")
+        if not text:
+            return None
+        try:
+            return Decimal(text)
+        except Exception:
+            return None
+    return None
+
+
+def line_token(line: Optional[Decimal]) -> str:
+    if line is None:
+        return ""
+    text = format(line, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    if text in {"", "-0"}:
+        return "0"
+    return text
+
+
+@dataclass(frozen=True)
+class MarketKey:
+    period: str
+    market: str
+    line: str
+
+    def __str__(self) -> str:
+        if self.line:
+            return f"{self.period} {self.market} {self.line}"
+        return f"{self.period} {self.market}"
+
+
+@dataclass(frozen=True)
+class GoldbetPick:
+    """Goldbet insertBet 경기 한 건에 넣는 피드 값. 로그인과 금액은 클라이언트에 둔다."""
+
+    sel_id: str = ""
+    odds_id: str = ""
+    mark_id: str = ""
+    mark_type_id: str = ""
+    sel_name: str = ""
+    spread_id: str = ""
+    mark_name: str = ""
+    event_id: str = ""
+    discipline_id: str = ""
+    aams_id: str = ""
+    tournament_id: str = ""
+    event_name: str = ""
+    sport_name: str = ""
+    first_team: str = ""
+    second_team: str = ""
+    league_name: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "selId": self.sel_id,
+            "oddsId": self.odds_id,
+            "markId": self.mark_id,
+            "markTypId": self.mark_type_id,
+            "selName": self.sel_name,
+            "spreadId": self.spread_id,
+            "markName": self.mark_name,
+            "evtId": self.event_id,
+            "disId": self.discipline_id,
+            "aamsId": self.aams_id,
+            "tId": self.tournament_id,
+            "evtName": self.event_name,
+            "masterAamsEventName": self.event_name,
+            "sportName": self.sport_name,
+            "firstTeam": self.first_team,
+            "secondTeam": self.second_team,
+            "tName": self.league_name,
+            "isLive": True,
+        }
+
+
+@dataclass(frozen=True)
+class Quote:
+    book: str
+    sport: str
+    source_event_id: str
+    league: str
+    home: str
+    away: str
+    period: str
+    market: str
+    line: Optional[Decimal]
+    side: str
+    odds: Decimal
+    score: str
+    received_at: datetime
+    goldbet: Optional[GoldbetPick] = None
+
+    @property
+    def key(self) -> MarketKey:
+        return MarketKey(self.period, self.market, line_token(self.line))
+
+
+@dataclass(frozen=True)
+class Leg:
+    book: str
+    side: str
+    odds: Decimal
+    stake: Decimal
+    received_at: datetime
+    source_event_id: str
+    home: str
+    away: str
+    goldbet: Optional[GoldbetPick] = None
+
+
+@dataclass(frozen=True)
+class Surebet:
+    id: str
+    sport: str
+    league: str
+    home: str
+    away: str
+    period: str
+    market: str
+    line: str
+    legs: tuple[Leg, ...]
+    profit: Decimal
+    detected_at: datetime
+    flags: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CycleResult:
+    opened: tuple[Surebet, ...]
+    closed: tuple[Surebet, ...]
+    compared: int
+    compares: tuple[Surebet, ...] = ()

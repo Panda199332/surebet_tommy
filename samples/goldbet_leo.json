@@ -1,0 +1,85 @@
+{
+  "leo": [
+    {
+      "enm": "Juventus - Milan",
+      "snm": "calcio",
+      "sid": "1",
+      "eid": "10",
+      "tdsc": "Serie A",
+      "hs": 1,
+      "as": 0,
+      "mktWbG": {
+        "1x2": {
+          "mn": "Esito Finale 1X2",
+          "ms": {
+            "main": {
+              "asl": [
+                {"sn": "1", "ov": 2.1, "ms": 1, "sNL": ""},
+                {"sn": "X", "ov": 3.4, "ms": 1, "sNL": ""},
+                {"sn": "2", "ov": 1.0, "ms": 1, "sNL": ""}
+              ]
+            }
+          }
+        },
+        "uo": {
+          "mn": "Under/Over",
+          "ms": {
+            "line": {
+              "sl": "2.5",
+              "asl": [
+                {"sn": "Over", "ov": 1.95, "ms": 1, "sNL": ""},
+                {"sn": "Under", "ov": 1.9, "ms": 0, "sNL": ""}
+              ]
+            }
+          }
+        },
+        "hcp": {
+          "mn": "Handicap",
+          "ms": {
+            "line": {
+              "sl": "-1.5",
+              "asl": [
+                {"sn": "1", "ov": 2.02, "ms": 1, "sNL": ""},
+                {"sn": "2", "ov": 1.8, "ms": 1, "sNL": ""}
+              ]
+            }
+          }
+        },
+        "dc": {
+          "mn": "Doppia Chance",
+          "ms": {
+            "main": {
+              "asl": [
+                {"sn": "1X", "ov": 1.2, "ms": 1, "sNL": ""}
+              ]
+            }
+          }
+        },
+        "unk": {
+          "mn": "Mercato Sconosciuto",
+          "ms": {
+            "main": {
+              "asl": [
+                {"sn": "Si", "ov": 1.5, "ms": 1, "sNL": ""}
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "enm": "Solo Nome",
+      "snm": "calcio",
+      "sid": "1",
+      "eid": "11",
+      "tdsc": "Serie A"
+    },
+    {
+      "enm": "Virtual - Team",
+      "snm": "ippica",
+      "sid": "9",
+      "eid": "12",
+      "tdsc": "Virtual"
+    }
+  ]
+}

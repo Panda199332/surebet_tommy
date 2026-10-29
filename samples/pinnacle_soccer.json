@@ -1,0 +1,65 @@
+{
+  "sport_id": 1,
+  "sport_name": "Soccer",
+  "last": 100,
+  "stale": false,
+  "events": [
+    {
+      "event_id": 1629513753,
+      "sport_id": 1,
+      "league_name": "Italy - Serie A",
+      "home": "Juventus",
+      "away": "Milan",
+      "event_type": "live",
+      "is_have_odds": true,
+      "parent_id": null,
+      "last": 1111111111,
+      "periods": {
+        "num_0": {
+          "number": 0,
+          "description": "Game",
+          "money_line": {"home": 2.45, "draw": 3.3, "away": 2.9},
+          "spreads": {
+            "-0.5": {"hdp": -0.5, "home": 2.06, "away": 1.82},
+            "1.5": {"hdp": 1.5, "home": 1.0, "away": 1.7}
+          },
+          "totals": {"2.5": {"points": 2.5, "over": 1.9, "under": 1.98}},
+          "team_total": {"home": {"points": 1.5, "over": 1.86, "under": 2.0}}
+        },
+        "num_1": {
+          "number": 1,
+          "description": "1st Half",
+          "money_line": {"home": 2.1, "draw": 2.4, "away": 4.5}
+        },
+        "num_9": {
+          "number": 9,
+          "description": "Corners",
+          "totals": {"9.5": {"points": 9.5, "over": 1.9, "under": 1.9}}
+        }
+      },
+      "state": {"home": {"score": 1}, "away": {"score": 0}}
+    },
+    {
+      "event_id": 99,
+      "parent_id": 1629513753,
+      "home": "Special",
+      "away": "Child",
+      "event_type": "live",
+      "is_have_odds": true,
+      "periods": {
+        "num_0": {
+          "description": "Game",
+          "money_line": {"home": 1.5, "away": 2.5}
+        }
+      }
+    },
+    {
+      "event_id": 100,
+      "home": "Ghost",
+      "away": "Team",
+      "event_type": "live",
+      "is_have_odds": false,
+      "periods": {}
+    }
+  ]
+}
