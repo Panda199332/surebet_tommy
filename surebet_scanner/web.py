@@ -1,4 +1,4 @@
-"""127.0.0.1 에서만 여는 라이브 페이지.
+"""이 컴퓨터의 모든 주소에서 여는 라이브 페이지.
 
 목록 API 는 걸러지지 않은 현재 슈어벳을 준다. 페이지가 보낸 켜진 필터는
 팁 API 에만 적용한다. 필터가 없으면 팁은 비어 있다.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,7 +19,7 @@ from .page_filter import keep_any, parse_filter_specs
 
 logger = logging.getLogger("surebet")
 
-HOST = "127.0.0.1"
+HOST = "0.0.0.0"
 PORT = 8765
 _PAGE = Path(__file__).with_name("live_page.html")
 
@@ -85,8 +86,25 @@ def start_live_page(sink) -> LivePage | None:
         return None
     thread = threading.Thread(target=server.serve_forever, name="surebet-page", daemon=True)
     thread.start()
-    logger.info("라이브 페이지 http://%s:%s", HOST, PORT)
+    for url in _listen_urls():
+        logger.info("라이브 페이지 %s", url)
     return LivePage(server, thread)
+
+
+def _listen_urls() -> list[str]:
+    urls = [f"http://127.0.0.1:{PORT}"]
+    seen = {"127.0.0.1"}
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM)
+    except OSError:
+        infos = []
+    for info in infos:
+        ip = info[4][0]
+        if ip in seen:
+            continue
+        seen.add(ip)
+        urls.append(f"http://{ip}:{PORT}")
+    return urls
 
 
 def _handler(sink):
