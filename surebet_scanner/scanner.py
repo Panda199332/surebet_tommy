@@ -40,6 +40,11 @@ class Scanner:
                     self.board.fail_book(book)
         quotes = self.board.active(now, self.settings.max_leg_age)
         matches = self.matcher.match(quotes)
+        matched = matched_goldbet_ids(matches)
+        for source in self.sources:
+            mark = getattr(source, "set_matched_ids", None)
+            if mark:
+                mark(matched)
         result = self.engine.update(matches, now)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
         return result
@@ -54,13 +59,24 @@ class Scanner:
                 stop()
 
 
+def matched_goldbet_ids(matches) -> set[str]:
+    found: set[str] = set()
+    for event in matches:
+        for quote in event.quotes:
+            if quote.book == "goldbet":
+                found.add(quote.source_event_id)
+    return found
+
+
 def build(settings: Settings) -> Scanner:
     sources = []
     if "goldbet" in settings.books:
         if settings.goldbet_path:
             sources.append(GoldbetFileSource(settings.goldbet_path))
         else:
-            sources.append(GoldbetLiveSource(proxy=settings.goldbet_proxy))
+            sources.append(
+                GoldbetLiveSource(proxy=settings.goldbet_proxy, interval=settings.goldbet_interval)
+            )
     if "pinnacle" in settings.books:
         if settings.pinnacle_key:
             api = PinnacleApi(settings.pinnacle_base, settings.pinnacle_key)

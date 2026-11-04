@@ -301,10 +301,10 @@ def _aligned(member: _Member, side: str) -> str:
 def _events(quotes: list[Quote]) -> list[RawEvent]:
     grouped: dict[tuple[str, str, str], list[Quote]] = {}
     for quote in quotes:
-        grouped.setdefault((quote.book, quote.sport, quote.source_event_id), []).append(quote)
+        grouped.setdefault((quote.book, quote.sport, quote.source_event_id), []).append(quote) # grouped by (book, sport, source_id)
     events = []
     for (book, sport, source_id), rows in grouped.items():
-        head = rows[0]
+        head = rows[0] # every quote has the same shared information like league, home team and away team
         score = next((row.score for row in rows if row.score.strip()), "")
         events.append(
             RawEvent(book, sport, source_id, head.league, head.home, head.away, score, rows)

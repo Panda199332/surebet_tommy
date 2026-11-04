@@ -41,7 +41,7 @@ _TEAM_TOTALS = frozenset({HOME_TOTAL, AWAY_TOTAL})
 _BASKETBALL_HALF_PERIODS = frozenset({"1H", "2H"})
 _BASKETBALL_QUARTER_PERIODS = frozenset({"Q1", "Q2", "Q3", "Q4"})
 _BASKETBALL_HALF_MARKETS = frozenset({MONEYLINE, TOTAL, SPREAD})
-_BASKETBALL_QUARTER_MARKETS = frozenset({TOTAL, SPREAD})
+_BASKETBALL_QUARTER_MARKETS = frozenset({TOTAL, SPREAD, MONEYLINE})
 
 
 class SurebetEngine:
@@ -234,10 +234,10 @@ def _required_sides(sport: str, market: str, period: str) -> tuple[str, ...] | N
     )
     if period not in SUREBET_PERIODS and not tennis_set and not soccer_half and not basketball_half and not basketball_quarter:
         return None
+    if market == MONEYLINE and sport == "Soccer":
+        return None
     if market in {TOTAL, SET_TOTAL, HOME_TOTAL, AWAY_TOTAL}:
         return (OVER, UNDER)
-    if market == MONEYLINE and sport == "Soccer":
-        return (HOME, DRAW, AWAY)
     if market in {MONEYLINE, SPREAD, SET_SPREAD}:
         return (HOME, AWAY)
     return None

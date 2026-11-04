@@ -49,6 +49,7 @@ class QuoteBoard:
                 excluded=False,
             )
 
+
     def replace_book(self, book: str, quotes: list[Quote], now: datetime, sports: tuple[str, ...] = SPORTS) -> None:
         grouped: dict[str, list[Quote]] = {sport: [] for sport in sports}
         for quote in quotes:
@@ -62,11 +63,13 @@ class QuoteBoard:
             snap = self._snaps.get((book, sport))
             if snap is None or snap.excluded:
                 return False
+            changed = False
             for index, quote in enumerate(snap.quotes):
                 if _matches(quote, ref):
                     snap.quotes[index] = replace(quote, odds=odds, received_at=now)
-                    return True
-            return False
+                    changed = True
+            return changed
+
 
     def remove_quote(self, book: str, sport: str, ref: QuoteRef) -> bool:
         with self._lock:
@@ -79,22 +82,31 @@ class QuoteBoard:
             snap.quotes = kept
             return True
 
+
     def exclude_sport(self, book: str, sport: str) -> None:
         with self._lock:
             snap = self._snaps.get((book, sport))
             if snap is None:
-                self._snaps[(book, sport)] = Snap(book, sport, [], None, "stale", True)
                 return
             snap.status = "stale"
             snap.excluded = True
+
 
     def fail_sport(self, book: str, sport: str) -> None:
         with self._lock:
             snap = self._snaps.get((book, sport))
             if snap is None:
-                self._snaps[(book, sport)] = Snap(book, sport, [], None, "failed", False)
+                self._snaps[(book, sport)] = Snap(
+                    book=book,
+                    sport=sport,
+                    quotes=[],
+                    last_success=None,
+                    status="failed",
+                    excluded=False,
+                )
                 return
             snap.status = "failed"
+
 
     def fail_book(self, book: str, sports: tuple[str, ...] = SPORTS) -> None:
         for sport in sports:

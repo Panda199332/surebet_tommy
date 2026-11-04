@@ -16,7 +16,7 @@ from surebet_scanner.match import EventMatcher
 from surebet_scanner.models import OVER, UNDER, CycleResult, Quote
 from surebet_scanner import pinnacle as pinnacle_mod
 from surebet_scanner.pinnacle import PinnacleApi, PinnacleError, PinnacleSource, RateLimit
-from surebet_scanner.scanner import Scanner
+from surebet_scanner.scanner import Scanner, matched_goldbet_ids
 from surebet_scanner.sink import SurebetSink, attach_match_log, reset_match_log
 
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
@@ -569,6 +569,36 @@ class ConfigTests(unittest.TestCase):
             else:
                 os.environ["SUREBET_PINNACLE_RPS"] = previous
 
+    def test_goldbet_interval_is_clamped(self):
+        previous = os.environ.get("SUREBET_GOLDBET_INTERVAL")
+        os.environ["SUREBET_GOLDBET_INTERVAL"] = "90"
+        try:
+            self.assertEqual(Settings.from_env().goldbet_interval, 30)
+        finally:
+            if previous is None:
+                os.environ.pop("SUREBET_GOLDBET_INTERVAL", None)
+            else:
+                os.environ["SUREBET_GOLDBET_INTERVAL"] = previous
+
+    def test_matched_goldbet_ids_reach_the_live_source(self):
+        class Source:
+            book = "goldbet"
+
+            def __init__(self):
+                self.ids = None
+
+            def poll(self, board, now):
+                return None
+
+            def set_matched_ids(self, ids):
+                self.ids = set(ids)
+
+        source = Source()
+        scanner = Scanner(Settings(alias_path="data/aliases.json"), [source], EventMatcher(), SurebetEngine(Settings()), SurebetSink())
+        scanner.run_once()
+        self.assertEqual(source.ids, set())
+        self.assertEqual(matched_goldbet_ids([]), set())
+
 
 class LoopTests(unittest.TestCase):
     def test_surebet_opens_and_closes(self):
@@ -579,13 +609,12 @@ class LoopTests(unittest.TestCase):
             if phase["n"] >= 2:
                 return "ok", []
             return "ok", [
-                q(market="Moneyline", line=None, side="Home", odds=Decimal("3.20")),
-                q(market="Moneyline", line=None, side="Draw", odds=Decimal("3.40")),
+                q(side="Over", odds=Decimal("2.10")),
             ]
 
         def pinn(_now):
-            odds = Decimal("2.20") if phase["n"] == 1 else Decimal("3.50")
-            return "ok", [q(book="pinnacle", market="Moneyline", line=None, source_event_id="9", side="Away", odds=odds)]
+            odds = Decimal("1.80") if phase["n"] == 1 else Decimal("2.10")
+            return "ok", [q(book="pinnacle", source_event_id="9", side="Under", odds=odds)]
 
         scan = scanner_with(gold, pinn, lambda: clock["now"])
         with self.assertLogs("surebet", level=logging.INFO) as logs:
@@ -615,14 +644,13 @@ class LoopTests(unittest.TestCase):
 
         def gold(_now):
             return "ok", [
-                q(market="Moneyline", line=None, side="Home", odds=Decimal("3.20")),
-                q(market="Moneyline", line=None, side="Draw", odds=Decimal("3.40")),
+                q(side="Over", odds=Decimal("2.10")),
             ]
 
         def pinn(_now):
             if phase["stale"]:
                 return "stale", []
-            return "ok", [q(book="pinnacle", market="Moneyline", line=None, source_event_id="9", side="Away", odds=Decimal("3.50"))]
+            return "ok", [q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.10"))]
 
         scan = scanner_with(gold, pinn, lambda: NOW)
         self.assertEqual(len(scan.run_once().opened), 1)
@@ -670,9 +698,8 @@ class LoopTests(unittest.TestCase):
         matcher = EventMatcher()
         linked = matcher.match(
             [
-                q(market="Moneyline", line=None, side="Home", odds=Decimal("3.20"), score="1-0"),
-                q(market="Moneyline", line=None, side="Draw", odds=Decimal("3.40"), score="1-0"),
-                q(book="pinnacle", market="Moneyline", line=None, source_event_id="9", side="Away", odds=Decimal("2.20"), score="1-0"),
+                q(side="Over", odds=Decimal("1.50"), score="1-0"),
+                q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.20"), score="1-0"),
             ]
         )
         self.assertEqual(len(linked), 1)
@@ -685,25 +712,24 @@ class LoopTests(unittest.TestCase):
         with self.assertLogs("surebet", level=logging.INFO) as logs:
             sink.publish(first, board, linked, [])
         text = "\n".join(logs.output)
-        self.assertIn("비교 Soccer Juventus vs Milan FT Moneyline", text)
-        self.assertIn("goldbet Home 3.20", text)
-        self.assertIn("pinnacle Away 2.20", text)
+        self.assertIn("비교 Soccer Juventus vs Milan FT Total", text)
+        self.assertIn("goldbet Over 1.50", text)
+        self.assertIn("pinnacle Under 2.20", text)
         self.assertIn("%", text)
         with self.assertLogs("surebet", level=logging.INFO) as again:
             sink.publish(first, board, linked, [])
         self.assertNotIn("비교 Soccer", "\n".join(again.output))
         moved = matcher.match(
             [
-                q(market="Moneyline", line=None, side="Home", odds=Decimal("3.20"), score="1-0"),
-                q(market="Moneyline", line=None, side="Draw", odds=Decimal("3.40"), score="1-0"),
-                q(book="pinnacle", market="Moneyline", line=None, source_event_id="9", side="Away", odds=Decimal("4.50"), score="1-0"),
+                q(side="Over", odds=Decimal("1.50"), score="1-0"),
+                q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("4.50"), score="1-0"),
             ]
         )
         second = SurebetEngine(Settings()).update(moved, NOW)
         with self.assertLogs("surebet", level=logging.INFO) as changed:
             sink.publish(second, board, moved, [])
         changed_text = "\n".join(changed.output)
-        self.assertIn("pinnacle Away 4.50", changed_text)
+        self.assertIn("pinnacle Under 4.50", changed_text)
         self.assertIn("%", changed_text)
         self.assertGreater(second.compares[0].profit, 0)
 

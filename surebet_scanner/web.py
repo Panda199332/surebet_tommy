@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .models import Surebet
+from .models import AWAY, SET_SPREAD, SPREAD, Surebet
 from .page_filter import keep_any, parse_filter_specs
 
 logger = logging.getLogger("surebet")
@@ -22,6 +22,9 @@ logger = logging.getLogger("surebet")
 HOST = "0.0.0.0"
 PORT = 8765
 _PAGE = Path(__file__).with_name("live_page.html")
+LATENCY_LOG_PATH = Path("logs") / "latency.log"
+_latency_lock = threading.Lock()
+_latency_logger: logging.Logger | None = None
 
 
 def tips(surebets: tuple, specs: list, now: datetime | None = None) -> dict:
@@ -51,20 +54,128 @@ def _item(item: Surebet) -> dict:
         "line": item.line,
         "profit": format(item.profit, "f"),
         "detected_at": item.detected_at.isoformat(),
-        "legs": [_leg(leg) for leg in item.legs],
+        "legs": [_leg(item, leg) for leg in item.legs],
     }
 
 
-def _leg(leg) -> dict:
+def _leg(item: Surebet, leg) -> dict:
     row = {
         "book": leg.book,
         "side": leg.side,
+        "line": _leg_line(item.market, item.line, leg.side),
         "odds": format(leg.odds, "f"),
         "stake": format(leg.stake, "f"),
+        "received_at": leg.received_at.isoformat(),
     }
     if leg.goldbet is not None:
         row["goldbet"] = leg.goldbet.as_dict()
     return row
+
+
+def _leg_line(market: str, line: str, side: str) -> str:
+    """핸디캡 키는 홈 라인이다. 원정 픽은 그 반대 부호다."""
+    if market in {SPREAD, SET_SPREAD} and side == AWAY and line:
+        return _opposite_line(line)
+    return line
+
+
+def _opposite_line(line: str) -> str:
+    text = line.strip()
+    if text in {"", "0"}:
+        return text
+    if text.startswith("+"):
+        text = text[1:]
+    if text.startswith("-"):
+        flipped = text[1:]
+        return "0" if flipped in {"", "0"} else flipped
+    return f"-{text}"
+
+
+def latency_records(payload: object) -> list[dict]:
+    """페이지가 그린 행의 수집 시각과 화면 시각으로 지연을 계산한다."""
+    if not isinstance(payload, list):
+        return []
+    records = []
+    for row in payload[:50]:
+        record = _latency_record(row)
+        if record is not None:
+            records.append(record)
+    return records
+
+
+def _latency_record(row: object) -> dict | None:
+    if not isinstance(row, dict):
+        return None
+    painted = _parse_time(row.get("painted_at"))
+    legs = row.get("legs")
+    if painted is None or not isinstance(legs, list):
+        return None
+    by_book: dict[str, dict] = {}
+    for leg in legs:
+        if isinstance(leg, dict) and isinstance(leg.get("book"), str):
+            by_book[leg["book"]] = leg
+    gold = by_book.get("goldbet")
+    pinnacle = by_book.get("pinnacle")
+    if gold is None or pinnacle is None:
+        return None
+    gold_at = _parse_time(gold.get("received_at"))
+    pinnacle_at = _parse_time(pinnacle.get("received_at"))
+    if gold_at is None or pinnacle_at is None:
+        return None
+    record = {
+        "sport": row.get("sport"),
+        "home": row.get("home"),
+        "away": row.get("away"),
+        "period": row.get("period"),
+        "market": row.get("market"),
+        "line": row.get("line"),
+        "goldbet_odds": gold.get("odds"),
+        "pinnacle_odds": pinnacle.get("odds"),
+        "goldbet_fetched_at": gold_at.isoformat(),
+        "pinnacle_fetched_at": pinnacle_at.isoformat(),
+        "page_at": painted.isoformat(),
+        "goldbet_to_page_ms": _ms(painted, gold_at),
+        "pinnacle_to_page_ms": _ms(painted, pinnacle_at),
+        "fetch_skew_ms": _ms(pinnacle_at, gold_at),
+    }
+    published = _parse_time(row.get("published_at"))
+    if published is not None:
+        record["published_at"] = published.isoformat()
+        record["goldbet_to_publish_ms"] = _ms(published, gold_at)
+        record["publish_to_page_ms"] = _ms(painted, published)
+    return record
+
+
+def _parse_time(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return moment.astimezone(timezone.utc)
+
+
+def _ms(later: datetime, earlier: datetime) -> int:
+    return int((later - earlier).total_seconds() * 1000)
+
+
+def _latency_file() -> logging.Logger:
+    global _latency_logger
+    with _latency_lock:
+        if _latency_logger is not None:
+            return _latency_logger
+        LATENCY_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        named = logging.getLogger("surebet.latency")
+        named.setLevel(logging.INFO)
+        named.propagate = False
+        handler = logging.FileHandler(LATENCY_LOG_PATH, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        named.addHandler(handler)
+        _latency_logger = named
+        return named
 
 
 class LivePage:
@@ -139,20 +250,25 @@ def _handler(sink):
 
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
-            if path != "/api/filters":
-                self._send(404, "text/plain; charset=utf-8", b"not found")
-                return
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b""
             try:
                 payload = json.loads(raw.decode("utf-8")) if raw else []
             except (UnicodeDecodeError, json.JSONDecodeError):
                 payload = None
-            parsed = parse_filter_specs(payload)
-            with lock:
-                specs.clear()
-                specs.extend(parsed)
-            self._send(200, "text/plain; charset=utf-8", b"ok")
+            if path == "/api/filters":
+                parsed = parse_filter_specs(payload)
+                with lock:
+                    specs.clear()
+                    specs.extend(parsed)
+                self._send(200, "text/plain; charset=utf-8", b"ok")
+                return
+            if path == "/api/latency":
+                for record in latency_records(payload):
+                    _latency_file().info(json.dumps(record, ensure_ascii=False))
+                self._send(200, "text/plain; charset=utf-8", b"ok")
+                return
+            self._send(404, "text/plain; charset=utf-8", b"not found")
 
         def _send(self, status: int, content_type: str, body: bytes) -> None:
             self.send_response(status)

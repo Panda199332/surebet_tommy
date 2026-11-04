@@ -597,6 +597,38 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(len(board.active(NOW + timedelta(seconds=1), timedelta(seconds=8))), 6)
         self.assertEqual(board.active(NOW + timedelta(seconds=9), timedelta(seconds=8)), [])
 
+    def test_a_fresh_overview_miss_keeps_the_book(self):
+        clock = {"now": NOW}
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: clock["now"])
+        source.ingest_leo(_load("goldbet_leo.json"))
+        source.publish(NOW)
+        board = QuoteBoard()
+        source.poll(board, NOW)
+
+        class Session:
+            def fetch_overviews(self, sport_ids):
+                raise RuntimeError("evaluate")
+
+        clock["now"] = NOW + timedelta(seconds=2)
+        self.assertFalse(source.refresh_overview(Session()))
+        self.assertEqual(source._fail_gen, 0)
+        source.poll(board, clock["now"])
+        self.assertEqual(board._snaps[("goldbet", "Soccer")].status, "ok")
+        self.assertEqual(len(board.active(clock["now"], timedelta(seconds=8))), 6)
+
+    def test_a_stale_overview_miss_marks_the_book(self):
+        clock = {"now": NOW}
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: clock["now"])
+        source.publish(NOW)
+
+        class Session:
+            def fetch_overviews(self, sport_ids):
+                return []
+
+        clock["now"] = NOW + timedelta(seconds=9)
+        self.assertFalse(source.refresh_overview(Session()))
+        self.assertEqual(source._fail_gen, 1)
+
     def test_empty_leo_clears_the_book(self):
         source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
         board = QuoteBoard()
@@ -710,6 +742,7 @@ class SourceTests(unittest.TestCase):
                 return [{"eid": job["eid"], "ok": True, "body": json.dumps(_handicap_detail())} for job in jobs]
 
         session = Session()
+        source.set_matched_ids({"10"})
         source.refresh_missing_spreads(session)
         self.assertEqual(session.calls, [[{"sid": "1", "eid": "10"}]])
         board = QuoteBoard()
@@ -766,6 +799,9 @@ class SourceTests(unittest.TestCase):
 
         session = Session()
         source.refresh_missing_spreads(session)
+        self.assertFalse(hasattr(session, "jobs"))
+        source.set_matched_ids({"20"})
+        source.refresh_missing_spreads(session)
         self.assertEqual(session.jobs, [{"sid": "5", "eid": "20"}])
 
     def test_basketball_detail_is_requested_when_the_moneyline_is_missing(self):
@@ -806,6 +842,7 @@ class SourceTests(unittest.TestCase):
                 return []
 
         session = Session()
+        source.set_matched_ids({"30"})
         source.refresh_missing_spreads(session)
         self.assertEqual(session.jobs, [{"sid": "2", "eid": "30"}])
 
@@ -838,15 +875,22 @@ class SourceTests(unittest.TestCase):
 
         session = Session()
         sleeps = []
+        rows = []
 
         def sleep(session, seconds):
             sleeps.append(seconds)
             source._stop.set()
 
-        run_session(source, session, sleep)
+        with patch.object(goldbet_live, "log_timing", rows.append):
+            run_session(source, session, sleep)
         self.assertEqual(session.urls, [HOME_URL, LIVE_URL])
         self.assertEqual(session.ids, list(OVERVIEW_IDS))
-        self.assertEqual(sleeps, [OVERVIEW_PAUSE])
+        self.assertEqual(len(sleeps), 1)
+        self.assertAlmostEqual(sleeps[0], OVERVIEW_PAUSE, delta=1)
+        overview = [row for row in rows if row.get("loop") == "overview"]
+        self.assertEqual(len(overview), 1)
+        self.assertTrue(overview[0]["overview_ok"])
+        self.assertEqual(overview[0]["interval_s"], OVERVIEW_PAUSE)
 
     def test_collection_break_reconnects_without_closing_edge(self):
         source = GoldbetLiveSource(runner=lambda _source: None)
@@ -952,6 +996,7 @@ class WireTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertIsInstance(scanner.sources[0], GoldbetLiveSource)
             self.assertEqual(started["proxy"], "http://127.0.0.1:8080")
+            self.assertEqual(scanner.sources[0].interval, 2.5)
         finally:
             scanner.close()
         self.assertFalse(scanner.sources[0]._thread.is_alive())
@@ -1144,6 +1189,7 @@ class CdpTests(unittest.TestCase):
                 url="https://www.goldbet.it/scommesse/live/calcio",
                 status=200,
             )
+            self.assertTrue(goldbet_live.flush_raw_log())
             text = goldbet_live.RAW_LOG_PATH.read_text(encoding="utf-8")
             self.assertIn("A - B", text)
             self.assertIn("calcio", text)
@@ -1153,6 +1199,167 @@ class CdpTests(unittest.TestCase):
             goldbet_live._reset_raw_logger()
             goldbet_live.RAW_LOG_PATH = previous
             shutil.rmtree(folder, ignore_errors=True)
+
+
+class IntervalTests(unittest.TestCase):
+    def test_pause_uses_only_the_remaining_interval(self):
+        self.assertEqual(goldbet_live.pause_after(1.0, 2.5), 1.5)
+        self.assertEqual(goldbet_live.pause_after(3.0, 2.5), 0.0)
+        self.assertEqual(goldbet_live.pause_after(0.2, 0.0), 0.0)
+
+    def test_failure_backs_off_and_success_returns_toward_the_setting(self):
+        self.assertEqual(goldbet_live.next_interval(2.5, 2.5, False), 5)
+        self.assertEqual(goldbet_live.next_interval(5, 2.5, False), 8)
+        self.assertEqual(goldbet_live.next_interval(8, 2.5, True), 5.25)
+        self.assertEqual(goldbet_live.next_interval(2.5, 2.5, True), 2.5)
+
+    def test_http_overview_returns_the_browser_shape(self):
+        seen = {}
+
+        def get(url, cookies, agent, proxy):
+            seen["url"] = url
+            seen["cookies"] = cookies
+            return 200, "{\"leo\":[]}"
+
+        rows = goldbet_live.http_overviews([2], [("sid", "1")], "agent", "", get=get)
+        self.assertEqual(rows, [{"id": "2", "ok": True, "body": "{\"leo\":[]}"}])
+        self.assertIn("idDiscipline=2", seen["url"])
+        self.assertEqual(seen["cookies"], [("sid", "1")])
+
+    def test_blocked_http_falls_back_to_the_page(self):
+        session = goldbet_live.CdpSession("", lambda payload: None)
+        session._cookies = [("sid", "1")]
+        session._user_agent = "agent"
+        page_rows = [{"id": "1", "ok": True, "body": "{\"leo\":[]}"}]
+
+        def evaluate(expression, await_promise=False):
+            return page_rows
+
+        session._evaluate = evaluate
+        with patch.object(goldbet_live, "http_overviews", side_effect=goldbet_live.GoldbetBlocked):
+            rows = session.fetch_overviews([1])
+        self.assertEqual(rows, page_rows)
+        self.assertTrue(session._http_down)
+        self.assertEqual(session._cookies, [("sid", "1")])
+        self.assertIsNone(session._fetch_http(lambda cookies, agent: []))
+
+    def test_page_fetches_run_one_at_a_time(self):
+        session = goldbet_live.CdpSession("", lambda payload: None)
+        session._http_down = True
+        state = {"inside": 0, "max": 0}
+        started = threading.Event()
+
+        def evaluate(expression, await_promise=False):
+            state["inside"] += 1
+            state["max"] = max(state["max"], state["inside"])
+            started.set()
+            time.sleep(0.2)
+            state["inside"] -= 1
+            return []
+
+        session._evaluate = evaluate
+        threads = [
+            threading.Thread(target=session.fetch_overviews, args=([1],)),
+            threading.Thread(target=session.fetch_details, args=([{"sid": "1", "eid": "10"}],)),
+        ]
+        for thread in threads:
+            thread.start()
+        self.assertTrue(started.wait(1))
+        for thread in threads:
+            thread.join(2)
+        self.assertEqual(state["max"], 1)
+
+    def test_http_overview_treats_access_denied_as_a_new_session(self):
+        def get(url, cookies, agent, proxy):
+            return 200, "<html>Access Denied edgesuite</html>"
+
+        with self.assertRaises(goldbet_live.GoldbetBlocked):
+            goldbet_live.http_overviews([1], [("sid", "1")], "agent", "", get=get)
+
+    def test_blocked_overview_reopens_the_live_page(self):
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW, interval=0)
+
+        class Session:
+            def __init__(self):
+                self.urls = []
+                self.calls = 0
+
+            def goto(self, url):
+                self.urls.append(url)
+
+            def clear_cookies(self):
+                self.urls.append("clear")
+
+            def fetch_overviews(self, sport_ids):
+                self.calls += 1
+                if self.calls == 1:
+                    raise goldbet_live.GoldbetBlocked()
+                return [
+                    {"id": "1", "ok": True, "body": json.dumps({"leo": []})},
+                    {"id": "2", "ok": True, "body": json.dumps({"leo": []})},
+                    {"id": "5", "ok": True, "body": json.dumps({"leo": []})},
+                ]
+
+            def fetch_details(self, jobs):
+                return []
+
+        session = Session()
+
+        def sleep(session, seconds):
+            if session.calls >= 2:
+                source._stop.set()
+
+        with patch.object(goldbet_live, "log_timing", lambda row: None):
+            run_session(source, session, sleep)
+        self.assertEqual(session.calls, 2)
+        self.assertEqual(session.urls, [HOME_URL, LIVE_URL, "clear", LIVE_URL])
+        self.assertEqual(source._fail_gen, 0)
+
+    def test_socks5_connects_without_auth(self):
+        ready = threading.Event()
+        holder = {}
+        errors = []
+
+        def exact(conn, size):
+            data = b""
+            while len(data) < size:
+                chunk = conn.recv(size - len(data))
+                if not chunk:
+                    raise ConnectionError("closed")
+                data += chunk
+            return data
+
+        def serve():
+            server = socket.socket()
+            server.bind(("127.0.0.1", 0))
+            holder["port"] = server.getsockname()[1]
+            server.listen(1)
+            ready.set()
+            conn, _ = server.accept()
+            try:
+                if exact(conn, 3) != b"\x05\x01\x00":
+                    errors.append("greeting")
+                conn.sendall(b"\x05\x00")
+                head = exact(conn, 4)
+                if head[3] != 3:
+                    errors.append("address")
+                length = exact(conn, 1)[0]
+                exact(conn, length + 2)
+                conn.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+                time.sleep(0.2)
+            except Exception as exc:
+                errors.append(str(exc))
+            finally:
+                conn.close()
+                server.close()
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        self.assertTrue(ready.wait(2))
+        sock = goldbet_live._socks5_connect("127.0.0.1", holder["port"], "www.goldbet.it", 443, "", "", 2)
+        sock.close()
+        thread.join(2)
+        self.assertEqual(errors, [])
 
 
 def _read_client_frame(conn) -> str:

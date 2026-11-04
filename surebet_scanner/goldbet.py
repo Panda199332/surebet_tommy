@@ -42,7 +42,7 @@ from .models import (
 logger = logging.getLogger("surebet")
 
 _OUTCOME = re.compile(
-    r"^(?P<kind>1X|X2|12|1|X|2|Over|Under|Home|Away)(?:\s+(?P<line>[+-]?\d+(?:[.,]\d+)?))?$",
+    r"^(?P<kind>1X|X2|12|1|X|2|Over|Under|SetHome|SetAway|Home|Away)(?:\s+(?P<line>[+-]?\d+(?:[.,]\d+)?))?$",
     re.IGNORECASE,
 )
 _TEAM_OUTCOME = re.compile(

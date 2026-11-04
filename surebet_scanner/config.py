@@ -27,6 +27,7 @@ class Settings:
     pinnacle_key: str = ""
     goldbet_path: str = ""
     goldbet_proxy: str = ""
+    goldbet_interval: float = 2.5
     alias_path: str = "data/aliases.json"
 
     @classmethod
@@ -49,4 +50,10 @@ class Settings:
         raw_rps = os.environ.get("SUREBET_PINNACLE_RPS")
         if raw_rps:
             settings = replace(settings, pinnacle_rps=min(30.0, max(1.0, float(raw_rps))))
+        raw_interval = os.environ.get("SUREBET_GOLDBET_INTERVAL")
+        if raw_interval:
+            settings = replace(
+                settings,
+                goldbet_interval=min(30.0, max(0.0, float(raw_interval))),
+            )
         return settings

@@ -1,13 +1,14 @@
 """Goldbet 라이브 보드를 설치된 Microsoft Edge에서 읽어 Quote 로 넘긴다.
 
-라이브 페이지에서 종목별 getOverviewLive 의 leo 를 읽는다.
-개요에 스프레드가 없는 경기만 getDetailsEventLive 로 보충한다.
+Edge 가 세션을 연 뒤에는 같은 쿠키로 개요와 상세를 직접 읽는다.
+개요는 자신의 간격으로 갱신하고, Pinnacle 과 붙은 경기만 상세로 보충한다.
 결과는 parse_goldbet 이 읽는 goldbet-live 항목이다.
 """
 
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import queue
 import re
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import tempfile
@@ -35,15 +37,23 @@ from .models import LINE_QUANT, ODDS_QUANT, PERIODS, SPORTS, parse_decimal
 
 logger = logging.getLogger("surebet")
 RAW_LOG_PATH = Path("logs") / "goldbet.log"
+TIMING_LOG_PATH = Path("logs") / "goldbet-timing.log"
 _raw_lock = threading.Lock()
 _raw_logger: logging.Logger | None = None
+_raw_queue: queue.Queue = queue.Queue(maxsize=8)
+_raw_thread: threading.Thread | None = None
+_raw_thread_lock = threading.Lock()
+_timing_lock = threading.Lock()
+_timing_logger: logging.Logger | None = None
 
 HOME_URL = "https://www.goldbet.it/"
 LIVE_URL = "https://www.goldbet.it/scommesse/live"
 OVERVIEW_IDS = (1, 2, 5)
-OVERVIEW_PAUSE = 1
+OVERVIEW_PAUSE = 2.5
+INTERVAL_MAX = 8.0
 DETAIL_BATCH = 20
 DETAIL_REFRESH = timedelta(seconds=4)
+FRESH_HOLD = timedelta(seconds=8)
 REOPEN_PAUSE = 2
 
 CLICK_STARS = (
@@ -331,14 +341,74 @@ def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
         return
     while not source.stopped() and not _step(session.goto, LIVE_URL):
         source._stop.wait(1)
-    while not source.stopped():
-        source.refresh_overview(session)
-        if source.stopped():
-            return
-        source.refresh_missing_spreads(session)
-        if source.stopped():
-            return
-        sleep(session, OVERVIEW_PAUSE)
+    floor = source.interval
+    interval = floor
+    done = threading.Event()
+
+    def details() -> None:
+        while not source.stopped() and not done.is_set():
+            started = time.monotonic()
+            jobs = 0
+            detail_ok = True
+            try:
+                jobs = source.refresh_missing_spreads(session)
+            except GoldbetBlocked:
+                detail_ok = False
+                source.reopen_live(session)
+            except Exception:
+                detail_ok = False
+                logger.warning("goldbet 상세 루프 실패")
+            if source.stopped() or done.is_set():
+                return
+            log_timing(
+                {
+                    "loop": "detail",
+                    "detail_s": round(time.monotonic() - started, 3),
+                    "detail_jobs": jobs,
+                    "detail_ok": detail_ok,
+                }
+            )
+            if done.wait(DETAIL_REFRESH.total_seconds()):
+                return
+
+    thread = threading.Thread(target=details, name="goldbet-detail", daemon=True)
+    thread.start()
+    try:
+        while not source.stopped():
+            started = time.monotonic()
+            overview_ok = False
+            try:
+                overview_ok = source.refresh_overview(session)
+            except GoldbetBlocked:
+                source.reopen_live(session)
+            if source.stopped():
+                return
+            overview_s = time.monotonic() - started
+            pause = pause_after(overview_s, interval)
+            nxt = next_interval(interval, floor, overview_ok)
+            log_timing(
+                {
+                    "loop": "overview",
+                    "overview_s": round(overview_s, 3),
+                    "elapsed_s": round(overview_s, 3),
+                    "sleep_s": round(pause, 3),
+                    "interval_s": round(interval, 3),
+                    "next_s": round(nxt, 3),
+                    "overview_ok": overview_ok,
+                }
+            )
+            logger.info(
+                "goldbet 간격 overview=%.3f sleep=%.3f next=%.3f ok=%s",
+                overview_s,
+                pause,
+                nxt,
+                overview_ok,
+            )
+            interval = nxt
+            sleep(session, pause)
+    finally:
+        done.set()
+        thread.join(timeout=5)
 
 
 def _step(action, *args) -> bool:
@@ -387,6 +457,151 @@ def run_browser(source: "GoldbetLiveSource") -> None:
 
 class ProxyAuthError(Exception):
     pass
+
+
+class GoldbetBlocked(Exception):
+    """쿠키가 거절되었다. Edge 로 라이브 페이지를 다시 연다."""
+
+
+def _goldbet_blocked(status: int, body: str) -> bool:
+    if status == 403:
+        return True
+    head = body[:400].casefold()
+    return "access denied" in head or "edgesuite" in head
+
+
+def _cookie_header(cookies: list[tuple[str, str]]) -> str:
+    return "; ".join(f"{name}={value}" for name, value in cookies)
+
+
+def _socks_recv(sock: socket.socket, count: int) -> bytes:
+    data = b""
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise OSError("socks closed")
+        data += chunk
+    return data
+
+
+def _socks5_connect(host: str, port: int, dest_host: str, dest_port: int, username: str, password: str, timeout: float) -> socket.socket:
+    sock = socket.create_connection((host, port), timeout=timeout)
+    try:
+        if username or password:
+            sock.sendall(b"\x05\x01\x02")
+            if _socks_recv(sock, 2) != b"\x05\x02":
+                raise OSError("socks auth")
+            user = username.encode()
+            secret = password.encode()
+            sock.sendall(bytes([1, len(user)]) + user + bytes([len(secret)]) + secret)
+            if _socks_recv(sock, 2)[1] != 0:
+                raise OSError("socks auth")
+        else:
+            sock.sendall(b"\x05\x01\x00")
+            if _socks_recv(sock, 2) != b"\x05\x00":
+                raise OSError("socks greeting")
+        encoded = dest_host.encode("idna")
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(encoded)]) + encoded + struct.pack("!H", dest_port))
+        head = _socks_recv(sock, 4)
+        if head[1] != 0:
+            raise OSError("socks connect")
+        kind = head[3]
+        if kind == 1:
+            _socks_recv(sock, 4)
+        elif kind == 3:
+            _socks_recv(sock, _socks_recv(sock, 1)[0])
+        elif kind == 4:
+            _socks_recv(sock, 16)
+        _socks_recv(sock, 2)
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+
+class _SocksHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host: str, proxy_cfg: dict, timeout: float):
+        super().__init__(host, timeout=timeout, context=ssl.create_default_context())
+        self._proxy_cfg = proxy_cfg
+
+    def connect(self) -> None:
+        cfg = self._proxy_cfg
+        raw = _socks5_connect(
+            cfg["host"],
+            int(cfg["port"]),
+            self.host,
+            443,
+            cfg.get("username") or "",
+            cfg.get("password") or "",
+            self.timeout,
+        )
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
+def _goldbet_connection(host: str, proxy: str, timeout: float) -> http.client.HTTPSConnection:
+    if not proxy or not str(proxy).strip():
+        return http.client.HTTPSConnection(host, timeout=timeout, context=ssl.create_default_context())
+    cfg = proxy_extension_config(proxy)
+    if cfg["scheme"] == "http":
+        conn = http.client.HTTPSConnection(cfg["host"], int(cfg["port"]), timeout=timeout, context=ssl.create_default_context())
+        tunnel = {}
+        if cfg["username"] or cfg["password"]:
+            token = base64.b64encode(f"{cfg['username']}:{cfg['password']}".encode()).decode()
+            tunnel["Proxy-Authorization"] = f"Basic {token}"
+        conn.set_tunnel(host, 443, tunnel)
+        return conn
+    if cfg["scheme"] == "socks5":
+        return _SocksHTTPSConnection(host, cfg, timeout)
+    raise OSError("goldbet proxy")
+
+
+def _goldbet_get(url: str, cookies: list[tuple[str, str]], user_agent: str, proxy: str, timeout: float = 10) -> tuple[int, str]:
+    parsed = urlparse(url)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    headers = {
+        "accept": "application/json, text/plain, */*",
+        "accept-language": "en-US,en;q=0.9",
+        "content-type": "application/json",
+        "x-acceptconsent": "true",
+        "x-brand": "1",
+        "x-idcanale": "1",
+        "x-verticale": "8",
+        "user-agent": user_agent or "surebet-scanner",
+        "cookie": _cookie_header(cookies),
+    }
+    conn = _goldbet_connection(parsed.hostname or "", proxy, timeout)
+    try:
+        conn.request("GET", path, headers=headers)
+        response = conn.getresponse()
+        body = response.read().decode("utf-8", "replace")
+        return response.status, body
+    finally:
+        conn.close()
+
+
+def http_overviews(sport_ids, cookies, user_agent: str, proxy: str, get=None) -> list:
+    fetch = get or _goldbet_get
+    out = []
+    for sport_id in sport_ids:
+        status, body = fetch(_overview_url(str(sport_id)), cookies, user_agent, proxy)
+        if _goldbet_blocked(status, body):
+            raise GoldbetBlocked()
+        out.append({"id": str(sport_id), "ok": status == 200, "body": body})
+    return out
+
+
+def http_details(jobs: list[dict], cookies, user_agent: str, proxy: str, get=None) -> list:
+    fetch = get or _goldbet_get
+    out = []
+    for job in jobs:
+        url = "https://www.goldbet.it/api/sport/live/getDetailsEventLive/" + str(job["sid"]) + "/" + str(job["eid"])
+        status, body = fetch(url, cookies, user_agent, proxy)
+        if _goldbet_blocked(status, body):
+            raise GoldbetBlocked()
+        out.append({"eid": str(job["eid"]), "ok": status == 200, "body": body})
+    return out
 
 
 _BACKGROUND = """
@@ -548,8 +763,63 @@ def leo_payload(body: str) -> dict | None:
     return None
 
 
+def pause_after(elapsed: float, interval: float) -> float:
+    """목표 간격에서 이번 요청에 이미 쓴 시간을 뺀다."""
+    if interval <= 0:
+        return 0.0
+    remaining = interval - elapsed
+    if remaining <= 0:
+        return 0.0
+    return remaining
+
+
+def next_interval(current: float, floor: float, overview_ok: bool) -> float:
+    """개요가 실패하면 간격을 늘리고, 성공하면 설정값으로 되돌린다."""
+    floor = max(0.0, floor)
+    current = max(0.0, current)
+    if not overview_ok:
+        base = current if current > 0 else max(floor, 1.0)
+        return min(INTERVAL_MAX, base * 2)
+    if current <= floor:
+        return floor
+    return max(floor, (current + floor) / 2)
+
+
+def log_timing(row: dict) -> None:
+    """한 주기의 실측만 남긴다. 배당 본문은 넣지 않는다."""
+    record = {"ts": datetime.now(timezone.utc).isoformat(), **row}
+    _timing_file_logger().info(json.dumps(record, ensure_ascii=False))
+
+
+def _timing_file_logger() -> logging.Logger:
+    global _timing_logger
+    with _timing_lock:
+        if _timing_logger is not None:
+            return _timing_logger
+        TIMING_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        raw = logging.getLogger("surebet.goldbet.timing")
+        raw.setLevel(logging.INFO)
+        raw.propagate = False
+        handler = logging.FileHandler(TIMING_LOG_PATH, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        raw.addHandler(handler)
+        _timing_logger = raw
+        return raw
+
+
+def _reset_timing_logger() -> None:
+    global _timing_logger
+    with _timing_lock:
+        if _timing_logger is None:
+            return
+        for handler in list(_timing_logger.handlers):
+            handler.close()
+            _timing_logger.removeHandler(handler)
+        _timing_logger = None
+
+
 def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
-    """받은 Goldbet 본문만 파일에 남긴다. 프록시와 쿠키는 넣지 않는다."""
+    """받은 Goldbet 본문을 다른 스레드에 넘긴다. 프록시와 쿠키는 넣지 않는다."""
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "kind": kind,
@@ -557,8 +827,46 @@ def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None
         "status": status,
         "body": body,
     }
-    line = json.dumps(record, ensure_ascii=False, default=str)
-    _raw_file_logger().info(line)
+    _ensure_raw_thread()
+    try:
+        _raw_queue.put_nowait(record)
+    except queue.Full:
+        return
+
+
+def flush_raw_log(timeout: float = 5) -> bool:
+    """테스트가 파일을 읽기 전에 큐를 비운다."""
+    with _raw_thread_lock:
+        thread = _raw_thread
+    if thread is None or not thread.is_alive():
+        return True
+    done = threading.Event()
+    _raw_queue.put(("flush", done))
+    return done.wait(timeout)
+
+
+def _ensure_raw_thread() -> None:
+    global _raw_thread
+    with _raw_thread_lock:
+        if _raw_thread is not None and _raw_thread.is_alive():
+            return
+        _raw_thread = threading.Thread(target=_raw_worker, name="goldbet-raw-log", daemon=True)
+        _raw_thread.start()
+
+
+def _raw_worker() -> None:
+    while True:
+        item = _raw_queue.get()
+        if item is None:
+            return
+        if isinstance(item, tuple) and item and item[0] == "flush":
+            item[1].set()
+            continue
+        try:
+            line = json.dumps(item, ensure_ascii=False, default=str)
+            _raw_file_logger().info(line)
+        except Exception:
+            logger.warning("goldbet 원문 로그 실패")
 
 
 def _raw_file_logger() -> logging.Logger:
@@ -578,7 +886,18 @@ def _raw_file_logger() -> logging.Logger:
 
 
 def _reset_raw_logger() -> None:
-    global _raw_logger
+    global _raw_logger, _raw_thread
+    with _raw_thread_lock:
+        thread = _raw_thread
+        _raw_thread = None
+    if thread is not None and thread.is_alive():
+        _raw_queue.put(None)
+        thread.join(timeout=5)
+    while True:
+        try:
+            _raw_queue.get_nowait()
+        except queue.Empty:
+            break
     with _raw_lock:
         if _raw_logger is None:
             return
@@ -841,6 +1160,10 @@ class CdpSession:
         self._browser: CdpConnection | None = None
         self._page: CdpConnection | None = None
         self._extension_dir: Path | None = None
+        self._cookies: list[tuple[str, str]] | None = None
+        self._user_agent = ""
+        self._http_down = False
+        self._page_lock = threading.Lock()
 
     def open(self) -> None:
         edge = find_edge()
@@ -943,15 +1266,22 @@ class CdpSession:
             except RuntimeError:
                 continue
 
+    def clear_cookies(self) -> None:
+        self._cookies = None
+        self._user_agent = ""
+        self._http_down = False
+
     def goto(self, url: str) -> None:
-        page = self._require_page()
-        before = page.dom_count
-        page.call("Page.navigate", {"url": url}, timeout=20)
-        deadline = time.monotonic() + 20
-        while page.dom_count == before:
-            if time.monotonic() >= deadline:
-                raise TimeoutError("domContentEventFired")
-            time.sleep(0.05)
+        with self._page_lock:
+            self.clear_cookies()
+            page = self._require_page()
+            before = page.dom_count
+            page.call("Page.navigate", {"url": url}, timeout=20)
+            deadline = time.monotonic() + 20
+            while page.dom_count == before:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("domContentEventFired")
+                time.sleep(0.05)
 
     def click_stars(self) -> None:
         self._evaluate(CLICK_STARS)
@@ -960,14 +1290,61 @@ class CdpSession:
         self._evaluate(CLICK_PREFERITI)
 
     def fetch_overviews(self, sport_ids: tuple[int, ...] | list[int]) -> list:
-        expression = f"({FETCH_OVERVIEWS})({json.dumps(list(sport_ids))})"
-        value = self._evaluate(expression, await_promise=True)
-        return value if isinstance(value, list) else []
+        with self._page_lock:
+            fetched = self._fetch_http(lambda cookies, agent: http_overviews(sport_ids, cookies, agent, self.proxy))
+            if fetched is not None:
+                return fetched
+            expression = f"({FETCH_OVERVIEWS})({json.dumps(list(sport_ids))})"
+            value = self._evaluate(expression, await_promise=True)
+            return value if isinstance(value, list) else []
 
     def fetch_details(self, jobs: list[dict]) -> list:
-        expression = f"({FETCH_DETAILS})({json.dumps(jobs)})"
-        value = self._evaluate(expression, await_promise=True)
-        return value if isinstance(value, list) else []
+        with self._page_lock:
+            fetched = self._fetch_http(lambda cookies, agent: http_details(jobs, cookies, agent, self.proxy))
+            if fetched is not None:
+                return fetched
+            expression = f"({FETCH_DETAILS})({json.dumps(jobs)})"
+            value = self._evaluate(expression, await_promise=True)
+            return value if isinstance(value, list) else []
+
+    def _fetch_http(self, load):
+        if self._http_down:
+            return None
+        cookies, agent = self._session_auth()
+        if not cookies:
+            return None
+        try:
+            return load(cookies, agent)
+        except Exception:
+            self._http_down = True
+            logger.warning("goldbet http 요청 실패, 브라우저로 다시 읽는다")
+            return None
+
+    def _session_auth(self) -> tuple[list[tuple[str, str]], str]:
+        if self._cookies is None:
+            self._cookies = self._read_cookie_pairs()
+        if not self._user_agent:
+            try:
+                agent = self._evaluate("navigator.userAgent")
+            except Exception:
+                agent = ""
+            if isinstance(agent, str):
+                self._user_agent = agent
+        return list(self._cookies), self._user_agent
+
+    def _read_cookie_pairs(self) -> list[tuple[str, str]]:
+        result = self._require_page().call("Network.getCookies", {"urls": [HOME_URL, LIVE_URL]})
+        found: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for row in result.get("cookies") or []:
+            if not isinstance(row, dict):
+                continue
+            name = row.get("name")
+            if not name or name in seen:
+                continue
+            seen.add(str(name))
+            found.append((str(name), str(row.get("value") or "")))
+        return found
 
     def drop_sockets(self) -> None:
         page = self._page
@@ -1173,9 +1550,12 @@ def _page_target(targets: object) -> str | None:
 class GoldbetLiveSource:
     book = "goldbet"
 
-    def __init__(self, proxy: str = "", sports: tuple[str, ...] = SPORTS, runner=None, now=None):
+    def __init__(self, proxy: str = "", sports: tuple[str, ...] = SPORTS, runner=None, now=None, interval: float = OVERVIEW_PAUSE):
         self.proxy = proxy
         self.sports = sports
+        self.interval = max(0.0, float(interval))
+        self._matched_ids: set[str] = set()
+        self._reopen_lock = threading.Lock()
         self._runner = runner or run_browser
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._stop = threading.Event()
@@ -1205,6 +1585,19 @@ class GoldbetLiveSource:
 
     def stopped(self) -> bool:
         return self._stop.is_set()
+
+    def set_matched_ids(self, ids) -> None:
+        with self._lock:
+            self._matched_ids = {str(item) for item in ids}
+
+    def reopen_live(self, session) -> None:
+        with self._reopen_lock:
+            if self.stopped():
+                return
+            clear = getattr(session, "clear_cookies", None)
+            if clear:
+                clear()
+            _step(session.goto, LIVE_URL)
 
     def poll(self, board: QuoteBoard, now: datetime) -> None:
         with self._lock:
@@ -1254,16 +1647,18 @@ class GoldbetLiveSource:
         if empty:
             self.publish(self._now())
 
-    def refresh_overview(self, session) -> None:
+    def refresh_overview(self, session) -> bool:
         try:
             results = session.fetch_overviews(OVERVIEW_IDS)
+        except GoldbetBlocked:
+            raise
         except Exception:
             logger.warning("goldbet 개요 요청 실패")
-            self.mark_failed()
-            return
+            self._remember_miss()
+            return False
         if not isinstance(results, list):
-            self.mark_failed()
-            return
+            self._remember_miss()
+            return False
         rows: list = []
         refreshed: set[str] = set()
         for result in results:
@@ -1287,28 +1682,36 @@ class GoldbetLiveSource:
             refreshed.add(sport)
             rows.extend(leo)
         if not refreshed:
-            self.mark_failed()
-            return
+            self._remember_miss()
+            return False
         self.ingest_leo({"leo": rows}, replace_sports=refreshed)
         self.publish(self._now())
+        return True
 
-    def refresh_missing_spreads(self, session) -> None:
+    def refresh_missing_spreads(self, session) -> int:
         now = self._now()
         with self._lock:
-            missing = [event for event in self._events.values() if _needs_detail(event, now)]
+            matched = set(self._matched_ids)
+            missing = [
+                event
+                for event in self._events.values()
+                if event.event_id in matched and _needs_detail(event, now)
+            ]
             if not missing:
-                return
+                return 0
             start = self._spread_cursor % len(missing)
             batch = [missing[(start + offset) % len(missing)] for offset in range(min(DETAIL_BATCH, len(missing)))]
             self._spread_cursor = start + len(batch)
         jobs = [{"sid": event.sid, "eid": event.event_id} for event in batch]
         try:
             results = session.fetch_details(jobs)
+        except GoldbetBlocked:
+            raise
         except Exception:
             logger.warning("goldbet 배당 요청 실패")
-            return
+            return 0
         if not isinstance(results, list):
-            return
+            return 0
         by_id = {event.event_id: event for event in batch}
         any_ok = False
         for result in results:
@@ -1347,6 +1750,7 @@ class GoldbetLiveSource:
             any_ok = True
         if any_ok:
             self.publish(self._now())
+        return len(jobs)
 
     def publish(self, when: datetime) -> None:
         with self._lock:
@@ -1356,6 +1760,14 @@ class GoldbetLiveSource:
             self._items = items
             self._success_at = when
             self._generation += 1
+
+    def _remember_miss(self) -> None:
+        now = self._now()
+        with self._lock:
+            success_at = self._success_at
+        if success_at is not None and now - success_at <= FRESH_HOLD:
+            return
+        self.mark_failed()
 
     def mark_failed(self) -> None:
         with self._lock:
@@ -1541,9 +1953,9 @@ def _line_scope(name: str) -> str:
     folded = name.casefold()
     game = "gioch" in folded or "game" in folded
     sett = "set" in folded
-    if game and not sett:
+    if game:
         return "game"
-    if sett and not game:
+    if sett:
         return "set"
     return "match"
 

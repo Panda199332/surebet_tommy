@@ -13,7 +13,7 @@ period 0 머니라인은 풀타임 1X2, 테니스 period 1–5 머니라인은 S
 period 0 토탈은 풀타임 오버/언더다. 농구 period 0 스프레드는 홈 라인 하나의 풀타임 핸디캡이다.
 축구 팀 토탈은 키 끝의 home/away 로 홈·원정 토탈을 나눈다.
 미국식 가격은 소수 배당으로 바꾼다. 대체 토탈 라인도 라인 번호 그대로 둔다.
-테니스 세트 토탈은 부모 경기에 있고, 게임 토탈은 (Games) 자식에만 있다.
+테니스 세트 토탈과 세트 핸디캡은 부모 경기에 있고, 게임 토탈과 게임 핸디캡은 (Games) 자식에만 있다.
 게임 토탈은 선수 이름이 같은 부모 경기의 id 로 붙인다. parentId 가 달라도 그 id 를 쓴다.
 코너처럼 괄호로 끝나는 다른 파생 경기는 넣지 않는다.
 """
@@ -445,8 +445,8 @@ def _matchup_period_name(sport: str, kind: str, value: object) -> str | None:
         period = _BASKETBALL_LIVE_PERIODS.get(number)
         if period is None or kind == "team_total":
             return None
-        if kind == "moneyline" and period not in {"1H", "2H"}:
-            return None
+        # if kind == "moneyline" and period not in {"1H", "2H"}:
+            # return None
         if kind in {"moneyline", "total", "spread"}:
             return period
         return None

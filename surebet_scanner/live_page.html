@@ -480,7 +480,8 @@ function render(data) {
     const percent = Number(item.profit) * 100;
     const profit = (percent > 0 ? "+" : "") + percent.toFixed(2);
     const legs = item.legs.map(leg => {
-      const pick = item.line ? esc(leg.side) + " " + esc(item.line) : esc(leg.side);
+      const shown = leg.line != null ? leg.line : item.line;
+      const pick = shown ? esc(leg.side) + " " + esc(shown) : esc(leg.side);
       return "<div class=\"leg\"><div class=\"name\">" + esc(leg.book) + "</div><div class=\"side\">" + pick +
         "</div><div class=\"odds\">" + esc(leg.odds) + "</div><div class=\"stake\">" +
         (Number(leg.stake) * 100).toFixed(1) + "%</div></div>";
@@ -553,12 +554,60 @@ document.getElementById("savedFilters").addEventListener("click", event => {
 });
 document.getElementById("addFilter").addEventListener("click", addFilter);
 
+const paintedLag = new Map();
+let latencyReady = false;
+
+function noteLatency(data) {
+  const source = Array.isArray(data.compares) ? data.compares : data.surebets;
+  const visible = source.filter(item => filters.some(filter => filter.enabled && keep(item, filter.spec, data.now)));
+  const paintedAt = new Date().toISOString();
+  const batch = [];
+  const seen = new Set();
+  for (const item of visible) {
+    const sig = item.legs.map(leg => [leg.book, leg.odds, leg.received_at].join(":")).join("|");
+    seen.add(item.id);
+    if (!latencyReady) {
+      paintedLag.set(item.id, sig);
+      continue;
+    }
+    if (paintedLag.get(item.id) === sig) continue;
+    if (item.legs.some(leg => !leg.received_at)) continue;
+    paintedLag.set(item.id, sig);
+    batch.push({
+      sport: item.sport,
+      home: item.home,
+      away: item.away,
+      period: item.period,
+      market: item.market,
+      line: item.line,
+      published_at: data.now,
+      painted_at: paintedAt,
+      legs: item.legs.map(leg => ({
+        book: leg.book,
+        odds: leg.odds,
+        received_at: leg.received_at
+      }))
+    });
+  }
+  for (const id of paintedLag.keys()) {
+    if (!seen.has(id)) paintedLag.delete(id);
+  }
+  latencyReady = true;
+  if (!batch.length) return;
+  fetch("/api/latency", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(batch)
+  }).catch(() => {});
+}
+
 async function tick() {
   try {
     const response = await fetch("/api/surebets");
     if (!response.ok) throw new Error(String(response.status));
     latest = await response.json();
     render(latest);
+    noteLatency(latest);
   } catch {
     status.textContent = "Could not load the list";
   }

@@ -2,9 +2,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from surebet_scanner.models import HOME, OVER, UNDER, Leg, Surebet
+from surebet_scanner.models import AWAY, HOME, OVER, UNDER, Leg, Surebet
 from surebet_scanner.page_filter import LiveFilter, fraction_digits, keep, keep_any, parse_filter_specs
-from surebet_scanner.web import tips
+from surebet_scanner.web import latency_records, snapshot, tips
 
 NOW = datetime(2026, 10, 22, 8, 0, tzinfo=timezone.utc)
 
@@ -128,6 +128,60 @@ class PageFilterTests(unittest.TestCase):
         self.assertEqual([item["sport"] for item in body["surebets"]], ["Soccer"])
         self.assertEqual(body["compares"], [])
         self.assertEqual(tips((foot, ball), [], NOW)["surebets"], [])
+
+    def test_handicap_away_leg_shows_the_opposite_line(self):
+        item = surebet(
+            market="Spread",
+            line="1.5",
+            legs=(leg("goldbet", "1.90", HOME), leg("pinnacle", "2.10", AWAY)),
+        )
+        body = snapshot((item,), now=NOW)
+        shown = {row["side"]: row["line"] for row in body["surebets"][0]["legs"]}
+        self.assertEqual(shown, {HOME: "1.5", AWAY: "-1.5"})
+        self.assertEqual(body["surebets"][0]["line"], "1.5")
+        self.assertEqual(body["surebets"][0]["legs"][0]["received_at"], NOW.isoformat())
+
+        negative = surebet(
+            market="SetSpread",
+            line="-1.5",
+            legs=(leg("goldbet", "1.90", HOME), leg("pinnacle", "2.10", AWAY)),
+        )
+        flipped = {row["side"]: row["line"] for row in snapshot((negative,), now=NOW)["surebets"][0]["legs"]}
+        self.assertEqual(flipped, {HOME: "-1.5", AWAY: "1.5"})
+
+        total = {row["side"]: row["line"] for row in snapshot((surebet(),), now=NOW)["surebets"][0]["legs"]}
+        self.assertEqual(total, {OVER: "2.5", UNDER: "2.5"})
+
+    def test_page_lag_is_paint_time_minus_each_fetch(self):
+        gold_at = NOW
+        pin_at = NOW + timedelta(milliseconds=400)
+        published = NOW + timedelta(milliseconds=1200)
+        painted = NOW + timedelta(milliseconds=1500)
+        records = latency_records([
+            {
+                "sport": "Basketball",
+                "home": "Kagawa",
+                "away": "Tokyo",
+                "period": "FT",
+                "market": "Spread",
+                "line": "16.5",
+                "published_at": published.isoformat(),
+                "painted_at": painted.isoformat(),
+                "legs": [
+                    {"book": "goldbet", "odds": "1.770", "received_at": gold_at.isoformat()},
+                    {"book": "pinnacle", "odds": "2.090", "received_at": pin_at.isoformat()},
+                ],
+            }
+        ])
+        self.assertEqual(len(records), 1)
+        row = records[0]
+        self.assertEqual(row["goldbet_to_page_ms"], 1500)
+        self.assertEqual(row["pinnacle_to_page_ms"], 1100)
+        self.assertEqual(row["fetch_skew_ms"], 400)
+        self.assertEqual(row["goldbet_to_publish_ms"], 1200)
+        self.assertEqual(row["publish_to_page_ms"], 300)
+        self.assertEqual(latency_records([{"legs": []}]), [])
+        self.assertEqual(latency_records({}), [])
 
 
 if __name__ == "__main__":

@@ -342,9 +342,9 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(half.compared, 1)
-        self.assertEqual(half.compares[0].market, "Moneyline")
-        self.assertEqual(half.compares[0].period, "1H")
+        self.assertEqual(half.compared, 0)
+        self.assertEqual(half.opened, ())
+        self.assertEqual(half.compares, ())
 
         total = SurebetEngine(Settings()).update(
             [
@@ -539,7 +539,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(flat.compares), 1)
         self.assertLess(flat.compares[0].profit, 0)
 
-    def test_soccer_three_way_uses_best_price_from_any_book(self):
+    def test_soccer_1x2_does_not_open(self):
         result = self.engine.update(
             [
                 event(
@@ -556,13 +556,9 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(len(result.opened), 1)
-        legs = {leg.side: leg for leg in result.opened[0].legs}
-        self.assertEqual(legs[HOME].book, "goldbet")
-        self.assertEqual(legs[HOME].odds, Decimal("3.50"))
-        self.assertEqual(legs[DRAW].book, "goldbet")
-        self.assertEqual(legs[AWAY].book, "pinnacle")
-        self.assertGreaterEqual(len({leg.book for leg in result.opened[0].legs}), 2)
+        self.assertEqual(result.opened, ())
+        self.assertEqual(result.compared, 0)
+        self.assertEqual(result.compares, ())
 
     def test_missing_score_stale_leg_and_score_mismatch(self):
         unknown = self.engine.update(
