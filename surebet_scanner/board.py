@@ -50,6 +50,29 @@ class QuoteBoard:
             )
 
 
+    def replace_event(self, book: str, sport: str, source_ids: set[str], quotes: list[Quote], now: datetime) -> None:
+        ids = {str(item) for item in source_ids}
+        with self._lock:
+            snap = self._snaps.get((book, sport))
+            if snap is not None and snap.excluded:
+                return
+            if snap is None:
+                self._snaps[(book, sport)] = Snap(
+                    book=book,
+                    sport=sport,
+                    quotes=list(quotes),
+                    last_success=now,
+                    status="ok",
+                    excluded=False,
+                )
+                return
+            kept = [quote for quote in snap.quotes if str(quote.source_event_id) not in ids]
+            kept.extend(quotes)
+            snap.quotes = kept
+            snap.last_success = now
+            snap.status = "ok"
+
+
     def replace_book(self, book: str, quotes: list[Quote], now: datetime, sports: tuple[str, ...] = SPORTS) -> None:
         grouped: dict[str, list[Quote]] = {sport: [] for sport in sports}
         for quote in quotes:

@@ -24,6 +24,7 @@ import base64
 import json
 import logging
 import os
+import queue
 import re
 import socket
 import ssl
@@ -41,6 +42,7 @@ from .models import (
     AWAY,
     DOUBLE_CHANCE,
     DRAW,
+    GAME_SPREAD,
     AWAY_TOTAL,
     HOME,
     HOME_TOTAL,
@@ -62,6 +64,11 @@ logger = logging.getLogger("surebet")
 RAW_LOG_PATH = Path("logs") / "pinnacle.log"
 _raw_lock = threading.Lock()
 _raw_logger: logging.Logger | None = None
+_RAW_QUEUE_MAX = 32
+_raw_queue: queue.Queue = queue.Queue(maxsize=_RAW_QUEUE_MAX)
+_raw_thread: threading.Thread | None = None
+_raw_thread_lock = threading.Lock()
+_raw_dropped = 0
 
 SPORT_IDS = {"Soccer": 1, "Tennis": 2, "Basketball": 3}
 SPORT_BY_ID = {sport_id: name for name, sport_id in SPORT_IDS.items()}
@@ -73,6 +80,7 @@ _SECT_BY_MARKET = {
     MONEYLINE: "Moneyline",
     SPREAD: "Spreads",
     SET_SPREAD: "Spreads",
+    GAME_SPREAD: "Spreads",
     TOTAL: "Totals",
     SET_TOTAL: "Totals",
 }
@@ -308,7 +316,7 @@ def _matchup_quotes(
         kind = _matchup_market_kind(market)
         if kind is None or (kind == "double" and sport != "Soccer"):
             continue
-        if games and kind != "total":
+        if games and kind not in {"total", "spread"}:
             continue
         if kind == "total" and sport == "Tennis" and not games:
             continue
@@ -319,7 +327,13 @@ def _matchup_quotes(
             continue
         if str(market.get("status") or "open").casefold() != "open":
             continue
-        if kind == "spread" and sport != "Basketball":
+        if kind == "spread" and sport == "Tennis" and not games:
+            continue
+        if kind == "spread" and sport not in {"Basketball", "Soccer", "Tennis"}:
+            continue
+        if kind == "spread" and sport == "Soccer" and period_name != "FT":
+            continue
+        if kind == "spread" and sport == "Tennis" and period_name != "FT":
             continue
         if kind not in {"total", "spread", "team_total"} and market.get("isAlternate"):
             continue
@@ -328,6 +342,10 @@ def _matchup_quotes(
             continue
         spread_line = _spread_home_line(prices) if kind == "spread" else None
         if kind == "spread" and spread_line is None:
+            continue
+        if kind == "moneyline" and sport == "Basketball" and _has_draw(prices):
+            continue
+        if kind == "spread" and _has_draw(prices):
             continue
         for row in prices:
             if not isinstance(row, dict):
@@ -346,7 +364,7 @@ def _matchup_quotes(
                 line = line.quantize(LINE_QUANT)
             elif kind == "spread":
                 side = {"home": HOME, "away": AWAY}.get(label)
-                market_name = SPREAD
+                market_name = GAME_SPREAD if sport == "Tennis" and games else SPREAD
                 line = spread_line
             elif kind == "team_total":
                 side = {"over": OVER, "under": UNDER}.get(label)
@@ -407,6 +425,16 @@ def _team_total_name(market: dict) -> str | None:
     return None
 
 
+def _has_draw(prices: list) -> bool:
+    for row in prices:
+        if not isinstance(row, dict):
+            continue
+        label = str(row.get("designation") or "").casefold().replace("-", "_").replace(" ", "")
+        if label == "draw":
+            return True
+    return False
+
+
 def _spread_home_line(prices: list) -> Decimal | None:
     home_line = None
     away_line = None
@@ -445,8 +473,6 @@ def _matchup_period_name(sport: str, kind: str, value: object) -> str | None:
         period = _BASKETBALL_LIVE_PERIODS.get(number)
         if period is None or kind == "team_total":
             return None
-        # if kind == "moneyline" and period not in {"1H", "2H"}:
-            # return None
         if kind in {"moneyline", "total", "spread"}:
             return period
         return None
@@ -574,6 +600,9 @@ def _prices(
                 add(MONEYLINE, None, side, price)
         spread_market = SET_SPREAD if sport == "Tennis" else SPREAD
         total_market = SET_TOTAL if sport == "Tennis" else TOTAL
+    elif kind == "games" and sport == "Tennis":
+        spread_market = GAME_SPREAD if period_name == "FT" else None
+        total_market = TOTAL
     else:
         spread_market = SPREAD
         total_market = TOTAL
@@ -587,6 +616,8 @@ def _prices(
             if line is None:
                 continue
             line = line.quantize(LINE_QUANT)
+            if spread_market is None:
+                continue
             for side, price_key in ((HOME, "home"), (AWAY, "away")):
                 add(spread_market, line, side, row.get(price_key))
 
@@ -648,7 +679,7 @@ def _match_score(event: dict, sport: str) -> str:
 
 
 def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
-    """받은 Pinnacle 본문만 파일에 남긴다. 요청 헤더와 API 키는 넣지 않는다."""
+    """받은 Pinnacle 본문만 큐에 넘긴다. 소켓 스레드는 파일 쓰기를 기다리지 않는다."""
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "kind": kind,
@@ -656,9 +687,51 @@ def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None
         "status": status,
         "body": body,
     }
-    line = json.dumps(record, ensure_ascii=False, default=str)
-    raw = _raw_file_logger()
-    raw.info(line)
+    _ensure_raw_thread()
+    try:
+        _raw_queue.put_nowait(record)
+    except queue.Full:
+        global _raw_dropped
+        with _raw_lock:
+            _raw_dropped += 1
+
+
+def flush_raw_log(timeout: float = 5) -> bool:
+    """테스트가 파일을 읽기 전에 큐를 비운다."""
+    with _raw_thread_lock:
+        thread = _raw_thread
+    if thread is None or not thread.is_alive():
+        return True
+    done = threading.Event()
+    try:
+        _raw_queue.put(("flush", done), timeout=timeout)
+    except queue.Full:
+        return False
+    return done.wait(timeout)
+
+
+def _ensure_raw_thread() -> None:
+    global _raw_thread
+    with _raw_thread_lock:
+        if _raw_thread is not None and _raw_thread.is_alive():
+            return
+        _raw_thread = threading.Thread(target=_raw_worker, name="pinnacle-raw-log", daemon=True)
+        _raw_thread.start()
+
+
+def _raw_worker() -> None:
+    while True:
+        item = _raw_queue.get()
+        if item is None:
+            return
+        if isinstance(item, tuple) and item and item[0] == "flush":
+            item[1].set()
+            continue
+        try:
+            line = json.dumps(item, ensure_ascii=False, default=str)
+            _raw_file_logger().info(line)
+        except Exception:
+            logger.warning("pinnacle 원문 로그 실패")
 
 
 def _raw_file_logger() -> logging.Logger:
@@ -678,13 +751,34 @@ def _raw_file_logger() -> logging.Logger:
 
 
 def _reset_raw_logger() -> None:
-    global _raw_logger
+    global _raw_logger, _raw_thread, _raw_dropped
+    with _raw_thread_lock:
+        thread = _raw_thread
+        _raw_thread = None
+    if thread is not None and thread.is_alive():
+        try:
+            _raw_queue.put_nowait(None)
+        except queue.Full:
+            try:
+                _raw_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                _raw_queue.put_nowait(None)
+            except queue.Full:
+                pass
+        thread.join(timeout=5)
+    while True:
+        try:
+            _raw_queue.get_nowait()
+        except queue.Empty:
+            break
     with _raw_lock:
-        if _raw_logger is None:
-            return
-        for handler in list(_raw_logger.handlers):
-            handler.close()
-            _raw_logger.removeHandler(handler)
+        _raw_dropped = 0
+        if _raw_logger is not None:
+            for handler in list(_raw_logger.handlers):
+                handler.close()
+                _raw_logger.removeHandler(handler)
         _raw_logger = None
 
 
@@ -823,7 +917,10 @@ class PinnacleSource:
         with self._lock:
             store = self._events.setdefault(sport, {})
             if op == "del":
-                store.pop(event_id, None)
+                removed = store.pop(event_id, None)
+                if removed is None:
+                    return
+                cluster = self._cluster_locked(sport, removed, include_self=False)
             elif op in {"add", "upd"} and isinstance(rec.get("periods"), dict):
                 current = store.get(event_id, {})
                 incoming = dict(rec)
@@ -832,6 +929,7 @@ class PinnacleSource:
                     store[event_id] = _merge_event(current, incoming)
                 else:
                     store[event_id] = incoming
+                cluster = self._cluster_locked(sport, store[event_id], include_self=True)
             elif op in {"add", "upd"} and _is_matchup(rec):
                 current = store.get(event_id, {})
                 incoming = dict(rec)
@@ -844,15 +942,46 @@ class PinnacleSource:
                     store[event_id] = {**current, **incoming}
                 else:
                     store[event_id] = incoming
+                cluster = self._cluster_locked(sport, store[event_id], include_self=True)
             else:
                 logger.info("pinnacle live 레코드를 파서에 넣지 않는다 %s %s", sport, event_id)
                 return
-        self._publish(sport, board, now)
+            cluster = list(cluster)
+        self._publish_cluster(sport, event_id, cluster, board, now)
+
+    def _cluster_locked(self, sport: str, event: dict, *, include_self: bool) -> list[dict]:
+        event_id = _event_id(event)
+        if sport == "Tennis" and _is_matchup(event):
+            pair = _matchup_name_pair(event)
+            if pair is not None:
+                found: list[dict] = []
+                for other in self._events.get(sport, {}).values():
+                    if not isinstance(other, dict) or not _is_matchup(other):
+                        continue
+                    other_pair = _matchup_name_pair(other)
+                    if other_pair is None or (other_pair[0], other_pair[1]) != (pair[0], pair[1]):
+                        continue
+                    if not include_self and _event_id(other) == event_id:
+                        continue
+                    found.append(other)
+                return found
+        if not include_self:
+            return []
+        current = self._events.get(sport, {}).get(event_id or "")
+        return [current] if current is not None else [event]
+
+    def _publish_cluster(self, sport: str, event_id: str, cluster: list[dict], board: QuoteBoard, now: datetime) -> None:
+        parsed = parse_pinnacle({"events": cluster}, sport, now)
+        for label in parsed.unknown_periods:
+            logger.info("pinnacle 기간 드롭 %s %s", sport, label)
+        ids = {str(quote.source_event_id) for quote in parsed.quotes}
+        ids.add(event_id)
+        board.replace_event(self.book, sport, ids, parsed.quotes, now)
 
     def _store_sport(self, sport: str, events: list) -> None:
         store: dict[str, dict] = {}
         for event in events:
-            if not isinstance(event, dict):
+            if not isinstance(event, dict) or not _feed_event(event):
                 continue
             event_id = _event_id(event)
             if event_id is None:

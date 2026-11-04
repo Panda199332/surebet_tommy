@@ -2,8 +2,12 @@ import json
 import logging
 import os
 import shutil
+import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -11,7 +15,8 @@ from pathlib import Path
 from surebet_scanner.board import QuoteBoard
 from surebet_scanner.config import Settings
 from surebet_scanner.engine import SurebetEngine
-from surebet_scanner.goldbet import GoldbetFileSource
+from surebet_scanner.goldbet import GoldbetFileSource, parse_goldbet
+from surebet_scanner.goldbet_live import parse_leo
 from surebet_scanner.match import EventMatcher
 from surebet_scanner.models import OVER, UNDER, CycleResult, Quote
 from surebet_scanner import pinnacle as pinnacle_mod
@@ -599,6 +604,75 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(source.ids, set())
         self.assertEqual(matched_goldbet_ids([]), set())
 
+    def test_cycle_logs_quarter_moneyline_when_the_live_quotes_change(self):
+        def gold(_now):
+            return "ok", [
+                q(
+                    sport="Basketball",
+                    home="Lakers",
+                    away="Celtics",
+                    score="20-18",
+                    period="Q1",
+                    market="Moneyline",
+                    side="Home",
+                    odds=Decimal("2.30"),
+                ),
+                q(
+                    sport="Basketball",
+                    home="Lakers",
+                    away="Celtics",
+                    score="20-18",
+                    period="Q1",
+                    market="Moneyline",
+                    side="Away",
+                    odds=Decimal("1.70"),
+                ),
+            ]
+
+        def pinn(_now):
+            return "ok", [
+                q(
+                    book="pinnacle",
+                    source_event_id="40",
+                    sport="Basketball",
+                    home="Lakers",
+                    away="Celtics",
+                    score="20-18",
+                    period="Q1",
+                    market="Moneyline",
+                    side="Home",
+                    odds=Decimal("1.80"),
+                ),
+                q(
+                    book="pinnacle",
+                    source_event_id="40",
+                    sport="Basketball",
+                    home="Lakers",
+                    away="Celtics",
+                    score="20-18",
+                    period="Q1",
+                    market="Moneyline",
+                    side="Away",
+                    odds=Decimal("2.20"),
+                ),
+            ]
+
+        scan = scanner_with(gold, pinn, lambda: NOW)
+        with self.assertLogs("surebet", level="INFO") as first:
+            scan.run_once()
+        text = "\n".join(first.output)
+        self.assertLess(text.index("step=goldbet-parse"), text.index("step=pinnacle-parse"))
+        self.assertLess(text.index("step=pinnacle-parse"), text.index("step=match "))
+        self.assertLess(text.index("step=match "), text.index("step=compare"))
+        self.assertIn("step=open Q1 Moneyline", text)
+        with self.assertLogs("surebet", level="INFO") as second:
+            scan.run_once()
+        repeated = "\n".join(second.output)
+        self.assertNotIn("step=goldbet-parse", repeated)
+        self.assertNotIn("step=pinnacle-parse", repeated)
+        self.assertNotIn("step=compare", repeated)
+        self.assertNotIn("step=open", repeated)
+
 
 class LoopTests(unittest.TestCase):
     def test_surebet_opens_and_closes(self):
@@ -780,6 +854,7 @@ class RawLogTests(unittest.TestCase):
                 url="https://pinnapi.com/kit/v1/markets?sport_id=1",
                 status=200,
             )
+            self.assertTrue(pinnacle_mod.flush_raw_log())
             text = pinnacle_mod.RAW_LOG_PATH.read_text(encoding="utf-8")
             self.assertIn("Juventus", text)
             self.assertIn("sport_id=1", text)
@@ -788,6 +863,313 @@ class RawLogTests(unittest.TestCase):
             pinnacle_mod._reset_raw_logger()
             pinnacle_mod.RAW_LOG_PATH = previous
             shutil.rmtree(folder, ignore_errors=True)
+
+    def test_raw_log_returns_while_the_writer_is_blocked_and_drops_when_full(self):
+        folder = Path(tempfile.mkdtemp())
+        previous = pinnacle_mod.RAW_LOG_PATH
+        pinnacle_mod._reset_raw_logger()
+        pinnacle_mod.RAW_LOG_PATH = folder / "pinnacle.log"
+        release = threading.Event()
+        blocked = threading.Event()
+        try:
+            pinnacle_mod._ensure_raw_thread()
+            logger = pinnacle_mod._raw_file_logger()
+
+            def slow(message):
+                blocked.set()
+                release.wait(2)
+
+            logger.info = slow
+            pinnacle_mod.log_raw("ws", {"n": 0})
+            self.assertTrue(blocked.wait(1))
+            started = time.monotonic()
+            pinnacle_mod.log_raw("ws", {"n": 1})
+            self.assertLess(time.monotonic() - started, 0.2)
+            for number in range(40):
+                pinnacle_mod.log_raw("ws", {"n": number})
+            self.assertGreater(pinnacle_mod._raw_dropped, 0)
+        finally:
+            release.set()
+            pinnacle_mod._reset_raw_logger()
+            pinnacle_mod.RAW_LOG_PATH = previous
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+class IncrementalUpdateTests(unittest.TestCase):
+    def test_live_update_parses_only_the_changed_event(self):
+        first = {
+            "event_id": 7,
+            "home": "Juventus",
+            "away": "Milan",
+            "is_have_odds": True,
+            "periods": {"num_0": {"number": 0, "description": "Game", "money_line": {"home": 1.9, "away": 2.0}}},
+        }
+        second = {
+            "event_id": 8,
+            "home": "Roma",
+            "away": "Lazio",
+            "is_have_odds": True,
+            "periods": {"num_0": {"number": 0, "description": "Game", "money_line": {"home": 1.8, "away": 2.1}}},
+        }
+        sizes = []
+        real = pinnacle_mod.parse_pinnacle
+
+        def spy(payload, sport, received_at):
+            sizes.append(len(payload.get("events") or []))
+            return real(payload, sport, received_at)
+
+        source = PinnacleSource(ScriptedApi([]), sports=("Soccer",), rps=20)
+        board = QuoteBoard()
+        with patch.object(pinnacle_mod, "parse_pinnacle", spy):
+            source.handle(_snapshot([first, second]), board, NOW)
+            self.assertEqual(sizes[-1], 2)
+            source.handle(
+                {
+                    "type": "live",
+                    "sport_id": 1,
+                    "op": "upd",
+                    "rec": {"event_id": 7, "periods": {"num_0": {"money_line": {"home": 1.7}}}},
+                },
+                board,
+                NOW + timedelta(seconds=1),
+            )
+            self.assertEqual(sizes[-1], 1)
+        quotes = board._snaps[("pinnacle", "Soccer")].quotes
+        home = next(quote for quote in quotes if quote.source_event_id == "7" and quote.side == "Home")
+        other = next(quote for quote in quotes if quote.source_event_id == "8" and quote.side == "Home")
+        self.assertEqual(home.odds, Decimal("1.700"))
+        self.assertEqual(other.odds, Decimal("1.800"))
+
+
+class _StepHandler(logging.Handler):
+    def __init__(self, steps: list[str]) -> None:
+        super().__init__()
+        self.steps = steps
+        self.stream = logging.StreamHandler(sys.stderr)
+        self.stream.setFormatter(logging.Formatter("%(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.steps.append(record.getMessage())
+        self.stream.emit(record)
+
+    def close(self) -> None:
+        self.stream.close()
+        super().close()
+
+
+def _pipeline_quote(step: str, quote) -> str:
+    return (
+        f"step={step} quote {quote.book} {quote.home}/{quote.away} "
+        f"{quote.period} {quote.market} {quote.side} {quote.odds} score={quote.score}"
+    )
+
+
+class QuarterMoneylinePipelineTests(unittest.TestCase):
+    def test_raw_feeds_match_only_the_same_quarter(self):
+        goldbet_raw = {
+            "leo": [
+                {
+                    "enm": "Lakers - Celtics",
+                    "snm": "basket",
+                    "sid": "2",
+                    "eid": "30",
+                    "tdsc": "NBA",
+                    "hs": 20,
+                    "as": 18,
+                    "mktWbG": {
+                        "q1": {
+                            "mn": "Testa A Testa 1° Quarto",
+                            "ms": {
+                                "0": {
+                                    "sl": 0,
+                                    "asl": [
+                                        {"sn": "1", "ov": 2.30, "ms": 1},
+                                        {"sn": "2", "ov": 1.70, "ms": 1},
+                                    ],
+                                }
+                            },
+                        },
+                        "q2": {
+                            "mn": "Testa A Testa 2° Quarto",
+                            "ms": {
+                                "0": {
+                                    "sl": 0,
+                                    "asl": [
+                                        {"sn": "1", "ov": 1.90, "ms": 1},
+                                        {"sn": "2", "ov": 1.70, "ms": 1},
+                                    ],
+                                }
+                            },
+                        },
+                        "q3": {
+                            "mn": "1X2 - 3° Quarto",
+                            "ms": {
+                                "0": {
+                                    "sl": 0,
+                                    "asl": [
+                                        {"sn": "1", "ov": 2.10, "ms": 1},
+                                        {"sn": "X", "ov": 6.00, "ms": 1},
+                                        {"sn": "2", "ov": 2.20, "ms": 1},
+                                    ],
+                                }
+                            },
+                        },
+                    },
+                }
+            ]
+        }
+        pinnacle_raw = {
+            "events": [
+                {
+                    "id": 40,
+                    "type": "matchup",
+                    "league": {"name": "NBA"},
+                    "participants": [
+                        {"name": "Lakers", "alignment": "home", "state": {"score": 20}},
+                        {"name": "Celtics", "alignment": "away", "state": {"score": 18}},
+                    ],
+                    "markets": [
+                        {
+                            "type": "moneyline",
+                            "period": 3,
+                            "status": "open",
+                            "key": "s;3;m",
+                            "prices": [
+                                {"designation": "home", "price": -140},
+                                {"designation": "away", "price": 130},
+                            ],
+                        },
+                        {
+                            "type": "moneyline",
+                            "period": 4,
+                            "status": "open",
+                            "key": "s;4;m",
+                            "prices": [
+                                {"designation": "home", "price": -120},
+                                {"designation": "away", "price": 110},
+                            ],
+                        },
+                        {
+                            "type": "moneyline",
+                            "period": 5,
+                            "status": "open",
+                            "key": "s;5;m",
+                            "prices": [
+                                {"designation": "home", "price": -105},
+                                {"designation": "draw", "price": 220},
+                                {"designation": "away", "price": -105},
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "id": 99,
+                    "type": "matchup",
+                    "league": {"name": "NBA"},
+                    "participants": [
+                        {"name": "Heat", "alignment": "home", "state": {"score": 10}},
+                        {"name": "Bulls", "alignment": "away", "state": {"score": 12}},
+                    ],
+                    "markets": [
+                        {
+                            "type": "moneyline",
+                            "period": 3,
+                            "status": "open",
+                            "key": "s;3;m",
+                            "prices": [
+                                {"designation": "home", "price": -110},
+                                {"designation": "away", "price": -110},
+                            ],
+                        }
+                    ],
+                },
+            ]
+        }
+        log = logging.getLogger("surebet.quarter")
+        steps: list[str] = []
+        handler = _StepHandler(steps)
+        log.addHandler(handler)
+        log.setLevel(logging.INFO)
+        previous_propagate = log.propagate
+        log.propagate = False
+        try:
+            goldbet_event = parse_leo(goldbet_raw).events[0]
+            goldbet = parse_goldbet({"ok": True, "items": goldbet_event.list_items}, NOW)
+            log.info("step=goldbet-parse event=%s quotes=%s", goldbet_event.event_id, len(goldbet.quotes))
+            for quote in goldbet.quotes:
+                log.info(_pipeline_quote("goldbet-parse", quote))
+            log.info("step=goldbet-parse dropped three-way Q3")
+
+            pinnacle = pinnacle_mod.parse_pinnacle(pinnacle_raw, "Basketball", NOW)
+            log.info("step=pinnacle-parse quotes=%s", len(pinnacle.quotes))
+            for quote in pinnacle.quotes:
+                log.info(_pipeline_quote("pinnacle-parse", quote))
+            log.info("step=pinnacle-parse dropped period 5 draw moneyline")
+
+            matched = EventMatcher().match(goldbet.quotes + pinnacle.quotes)
+            log.info("step=match events=%s", len(matched))
+            for event in matched:
+                log.info(
+                    "step=match %s %s/%s scores=%s quotes=%s",
+                    event.id,
+                    event.home,
+                    event.away,
+                    event.scores,
+                    len(event.quotes),
+                )
+                for quote in event.quotes:
+                    log.info(_pipeline_quote("match", quote))
+
+            result = SurebetEngine(Settings()).update(matched, NOW)
+            log.info("step=compare compared=%s opened=%s", result.compared, len(result.opened))
+            for row in result.compares:
+                books = ",".join(f"{leg.book} {leg.side} {leg.odds}" for leg in row.legs)
+                log.info("step=compare %s %s profit=%s legs=%s", row.period, row.market, row.profit, books)
+            for row in result.opened:
+                log.info("step=open %s %s profit=%s", row.period, row.market, row.profit)
+        finally:
+            log.removeHandler(handler)
+            log.propagate = previous_propagate
+            handler.close()
+
+        text = "\n".join(steps)
+        self.assertLess(text.index("step=goldbet-parse"), text.index("step=pinnacle-parse"))
+        self.assertLess(text.index("step=pinnacle-parse"), text.index("step=match events="))
+        self.assertLess(text.index("step=match events="), text.index("step=compare compared="))
+        self.assertIn("step=goldbet-parse dropped three-way Q3", text)
+        self.assertIn("step=pinnacle-parse dropped period 5 draw moneyline", text)
+        self.assertNotIn("Q3 Moneyline", text)
+        self.assertNotIn(" Draw ", text)
+
+        self.assertEqual(len(goldbet.quotes), 4)
+        self.assertEqual(
+            {(quote.period, quote.side, quote.odds) for quote in goldbet.quotes if quote.period == "Q1"},
+            {("Q1", "Home", Decimal("2.300")), ("Q1", "Away", Decimal("1.700"))},
+        )
+        self.assertEqual(len(pinnacle.quotes), 6)
+        q1_pinnacle = [quote for quote in pinnacle.quotes if quote.period == "Q1" and quote.home == "Lakers"]
+        self.assertEqual({quote.side: quote.odds for quote in q1_pinnacle}, {"Home": Decimal("1.714"), "Away": Decimal("2.300")})
+        self.assertTrue(any(quote.period == "Q2" and quote.home == "Lakers" for quote in pinnacle.quotes))
+        self.assertFalse(any(quote.period == "Q3" for quote in pinnacle.quotes))
+        self.assertTrue(any(quote.home == "Heat" and quote.period == "Q1" for quote in pinnacle.quotes))
+
+        self.assertEqual(len(matched), 1)
+        linked = matched[0]
+        self.assertEqual(linked.home, "Lakers")
+        self.assertEqual(linked.away, "Celtics")
+        self.assertEqual(linked.scores, {"goldbet": "20-18", "pinnacle": "20-18"})
+        self.assertTrue(all(quote.home == "Lakers" for quote in linked.quotes))
+        self.assertFalse(any(quote.home == "Heat" for quote in linked.quotes))
+        self.assertEqual({(quote.period, quote.market) for quote in linked.quotes}, {("Q1", "Moneyline"), ("Q2", "Moneyline")})
+
+        self.assertEqual(result.compared, 2)
+        self.assertEqual(len(result.opened), 1)
+        opened = result.opened[0]
+        self.assertEqual((opened.period, opened.market), ("Q1", "Moneyline"))
+        self.assertEqual({(leg.book, leg.side, leg.odds) for leg in opened.legs}, {("goldbet", "Home", Decimal("2.300")), ("pinnacle", "Away", Decimal("2.300"))})
+        q2 = next(row for row in result.compares if row.period == "Q2")
+        self.assertLess(q2.profit, 0)
+        self.assertEqual({(leg.book, leg.side) for leg in q2.legs}, {("goldbet", "Home"), ("pinnacle", "Away")})
 
 
 if __name__ == "__main__":

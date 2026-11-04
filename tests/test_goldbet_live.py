@@ -409,14 +409,17 @@ class ParserTests(unittest.TestCase):
                 ]
             }
         ).events[0]
-        with self.assertLogs("surebet", level=logging.INFO) as logs:
-            applied = apply_detail(event, _load("goldbet_detail.json"))
+        applied = apply_detail(event, _load("goldbet_detail.json"))
         self.assertIsNotNone(applied)
         score, items, labels = applied
         self.assertEqual(score, "1-1")
         self.assertEqual(labels, [])
-        self.assertTrue(any("테니스 라인 충돌" in line for line in logs.output))
         quotes = parse_goldbet({"ok": True, "items": items}, NOW)
+        games = [quote for quote in quotes.quotes if quote.market == "GameSpread"]
+        sets = [quote for quote in quotes.quotes if quote.market == "SetSpread"]
+        self.assertTrue(games and sets)
+        self.assertTrue(all(quote.key.line == "-1.5" for quote in games + sets))
+        self.assertNotEqual(games[0].key, sets[0].key)
         self.assertFalse(any(quote.market == "Spread" for quote in quotes.quotes))
         totals = [quote for quote in quotes.quotes if quote.side == OVER]
         self.assertEqual(len(totals), 1)
@@ -424,6 +427,55 @@ class ParserTests(unittest.TestCase):
         sets = [quote for quote in quotes.quotes if quote.period == "Set1"]
         self.assertEqual({quote.side for quote in sets}, {HOME, AWAY})
         self.assertTrue(all(quote.score == "1-1" for quote in quotes.quotes))
+
+    def test_three_way_handicap_is_dropped_and_game_handicap_stays_separate(self):
+        parsed = parse_leo(
+            {
+                "leo": [
+                    {
+                        "enm": "Juventus - Milan",
+                        "snm": "calcio",
+                        "sid": "1",
+                        "eid": "11",
+                        "tdsc": "Serie A",
+                        "hs": 0,
+                        "as": 0,
+                        "mktWbG": {
+                            "hcp": {
+                                "mn": "Handicap",
+                                "ms": {
+                                    "line": {
+                                        "sl": "-0.5",
+                                        "asl": [
+                                            {"sn": "1", "ov": 1.85, "ms": 1, "sNL": ""},
+                                            {"sn": "2", "ov": 1.95, "ms": 1, "sNL": ""},
+                                        ],
+                                    }
+                                },
+                            },
+                            "three": {
+                                "mn": "Handicap 1X2",
+                                "ms": {
+                                    "line": {
+                                        "sl": "-1",
+                                        "asl": [
+                                            {"sn": "1", "ov": 2.10, "ms": 1, "sNL": ""},
+                                            {"sn": "X", "ov": 3.40, "ms": 1, "sNL": ""},
+                                            {"sn": "2", "ov": 3.20, "ms": 1, "sNL": ""},
+                                        ],
+                                    }
+                                },
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+        quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
+        spreads = [quote for quote in quotes.quotes if quote.market == "Spread"]
+        self.assertEqual({(quote.side, quote.key.line) for quote in spreads}, {(HOME, "-0.5"), (AWAY, "-0.5")})
+        self.assertFalse(any(quote.market in {"GameSpread", "SetSpread"} for quote in quotes.quotes))
+        self.assertNotIn(Decimal("3.400"), {quote.odds for quote in quotes.quotes})
 
     def test_half_and_quarter_follow_description(self):
         event = parse_leo(
@@ -479,8 +531,12 @@ class ParserTests(unittest.TestCase):
         ).events[0]
         quotes = parse_goldbet({"ok": True, "items": event.list_items}, NOW).quotes
         self.assertEqual({quote.period for quote in quotes if quote.sport == "Basketball"}, {"Q1", "1H"})
+        quarter = [quote for quote in quotes if quote.period == "Q1"]
+        self.assertEqual({quote.market for quote in quarter}, {"Moneyline"})
+        self.assertEqual({quote.side for quote in quarter}, {"Home", "Away"})
         half = [quote for quote in quotes if quote.period == "1H"]
         self.assertEqual({quote.side for quote in half}, {"Home", "Away"})
+        self.assertFalse(any(quote.side == "Draw" for quote in quotes))
         self.assertTrue(all(quote.score == "20-18" for quote in quotes))
 
     def test_basketball_dnb_and_team_totals_skip_three_way_lines(self):
@@ -996,7 +1052,7 @@ class WireTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertIsInstance(scanner.sources[0], GoldbetLiveSource)
             self.assertEqual(started["proxy"], "http://127.0.0.1:8080")
-            self.assertEqual(scanner.sources[0].interval, 2.5)
+            self.assertEqual(scanner.sources[0].interval, 1.5)
         finally:
             scanner.close()
         self.assertFalse(scanner.sources[0]._thread.is_alive())
@@ -1203,15 +1259,16 @@ class CdpTests(unittest.TestCase):
 
 class IntervalTests(unittest.TestCase):
     def test_pause_uses_only_the_remaining_interval(self):
-        self.assertEqual(goldbet_live.pause_after(1.0, 2.5), 1.5)
-        self.assertEqual(goldbet_live.pause_after(3.0, 2.5), 0.0)
+        self.assertEqual(goldbet_live.pause_after(1.0, 1.5), 0.5)
+        self.assertEqual(goldbet_live.pause_after(3.0, 1.5), 0.0)
         self.assertEqual(goldbet_live.pause_after(0.2, 0.0), 0.0)
 
     def test_failure_backs_off_and_success_returns_toward_the_setting(self):
-        self.assertEqual(goldbet_live.next_interval(2.5, 2.5, False), 5)
-        self.assertEqual(goldbet_live.next_interval(5, 2.5, False), 8)
-        self.assertEqual(goldbet_live.next_interval(8, 2.5, True), 5.25)
-        self.assertEqual(goldbet_live.next_interval(2.5, 2.5, True), 2.5)
+        self.assertEqual(goldbet_live.next_interval(1.5, 1.5, False), 3)
+        self.assertEqual(goldbet_live.next_interval(3, 1.5, False), 6)
+        self.assertEqual(goldbet_live.next_interval(6, 1.5, False), 8)
+        self.assertEqual(goldbet_live.next_interval(8, 1.5, True), 4.75)
+        self.assertEqual(goldbet_live.next_interval(1.5, 1.5, True), 1.5)
 
     def test_http_overview_returns_the_browser_shape(self):
         seen = {}
@@ -1314,6 +1371,78 @@ class IntervalTests(unittest.TestCase):
         self.assertEqual(session.calls, 2)
         self.assertEqual(session.urls, [HOME_URL, LIVE_URL, "clear", LIVE_URL])
         self.assertEqual(source._fail_gen, 0)
+
+    def test_detail_http_does_not_delay_overview_http(self):
+        session = goldbet_live.CdpSession("", lambda payload: None)
+        session._cookies = [("sid", "1")]
+        session._user_agent = "agent"
+        started = threading.Event()
+        release = threading.Event()
+
+        def get(url, cookies, agent, proxy):
+            if "getDetailsEventLive" in url:
+                started.set()
+                release.wait(2)
+            return 200, "{\"leo\":[]}"
+
+        overview_done = threading.Event()
+
+        def run_overview():
+            session.fetch_overviews([1])
+            overview_done.set()
+
+        with patch.object(goldbet_live, "_goldbet_get", get):
+            detail = threading.Thread(
+                target=session.fetch_details,
+                args=([{"sid": "1", "eid": "10"}],),
+            )
+            detail.start()
+            self.assertTrue(started.wait(1))
+            overview = threading.Thread(target=run_overview)
+            overview.start()
+            self.assertTrue(overview_done.wait(0.5))
+            release.set()
+            detail.join(2)
+            overview.join(2)
+
+    def test_overview_sports_publish_as_they_arrive(self):
+        order = []
+
+        def get(url, cookies, agent, proxy):
+            if "idDiscipline=2" in url:
+                time.sleep(0.2)
+            if "idDiscipline=5" in url:
+                raise RuntimeError("tennis")
+            return 200, "{\"leo\":[]}"
+
+        def on_row(row):
+            order.append(row["id"])
+
+        rows = goldbet_live.http_overviews(
+            [1, 2, 5],
+            [("sid", "1")],
+            "agent",
+            "",
+            get=get,
+            on_row=on_row,
+        )
+        self.assertLess(order.index("1"), order.index("2"))
+        self.assertEqual(rows[0]["ok"], True)
+        self.assertEqual(rows[1]["ok"], True)
+        self.assertEqual(rows[2]["ok"], False)
+
+    def test_older_overview_does_not_replace_a_newer_one(self):
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+        board = QuoteBoard()
+        source._commit_overview("Soccer", 2, _priced_soccer("2.400")["leo"])
+        source._commit_overview("Soccer", 1, _priced_soccer("1.500")["leo"])
+        source.poll(board, NOW)
+        home = next(
+            quote
+            for quote in board.active(NOW, timedelta(seconds=8))
+            if quote.sport == "Soccer" and quote.side == "Home" and quote.market == "Moneyline"
+        )
+        self.assertEqual(home.odds, Decimal("2.400"))
 
     def test_socks5_connects_without_auth(self):
         ready = threading.Event()

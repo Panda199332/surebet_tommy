@@ -297,23 +297,106 @@ class EngineTests(unittest.TestCase):
                     source_event_id="2",
                 ),
             ],
-            [
-                q(sport="Soccer", market="Spread", line=Decimal("-1.5"), side=HOME, odds=Decimal("2.10")),
-                q(
-                    book="pinnacle",
-                    sport="Soccer",
-                    market="Spread",
-                    line=Decimal("-1.5"),
-                    side=AWAY,
-                    odds=Decimal("2.10"),
-                    source_event_id="2",
-                ),
-            ],
         ]
-        for quotes, sport in ((blocked[0], "Basketball"), (blocked[1], "Soccer")):
-            result = SurebetEngine(Settings()).update([event(quotes, sport=sport)], NOW)
-            self.assertEqual(result.opened, ())
-            self.assertEqual(result.compared, 0)
+        result = SurebetEngine(Settings()).update([event(blocked[0], sport="Basketball")], NOW)
+        self.assertEqual(result.opened, ())
+        self.assertEqual(result.compared, 0)
+
+        soccer = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(sport="Soccer", market="Spread", line=Decimal("-1.5"), side=HOME, odds=Decimal("2.10"), score="0-0"),
+                        q(
+                            book="pinnacle",
+                            sport="Soccer",
+                            market="Spread",
+                            line=Decimal("-1.5"),
+                            side=AWAY,
+                            odds=Decimal("2.10"),
+                            source_event_id="2",
+                            score="0-0",
+                        ),
+                    ],
+                    sport="Soccer",
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(len(soccer.opened), 1)
+        self.assertEqual(soccer.opened[0].market, "Spread")
+        self.assertEqual(soccer.opened[0].period, "FT")
+        self.assertEqual(soccer.opened[0].line, "-1.5")
+
+    def test_soccer_full_time_handicap_and_tennis_game_handicap(self):
+        half = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(sport="Soccer", period="1H", market="Spread", line=Decimal("-0.5"), side=HOME, odds=Decimal("2.10"), score="0-0"),
+                        q(
+                            book="pinnacle",
+                            sport="Soccer",
+                            period="1H",
+                            market="Spread",
+                            line=Decimal("-0.5"),
+                            side=AWAY,
+                            odds=Decimal("2.10"),
+                            source_event_id="2",
+                            score="0-0",
+                        ),
+                    ],
+                    sport="Soccer",
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(half.opened, ())
+        self.assertEqual(half.compared, 0)
+
+        games = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(sport="Tennis", market="GameSpread", line=Decimal("-1.5"), side=HOME, odds=Decimal("2.10")),
+                        q(
+                            book="pinnacle",
+                            sport="Tennis",
+                            market="GameSpread",
+                            line=Decimal("-1.5"),
+                            side=AWAY,
+                            odds=Decimal("2.10"),
+                            source_event_id="2",
+                        ),
+                        q(sport="Tennis", market="SetSpread", line=Decimal("-1.5"), side=HOME, odds=Decimal("1.90")),
+                        q(
+                            book="pinnacle",
+                            sport="Tennis",
+                            market="SetSpread",
+                            line=Decimal("-1.5"),
+                            side=AWAY,
+                            odds=Decimal("1.90"),
+                            source_event_id="2",
+                        ),
+                        q(
+                            book="pinnacle",
+                            sport="Tennis",
+                            market="Spread",
+                            line=Decimal("-1.5"),
+                            side=AWAY,
+                            odds=Decimal("2.20"),
+                            source_event_id="2",
+                        ),
+                    ],
+                    sport="Tennis",
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(games.compared, 1)
+        self.assertEqual(len(games.opened), 1)
+        self.assertEqual(games.opened[0].market, "GameSpread")
+        self.assertEqual(games.opened[0].line, "-1.5")
 
     def test_soccer_half_and_team_total_compare_on_the_same_line(self):
         def leg(**kwargs):
@@ -461,6 +544,7 @@ class EngineTests(unittest.TestCase):
             ("Q1", "Total", Decimal("58.5"), OVER, UNDER),
             ("Q4", "Spread", Decimal("-3.5"), HOME, AWAY),
             ("1H", "Moneyline", None, HOME, AWAY),
+            ("Q1", "Moneyline", None, HOME, AWAY),
             ("FT", "HomeTotal", Decimal("117.5"), OVER, UNDER),
         ]
         for period, market, line, side_a, side_b in opened_cases:
@@ -470,8 +554,20 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(result.opened[0].market, market)
 
         blocked = [
-            pair("Q1", "Moneyline", None, HOME, AWAY),
             pair("1H", "HomeTotal", Decimal("56.5"), OVER, UNDER),
+            matched(
+                [
+                    leg(period="Q1", market="Moneyline", side=HOME, odds=Decimal("2.10")),
+                    leg(
+                        book="pinnacle",
+                        source_event_id="2",
+                        period="Q2",
+                        market="Moneyline",
+                        side=AWAY,
+                        odds=Decimal("2.10"),
+                    ),
+                ]
+            ),
             matched(
                 [
                     leg(period="Q3", market="Total", line=Decimal("40.5"), side=OVER, odds=Decimal("2.10")),

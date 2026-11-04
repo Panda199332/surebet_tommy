@@ -27,7 +27,7 @@ class Settings:
     pinnacle_key: str = ""
     goldbet_path: str = ""
     goldbet_proxy: str = ""
-    goldbet_interval: float = 2.5
+    goldbet_interval: float = 1.5
     alias_path: str = "data/aliases.json"
 
     @classmethod

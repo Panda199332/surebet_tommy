@@ -19,6 +19,7 @@ from .models import (
     ONE_TWO,
     ONE_X,
     OVER,
+    GAME_SPREAD,
     SET_SPREAD,
     SET_TOTAL,
     SPREAD,
@@ -33,7 +34,7 @@ from .models import (
 from .names import parse_score
 
 _ONE = Decimal(1)
-SUREBET_MARKETS = frozenset({MONEYLINE, TOTAL, SPREAD, HOME_TOTAL, AWAY_TOTAL})
+SUREBET_MARKETS = frozenset({MONEYLINE, TOTAL, SPREAD, GAME_SPREAD, HOME_TOTAL, AWAY_TOTAL})
 SUREBET_PERIODS = frozenset({"FT"})
 _TENNIS_SET_PERIODS = frozenset({"Set1", "Set2", "Set3", "Set4", "Set5"})
 _SOCCER_HALF_MARKETS = frozenset({MONEYLINE, TOTAL, HOME_TOTAL, AWAY_TOTAL})
@@ -214,7 +215,11 @@ def _dc_surebet(event, identity, market, legs, profit, detected, flags) -> Sureb
 def _required_sides(sport: str, market: str, period: str) -> tuple[str, ...] | None:
     if market not in SUREBET_MARKETS:
         return None
-    if market == SPREAD and sport != "Basketball":
+    if market == SPREAD and sport not in {"Basketball", "Soccer"}:
+        return None
+    if market == SPREAD and sport == "Soccer" and period != "FT":
+        return None
+    if market == GAME_SPREAD and not (sport == "Tennis" and period == "FT"):
         return None
     if market in _TEAM_TOTALS and sport == "Soccer" and period not in {"FT", "1H"}:
         return None
@@ -238,7 +243,7 @@ def _required_sides(sport: str, market: str, period: str) -> tuple[str, ...] | N
         return None
     if market in {TOTAL, SET_TOTAL, HOME_TOTAL, AWAY_TOTAL}:
         return (OVER, UNDER)
-    if market in {MONEYLINE, SPREAD, SET_SPREAD}:
+    if market in {MONEYLINE, SPREAD, SET_SPREAD, GAME_SPREAD}:
         return (HOME, AWAY)
     return None
 

@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from surebet_scanner.match import AliasBook, EventMatcher, orient
-from surebet_scanner.models import HOME, SPREAD, Quote
+from surebet_scanner.models import GAME_SPREAD, HOME, SPREAD, Quote
 from surebet_scanner.names import player_score, tokens
 
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
@@ -229,6 +229,12 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(spread.side, HOME)
         self.assertEqual(spread.line, Decimal("-1.5"))
         self.assertEqual(spread.score, "0-1")
+        games = orient(
+            q(sport="Tennis", market=GAME_SPREAD, line=Decimal("-6.5"), side="Home", score="1-0"),
+            True,
+        )
+        self.assertEqual(games.side, "Away")
+        self.assertEqual(games.line, Decimal("6.5"))
         total = orient(q(market="Total", line=Decimal("2.5"), side="Over", score="1-0"), True)
         self.assertEqual(total.side, "Over")
         self.assertEqual(total.line, Decimal("2.5"))

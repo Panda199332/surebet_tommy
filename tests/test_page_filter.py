@@ -148,6 +148,13 @@ class PageFilterTests(unittest.TestCase):
         )
         flipped = {row["side"]: row["line"] for row in snapshot((negative,), now=NOW)["surebets"][0]["legs"]}
         self.assertEqual(flipped, {HOME: "-1.5", AWAY: "1.5"})
+        games = surebet(
+            market="GameSpread",
+            line="-1.5",
+            legs=(leg("goldbet", "1.90", HOME), leg("pinnacle", "2.10", AWAY)),
+        )
+        shown_games = {row["side"]: row["line"] for row in snapshot((games,), now=NOW)["surebets"][0]["legs"]}
+        self.assertEqual(shown_games, {HOME: "-1.5", AWAY: "1.5"})
 
         total = {row["side"]: row["line"] for row in snapshot((surebet(),), now=NOW)["surebets"][0]["legs"]}
         self.assertEqual(total, {OVER: "2.5", UNDER: "2.5"})

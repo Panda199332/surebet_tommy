@@ -20,6 +20,7 @@ TOTAL = "Total"
 HOME_TOTAL = "HomeTotal"
 AWAY_TOTAL = "AwayTotal"
 SET_SPREAD = "SetSpread"
+GAME_SPREAD = "GameSpread"
 SET_TOTAL = "SetTotal"
 DOUBLE_CHANCE = "DoubleChance"
 

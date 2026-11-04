@@ -25,6 +25,7 @@ import time
 import uuid
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -313,6 +314,8 @@ def markets_to_items(container: object, event: LiveEvent) -> tuple[list[dict], l
             continue
         if kind == "money" and event.sport == "Basketball" and _THREE_WAY.search(name):
             continue
+        if kind == "spread" and _THREE_WAY.search(name):
+            continue
         for line, selections, group_key in _selection_groups(market):
             period = _period_of(name, selections, group_key)
             if period is None:
@@ -581,15 +584,36 @@ def _goldbet_get(url: str, cookies: list[tuple[str, str]], user_agent: str, prox
         conn.close()
 
 
-def http_overviews(sport_ids, cookies, user_agent: str, proxy: str, get=None) -> list:
+def http_overviews(sport_ids, cookies, user_agent: str, proxy: str, get=None, *, on_row=None, issue=None) -> list:
+    """세 종목을 동시에 읽는다. 한 종목의 실패는 나머지를 취소하지 않는다."""
     fetch = get or _goldbet_get
-    out = []
-    for sport_id in sport_ids:
-        status, body = fetch(_overview_url(str(sport_id)), cookies, user_agent, proxy)
-        if _goldbet_blocked(status, body):
-            raise GoldbetBlocked()
-        out.append({"id": str(sport_id), "ok": status == 200, "body": body})
-    return out
+    ids = list(sport_ids)
+
+    def one(sport_id) -> dict:
+        seq = issue(sport_id) if issue else None
+        try:
+            status, body = fetch(_overview_url(str(sport_id)), cookies, user_agent, proxy)
+        except Exception:
+            row = {"id": str(sport_id), "ok": False, "body": ""}
+        else:
+            if _goldbet_blocked(status, body):
+                row = {"id": str(sport_id), "ok": False, "body": body, "blocked": True}
+            else:
+                row = {"id": str(sport_id), "ok": status == 200, "body": body}
+        if seq is not None:
+            row["seq"] = seq
+        if on_row is not None:
+            on_row(row)
+        return row
+
+    if len(ids) <= 1:
+        rows = [one(ids[0])] if ids else []
+    else:
+        with ThreadPoolExecutor(max_workers=len(ids)) as pool:
+            rows = list(pool.map(one, ids))
+    if rows and all(row.get("blocked") for row in rows):
+        raise GoldbetBlocked()
+    return rows
 
 
 def http_details(jobs: list[dict], cookies, user_agent: str, proxy: str, get=None) -> list:
@@ -1289,23 +1313,54 @@ class CdpSession:
     def click_preferiti(self) -> None:
         self._evaluate(CLICK_PREFERITI)
 
-    def fetch_overviews(self, sport_ids: tuple[int, ...] | list[int]) -> list:
+    def fetch_overviews(self, sport_ids: tuple[int, ...] | list[int], on_row=None, issue=None) -> list:
+        if not self._http_down:
+            cookies, agent = self._copy_auth()
+            if cookies:
+                try:
+                    return http_overviews(
+                        sport_ids,
+                        cookies,
+                        agent,
+                        self.proxy,
+                        on_row=on_row,
+                        issue=issue,
+                    )
+                except GoldbetBlocked:
+                    self._http_down = True
+                except Exception:
+                    self._http_down = True
+                    logger.warning("goldbet http 요청 실패, 브라우저로 다시 읽는다")
         with self._page_lock:
-            fetched = self._fetch_http(lambda cookies, agent: http_overviews(sport_ids, cookies, agent, self.proxy))
-            if fetched is not None:
-                return fetched
             expression = f"({FETCH_OVERVIEWS})({json.dumps(list(sport_ids))})"
             value = self._evaluate(expression, await_promise=True)
-            return value if isinstance(value, list) else []
+            rows = value if isinstance(value, list) else []
+        if on_row is not None:
+            for row in rows:
+                if isinstance(row, dict) and issue is not None and row.get("seq") is None:
+                    row["seq"] = issue(row.get("id"))
+                on_row(row)
+        return rows
 
     def fetch_details(self, jobs: list[dict]) -> list:
+        if not self._http_down:
+            cookies, agent = self._copy_auth()
+            if cookies:
+                try:
+                    return http_details(jobs, cookies, agent, self.proxy)
+                except GoldbetBlocked:
+                    self._http_down = True
+                except Exception:
+                    self._http_down = True
+                    logger.warning("goldbet http 요청 실패, 브라우저로 다시 읽는다")
         with self._page_lock:
-            fetched = self._fetch_http(lambda cookies, agent: http_details(jobs, cookies, agent, self.proxy))
-            if fetched is not None:
-                return fetched
             expression = f"({FETCH_DETAILS})({json.dumps(jobs)})"
             value = self._evaluate(expression, await_promise=True)
             return value if isinstance(value, list) else []
+
+    def _copy_auth(self) -> tuple[list[tuple[str, str]], str]:
+        with self._page_lock:
+            return self._session_auth()
 
     def _fetch_http(self, load):
         if self._http_down:
@@ -1472,7 +1527,8 @@ def _quote_key(item: dict) -> tuple:
         return (raw_id, period, "money", outcome)
     if outcome in {"1X", "X2", "12"}:
         return (raw_id, period, "double", outcome)
-    return (raw_id, period, _family(outcome), _abs_line(outcome))
+    scope = str((item.get("extra") or {}).get("lineScope") or "")
+    return (raw_id, period, _family(outcome), _abs_line(outcome), scope)
 
 
 def _merge_quote_items(list_items: list[dict], detail_items: list[dict] | None) -> list[dict]:
@@ -1569,8 +1625,18 @@ class GoldbetLiveSource:
         self._seen_generation = -1
         self._fail_gen = 0
         self._applied_fail = 0
+        self._board: QuoteBoard | None = None
+        self._quotes: dict[str, list] = {}
+        self._quote_at: dict[str, datetime] = {}
+        self._dirty: set[str] = set()
+        self._sport_gen: dict[str, int] = {}
+        self._overview_issued: dict[str, int] = {}
+        self._overview_applied: dict[str, int] = {}
+        self._detail_issued: dict[str, int] = {}
+        self._detail_applied: dict[str, int] = {}
 
     def start(self, board: QuoteBoard) -> None:
+        self._board = board
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
@@ -1600,20 +1666,23 @@ class GoldbetLiveSource:
             _step(session.goto, LIVE_URL)
 
     def poll(self, board: QuoteBoard, now: datetime) -> None:
+        self._board = board
         with self._lock:
-            items = None if self._items is None else list(self._items)
-            success_at = self._success_at
-            generation = self._generation
+            dirty = list(self._dirty)
+            pending = [
+                (sport, list(self._quotes.get(sport, [])), self._quote_at.get(sport, now))
+                for sport in dirty
+            ]
             fail_gen = self._fail_gen
-        if items is not None and generation != self._seen_generation and success_at is not None:
-            parsed = parse_goldbet({"ok": True, "items": items}, success_at)
-            for label in parsed.unknown_labels:
-                logger.info("goldbet 라벨 드롭 %s", label)
-            board.replace_book(self.book, parsed.quotes, success_at, self.sports)
-            self._seen_generation = generation
-            self._applied_fail = fail_gen
-            return
-        if fail_gen != self._applied_fail:
+            applied_fail = self._applied_fail
+        for sport, quotes, when in pending:
+            board.replace_sport(self.book, sport, quotes, when)
+        if pending:
+            with self._lock:
+                for sport, _quotes, when in pending:
+                    if self._quote_at.get(sport) == when:
+                        self._dirty.discard(sport)
+        if fail_gen != applied_fail:
             board.fail_book(self.book, self.sports)
             self._applied_fail = fail_gen
 
@@ -1647,46 +1716,136 @@ class GoldbetLiveSource:
         if empty:
             self.publish(self._now())
 
-    def refresh_overview(self, session) -> bool:
+    def _issue_overview(self, sport: str) -> int:
+        with self._lock:
+            issued = self._overview_issued.get(sport, 0) + 1
+            self._overview_issued[sport] = issued
+            return issued
+
+    def _issue_for_sport_id(self, sport_id: object) -> int:
+        sport = _SPORT_BY_SID.get(str(sport_id))
+        if sport is None:
+            return 0
+        return self._issue_overview(sport)
+
+    def _sport_items_locked(self, sport: str) -> list[dict]:
+        items: list[dict] = []
+        for event in self._events.values():
+            if event.sport == sport:
+                items.extend(_merge_quote_items(event.list_items, event.detail_items))
+        return items
+
+    def _remember_quotes(self, sport: str, items: list[dict], when: datetime, gen: int) -> None:
+        parsed = parse_goldbet({"ok": True, "items": items}, when)
+        for label in parsed.unknown_labels:
+            logger.info("goldbet 라벨 드롭 %s", label)
+        with self._lock:
+            if self._sport_gen.get(sport) != gen:
+                return
+            self._quotes[sport] = parsed.quotes
+            self._quote_at[sport] = when
+            self._success_at = when
+            self._dirty.add(sport)
+            board = self._board
+        if board is not None:
+            board.replace_sport(self.book, sport, parsed.quotes, when)
+            with self._lock:
+                if self._sport_gen.get(sport) == gen:
+                    self._dirty.discard(sport)
+
+    def _commit_overview(self, sport: str, seq: int, leo_rows: list) -> bool:
+        parsed = parse_leo({"leo": leo_rows})
+        for label in parsed.unknown_labels:
+            logger.info("goldbet 라벨 드롭 %s", label)
+        for name in parsed.bad_names:
+            logger.info("goldbet 이름 분리 실패 %s", name)
+        with self._lock:
+            if seq < self._overview_applied.get(sport, 0):
+                return False
+            self._overview_applied[sport] = seq
+            merged = {
+                event_id: event
+                for event_id, event in self._events.items()
+                if event.sport != sport
+            }
+            for event in parsed.events:
+                if event.sport != sport:
+                    continue
+                old = self._events.get(event.event_id)
+                if old is not None and old.detail_items is not None:
+                    event.detail_items = _retarget_score(old.detail_items, event.score or old.score)
+                    event.detail_at = old.detail_at
+                    if not event.score:
+                        event.score = old.score
+                merged[event.event_id] = event
+            self._events = merged
+            self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
+            gen = self._sport_gen[sport]
+            items = self._sport_items_locked(sport)
+        self._remember_quotes(sport, items, self._now(), gen)
+        return True
+
+    def _take_overview_row(self, row: dict) -> bool:
+        if not isinstance(row, dict) or not row.get("ok"):
+            return False
+        sport = _SPORT_BY_SID.get(str(row.get("id") or ""))
+        if sport is None:
+            return False
+        seq = row.get("seq")
+        if seq is None:
+            seq = self._issue_overview(sport)
+        url = _overview_url(str(row.get("id") or ""))
+        body_text = row.get("body") or ""
         try:
-            results = session.fetch_overviews(OVERVIEW_IDS)
+            payload = json.loads(body_text)
+        except json.JSONDecodeError:
+            log_raw("leo", {"error": body_text[:200]}, url=url)
+            return False
+        log_raw("leo", payload, url=url, status=200)
+        leo = payload.get("leo") if isinstance(payload, dict) else None
+        if not isinstance(leo, list):
+            return False
+        return self._commit_overview(sport, int(seq), leo)
+
+    def refresh_overview(self, session) -> bool:
+        seen = {"rows": 0, "blocked": 0, "ok": 0}
+
+        def on_row(row: dict) -> None:
+            if not isinstance(row, dict):
+                return
+            seen["rows"] += 1
+            if row.get("blocked"):
+                seen["blocked"] += 1
+                return
+            if self._take_overview_row(row):
+                seen["ok"] += 1
+
+        try:
+            try:
+                session.fetch_overviews(OVERVIEW_IDS, on_row, self._issue_for_sport_id)
+            except TypeError:
+                results = session.fetch_overviews(OVERVIEW_IDS)
+                if not isinstance(results, list):
+                    self._remember_miss()
+                    return False
+                for row in results:
+                    if isinstance(row, dict) and row.get("seq") is None:
+                        sport = _SPORT_BY_SID.get(str(row.get("id") or ""))
+                        if sport is not None:
+                            row["seq"] = self._issue_overview(sport)
+                    on_row(row)
         except GoldbetBlocked:
             raise
         except Exception:
             logger.warning("goldbet 개요 요청 실패")
             self._remember_miss()
             return False
-        if not isinstance(results, list):
-            self._remember_miss()
-            return False
-        rows: list = []
-        refreshed: set[str] = set()
-        for result in results:
-            if not isinstance(result, dict):
-                continue
-            sport_id = str(result.get("id") or "")
-            sport = _SPORT_BY_SID.get(sport_id)
-            url = _overview_url(sport_id)
-            body_text = result.get("body") or ""
-            if not result.get("ok"):
-                continue
-            try:
-                payload = json.loads(body_text)
-            except json.JSONDecodeError:
-                log_raw("leo", {"error": body_text[:200]}, url=url)
-                continue
-            log_raw("leo", payload, url=url, status=200)
-            leo = payload.get("leo") if isinstance(payload, dict) else None
-            if not isinstance(leo, list) or sport is None:
-                continue
-            refreshed.add(sport)
-            rows.extend(leo)
-        if not refreshed:
-            self._remember_miss()
-            return False
-        self.ingest_leo({"leo": rows}, replace_sports=refreshed)
-        self.publish(self._now())
-        return True
+        if seen["rows"] and seen["blocked"] == seen["rows"] and seen["ok"] == 0:
+            raise GoldbetBlocked()
+        if seen["ok"]:
+            return True
+        self._remember_miss()
+        return False
 
     def refresh_missing_spreads(self, session) -> int:
         now = self._now()
@@ -1702,6 +1861,11 @@ class GoldbetLiveSource:
             start = self._spread_cursor % len(missing)
             batch = [missing[(start + offset) % len(missing)] for offset in range(min(DETAIL_BATCH, len(missing)))]
             self._spread_cursor = start + len(batch)
+            seqs: dict[str, int] = {}
+            for event in batch:
+                issued = self._detail_issued.get(event.event_id, 0) + 1
+                self._detail_issued[event.event_id] = issued
+                seqs[event.event_id] = issued
         jobs = [{"sid": event.sid, "eid": event.event_id} for event in batch]
         try:
             results = session.fetch_details(jobs)
@@ -1713,7 +1877,6 @@ class GoldbetLiveSource:
         if not isinstance(results, list):
             return 0
         by_id = {event.event_id: event for event in batch}
-        any_ok = False
         for result in results:
             if not isinstance(result, dict) or not result.get("ok"):
                 continue
@@ -1739,7 +1902,11 @@ class GoldbetLiveSource:
             score, items, labels = applied
             for label in labels:
                 logger.info("goldbet 라벨 드롭 %s", label)
+            seq = seqs.get(event.event_id, 0)
             with self._lock:
+                if seq < self._detail_applied.get(event.event_id, 0):
+                    continue
+                self._detail_applied[event.event_id] = seq
                 current = self._events.get(event.event_id)
                 if current is None:
                     continue
@@ -1747,19 +1914,28 @@ class GoldbetLiveSource:
                 current.list_items = _retarget_score(current.list_items, current.score)
                 current.detail_items = items
                 current.detail_at = self._now()
-            any_ok = True
-        if any_ok:
-            self.publish(self._now())
+                sport = current.sport
+                self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
+                gen = self._sport_gen[sport]
+                sport_items = self._sport_items_locked(sport)
+            self._remember_quotes(sport, sport_items, self._now(), gen)
         return len(jobs)
 
     def publish(self, when: datetime) -> None:
         with self._lock:
-            items: list[dict] = []
+            sports = set(self.sports)
+            sports.update(event.sport for event in self._events.values())
+            self._items = []
             for event in self._events.values():
-                items.extend(_merge_quote_items(event.list_items, event.detail_items))
-            self._items = items
+                self._items.extend(_merge_quote_items(event.list_items, event.detail_items))
             self._success_at = when
             self._generation += 1
+        for sport in sports:
+            with self._lock:
+                self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
+                gen = self._sport_gen[sport]
+                items = self._sport_items_locked(sport)
+            self._remember_quotes(sport, items, when, gen)
 
     def _remember_miss(self) -> None:
         now = self._now()
@@ -1854,6 +2030,7 @@ def _item(event: LiveEvent, period: str, outcome: str, odds: str, scope: str, ma
         "extra": {
             "score": event.score,
             "suspended": False,
+            "lineScope": scope,
             "goldbet": {
                 "selId": pick.get("si") or "",
                 "oddsId": pick.get("oi") or "",
@@ -2060,6 +2237,14 @@ def _total_rows(rows, line, push_unknown, market_name) -> list[tuple[str, str, d
     return found
 
 
+def _has_draw_selection(selections) -> bool:
+    for row in selections:
+        side = str(row.get("sn") or "").strip().casefold()
+        if side in {"x", "draw", "pareggio"}:
+            return True
+    return False
+
+
 def _spread_rows(selections, rows, line, push_unknown, market_name) -> list[tuple[str, str, dict]]:
     if line is None:
         push_unknown(market_name)
@@ -2070,6 +2255,9 @@ def _spread_rows(selections, rows, line, push_unknown, market_name) -> list[tupl
         if side:
             present.add(side)
     both = {"Home", "Away"} <= present
+    if _has_draw_selection(selections):
+        push_unknown(market_name)
+        return []
     found = []
     for side, odds, pick in rows:
         outcome = _SPREAD_SIDE.get(side.casefold())
@@ -2082,27 +2270,7 @@ def _spread_rows(selections, rows, line, push_unknown, market_name) -> list[tupl
 
 
 def _drop_tennis_collisions(items: list[dict], sport: str) -> list[dict]:
-    if sport != "Tennis":
-        return [_public_item(item) for item in items]
-    groups: dict[tuple, set[str]] = {}
-    for item in items:
-        if item["outcome"][:1].isdigit() or item["outcome"] in {"1", "X", "2"}:
-            continue
-        key = (item["raw_id"], item["period"], _family(item["outcome"]), _abs_line(item["outcome"]))
-        groups.setdefault(key, set()).add(item["_scope"])
-    blocked = {key for key, scopes in groups.items() if "set" in scopes and "game" in scopes}
-    for raw_id, period, _family_name, number in blocked:
-        logger.info("goldbet 테니스 라인 충돌 %s %s", period, number)
-    kept = []
-    for item in items:
-        if item["outcome"][:1].isdigit() or item["outcome"] in {"1", "X", "2"}:
-            kept.append(_public_item(item))
-            continue
-        key = (item["raw_id"], item["period"], _family(item["outcome"]), _abs_line(item["outcome"]))
-        if key in blocked:
-            continue
-        kept.append(_public_item(item))
-    return kept
+    return [_public_item(item) for item in items]
 
 
 def _public_item(item: dict) -> dict:

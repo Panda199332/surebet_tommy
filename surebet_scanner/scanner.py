@@ -11,11 +11,12 @@ from .engine import SurebetEngine
 from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
 from .match import AliasBook, EventMatcher
-from .models import CycleResult
+from .models import MONEYLINE, CycleResult
 from .pinnacle import PinnacleApi, PinnacleSource
 from .sink import SurebetSink
 
 logger = logging.getLogger("surebet")
+_QUARTER_PERIODS = frozenset({"Q1", "Q2", "Q3", "Q4"})
 
 
 class Scanner:
@@ -27,6 +28,7 @@ class Scanner:
         self.sink = sink
         self.board = QuoteBoard()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self._quarter_seen: dict[tuple, str] = {}
 
     def run_once(self) -> CycleResult:
         now = self.clock()
@@ -46,11 +48,54 @@ class Scanner:
             if mark:
                 mark(matched)
         result = self.engine.update(matches, now)
+        self._log_quarter_moneyline(quotes, matches, result)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
         return result
 
     def sleep_seconds(self) -> float:
         return self.settings.loop_interval
+    def _log_quarter_moneyline(self, quotes, matches, result) -> None:
+        """실데이터 보드의 농구 쿼터 머니라인만, 내용이 바뀔 때 단계별로 남긴다."""
+        current: dict[tuple, str] = {}
+        for quote in quotes:
+            if not _is_quarter_moneyline(quote):
+                continue
+            key = ("parse", quote.book, quote.source_event_id, quote.period, quote.side)
+            current[key] = (
+                f"step={quote.book}-parse #{quote.source_event_id} {quote.home}/{quote.away} "
+                f"{quote.period} {quote.market} {quote.side} {quote.odds} score={quote.score}"
+            )
+        for event in matches:
+            rows = [quote for quote in event.quotes if _is_quarter_moneyline(quote)]
+            if not rows:
+                continue
+            key = ("match", event.id)
+            current[key] = (
+                f"step=match {event.id} {event.home}/{event.away} scores={event.scores} "
+                f"quotes={len(rows)}"
+            )
+            for quote in rows:
+                quote_key = ("match-quote", event.id, quote.book, quote.period, quote.side)
+                current[quote_key] = (
+                    f"step=match #{quote.source_event_id} {quote.book} {quote.home}/{quote.away} "
+                    f"{quote.period} {quote.market} {quote.side} {quote.odds} score={quote.score}"
+                )
+        for row in result.compares:
+            if row.sport != "Basketball" or row.market != MONEYLINE or row.period not in _QUARTER_PERIODS:
+                continue
+            legs = ",".join(f"{leg.book} {leg.side} {leg.odds}" for leg in row.legs)
+            current[("compare", row.id)] = (
+                f"step=compare {row.period} {row.market} profit={row.profit} legs={legs}"
+            )
+        for row in result.opened:
+            if row.sport != "Basketball" or row.market != MONEYLINE or row.period not in _QUARTER_PERIODS:
+                continue
+            current[("open", row.id)] = f"step=open {row.period} {row.market} profit={row.profit}"
+        for key, line in current.items():
+            if self._quarter_seen.get(key) != line:
+                logger.info("%s", line)
+        self._quarter_seen = current
+
 
     def close(self) -> None:
         for source in self.sources:
@@ -66,6 +111,10 @@ def matched_goldbet_ids(matches) -> set[str]:
             if quote.book == "goldbet":
                 found.add(quote.source_event_id)
     return found
+
+
+def _is_quarter_moneyline(quote) -> bool:
+    return quote.sport == "Basketball" and quote.market == MONEYLINE and quote.period in _QUARTER_PERIODS
 
 
 def build(settings: Settings) -> Scanner:

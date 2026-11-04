@@ -20,6 +20,7 @@ from .models import (
     AWAY_TOTAL,
     DOUBLE_CHANCE,
     DRAW,
+    GAME_SPREAD,
     HOME,
     HOME_TOTAL,
     LINE_QUANT,
@@ -29,6 +30,7 @@ from .models import (
     ONE_X,
     OVER,
     PERIODS,
+    SET_SPREAD,
     SPORTS,
     SPREAD,
     TOTAL,
@@ -120,6 +122,8 @@ def parse_goldbet(items: object, received_at: datetime) -> GoldbetParse:
             push_unknown(outcome or "(empty)")
             continue
         market, line, side = parsed
+        if market == SPREAD:
+            market = _scoped_spread(sport, extra)
         odds = parse_decimal(item.get("odds"))
         if odds is None:
             continue
@@ -176,6 +180,23 @@ def _goldbet_pick(extra: dict) -> GoldbetPick | None:
         second_team=_text(raw.get("secondTeam")),
         league_name=_text(raw.get("tName")),
     )
+
+
+def _scoped_spread(sport: str, extra: dict) -> str:
+    scope = str(extra.get("lineScope") or "")
+    raw = extra.get("goldbet")
+    name = str(raw.get("markName") or "") if isinstance(raw, dict) else ""
+    folded = name.casefold()
+    if not scope:
+        if "gioch" in folded or "game" in folded:
+            scope = "game"
+        elif "set" in folded:
+            scope = "set"
+    if sport == "Tennis" and scope == "game":
+        return GAME_SPREAD
+    if sport == "Tennis" and scope == "set":
+        return SET_SPREAD
+    return SPREAD
 
 
 def _parse_outcome(outcome: str) -> tuple[str, Decimal | None, str] | None:
