@@ -190,6 +190,7 @@
       <label><input type="checkbox" data-market="ml" checked> 1X2 &amp; Moneyline</label>
       <label><input type="checkbox" data-market="handicap" checked> Handicap</label>
       <label><input type="checkbox" data-market="total" checked> Total</label>
+      <label><input type="checkbox" data-market="team_total" checked> Team total</label>
     </fieldset>
     <fieldset>
       <legend>Lines</legend>
@@ -206,7 +207,8 @@
 const GROUPS = {
   ml: ["Moneyline", "DC-01", "DC-02", "DC-03", "DC-04", "DC-05", "DC-06"],
   handicap: ["Spread", "SetSpread", "GameSpread"],
-  total: ["Total", "SetTotal", "HomeTotal", "AwayTotal"]
+  total: ["Total", "SetTotal"],
+  team_total: ["HomeTotal", "AwayTotal"]
 };
 const STORAGE = "surebet-live-filter";
 const form = document.getElementById("filters");
@@ -251,7 +253,7 @@ function keep(item, spec, now) {
     if (!blank(spec.minOdds) && odds < Number(spec.minOdds)) return false;
     if (!blank(spec.maxOdds) && odds > Number(spec.maxOdds)) return false;
   }
-  if (group === "handicap" || group === "total") {
+  if (group === "handicap" || group === "total" || group === "team_total") {
     const digits = fractionDigits(item.line);
     if (spec.hideInteger && digits === "0") return false;
     if (spec.hideQuarter && (digits === "25" || digits === "75")) return false;
@@ -277,7 +279,8 @@ function specFromForm() {
     periods: checked("[data-period]"),
     markets: checked("[data-market]"),
     hideInteger: document.getElementById("hideInteger").checked,
-    hideQuarter: document.getElementById("hideQuarter").checked
+    hideQuarter: document.getElementById("hideQuarter").checked,
+    teamTotalSplit: true
   };
 }
 
@@ -339,14 +342,28 @@ function legacySpec(state) {
     if (node.type === "checkbox") node.checked = Boolean(value);
     else node.value = value;
   });
+  if (state["market:team_total"] == null && state["market:total"] === false) {
+    const box = form.querySelector('[data-market="team_total"]');
+    if (box) box.checked = false;
+  }
   return specFromForm();
 }
 
+function keepSavedTeamTotal(spec, stored) {
+  const split = Boolean(stored && stored.teamTotalSplit);
+  if (!split && spec.markets.includes("total") && !spec.markets.includes("team_total")) {
+    spec.markets.push("team_total");
+  }
+  spec.teamTotalSplit = true;
+}
+
 function normalize(row) {
-  const spec = Object.assign(cloneSpec(DEFAULT_SPEC), row && row.spec || {});
+  const stored = row && row.spec;
+  const spec = Object.assign(cloneSpec(DEFAULT_SPEC), stored || {});
   for (const key of ["books", "required", "sports", "periods", "markets"]) {
     spec[key] = Array.isArray(spec[key]) ? spec[key].slice() : DEFAULT_SPEC[key].slice();
   }
+  keepSavedTeamTotal(spec, stored);
   return {
     id: String(row && row.id || newId()),
     name: row && row.name ? String(row.name) : "Filter",

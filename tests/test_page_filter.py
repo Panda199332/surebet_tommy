@@ -87,6 +87,13 @@ class PageFilterTests(unittest.TestCase):
         self.assertFalse(keep(item, LiveFilter(periods=frozenset({"1H"})), NOW))
         self.assertFalse(keep(item, LiveFilter(markets=frozenset({"ml"})), NOW))
         self.assertTrue(keep(surebet(market="Moneyline", line=""), LiveFilter(markets=frozenset({"ml"})), NOW))
+        home = surebet(market="HomeTotal", line="0.5")
+        away = surebet(market="AwayTotal", line="1.5")
+        self.assertTrue(keep(home, LiveFilter(markets=frozenset({"team_total"})), NOW))
+        self.assertTrue(keep(away, LiveFilter(markets=frozenset({"team_total"})), NOW))
+        self.assertFalse(keep(home, LiveFilter(markets=frozenset({"total"})), NOW))
+        self.assertTrue(keep(surebet(market="SetTotal", line="8.5"), LiveFilter(markets=frozenset({"total"})), NOW))
+        self.assertFalse(keep(surebet(market="HomeTotal", line="2"), LiveFilter(hide_integer=True), NOW))
 
     def test_enabled_filters_combine_and_an_empty_list_rejects(self):
         soccer = LiveFilter(sports=frozenset({"Soccer"}))

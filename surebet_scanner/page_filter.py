@@ -33,9 +33,11 @@ PAGE_PERIODS = (
 MARKET_GROUPS = {
     "ml": frozenset({"Moneyline", *DC_CODES}),
     "handicap": frozenset({SPREAD, SET_SPREAD, GAME_SPREAD}),
-    "total": frozenset({TOTAL, SET_TOTAL, HOME_TOTAL, AWAY_TOTAL}),
+    "total": frozenset({TOTAL, SET_TOTAL}),
+    "team_total": frozenset({HOME_TOTAL, AWAY_TOTAL}),
 }
-_LINE_MARKETS = MARKET_GROUPS["handicap"] | MARKET_GROUPS["total"]
+_LINE_GROUPS = frozenset({"handicap", "total", "team_total"})
+_LINE_MARKETS = frozenset().union(*(MARKET_GROUPS[name] for name in _LINE_GROUPS))
 _HUNDRED = Decimal(100)
 
 
@@ -82,7 +84,7 @@ def keep(surebet: Surebet, spec: LiveFilter, now: datetime) -> bool:
             return False
         if spec.max_odds is not None and leg.odds > spec.max_odds:
             return False
-    if group in {"handicap", "total"} and surebet.market in _LINE_MARKETS:
+    if group in _LINE_GROUPS and surebet.market in _LINE_MARKETS:
         digits = fraction_digits(surebet.line)
         if spec.hide_integer and digits == "0":
             return False
