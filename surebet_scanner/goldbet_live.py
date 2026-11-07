@@ -1,8 +1,8 @@
-"""Goldbet 라이브 보드를 설치된 Microsoft Edge에서 읽어 Quote 로 넘긴다.
+"""Reads the Goldbet live board from installed Microsoft Edge and passes it on as Quotes.
 
-Edge 가 세션을 연 뒤에는 같은 쿠키로 개요와 상세를 직접 읽는다.
-개요는 자신의 간격으로 갱신하고, Pinnacle 과 붙은 경기만 상세로 보충한다.
-결과는 parse_goldbet 이 읽는 goldbet-live 항목이다.
+After Edge opens the session, it reads the overview and details directly with the same cookies.
+The overview refreshes on its own interval, and only events matched to Pinnacle are topped up from details.
+The result is the goldbet-live items that parse_goldbet reads.
 """
 
 from __future__ import annotations
@@ -360,7 +360,7 @@ def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
                 source.reopen_live(session)
             except Exception:
                 detail_ok = False
-                logger.warning("goldbet 상세 루프 실패")
+                logger.warning("goldbet detail loop failed")
             if source.stopped() or done.is_set():
                 return
             log_timing(
@@ -401,7 +401,7 @@ def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
                 }
             )
             logger.info(
-                "goldbet 간격 overview=%.3f sleep=%.3f next=%.3f ok=%s",
+                "goldbet interval overview=%.3f sleep=%.3f next=%.3f ok=%s",
                 overview_s,
                 pause,
                 nxt,
@@ -419,12 +419,12 @@ def _step(action, *args) -> bool:
         action(*args)
         return True
     except Exception:
-        logger.warning("goldbet 페이지 동작 실패")
+        logger.warning("goldbet page action failed")
         return False
 
 
 def run_browser(source: "GoldbetLiveSource") -> None:
-    """스캐너가 멈출 때까지 Edge를 유지한다. 수집이 끊기면 프로세스는 두고 다시 붙는다."""
+    """Keeps Edge until the scanner stops. If collection breaks, it leaves the process and reattaches."""
     session = None
     try:
         while not source.stopped():
@@ -439,15 +439,15 @@ def run_browser(source: "GoldbetLiveSource") -> None:
                     session.reconnect()
                 run_session(source, session, source.sleep_with_odds)
             except FileNotFoundError:
-                logger.warning("edge 가 없어 goldbet 라이브를 시작하지 않는다")
+                logger.warning("no edge found so goldbet live will not start")
                 source.mark_failed()
                 return
             except ProxyAuthError as exc:
-                logger.warning("goldbet 프록시를 열지 못한다: %s", exc)
+                logger.warning("could not open the goldbet proxy: %s", exc)
                 source.mark_failed()
                 return
             except Exception:
-                logger.exception("goldbet 수집이 멈췄다")
+                logger.exception("goldbet collection stopped")
                 source.mark_failed()
                 if session is not None:
                     session.drop_sockets()
@@ -463,7 +463,7 @@ class ProxyAuthError(Exception):
 
 
 class GoldbetBlocked(Exception):
-    """쿠키가 거절되었다. Edge 로 라이브 페이지를 다시 연다."""
+    """Cookies were rejected. Reopen the live page with Edge."""
 
 
 def _goldbet_blocked(status: int, body: str) -> bool:
@@ -585,7 +585,7 @@ def _goldbet_get(url: str, cookies: list[tuple[str, str]], user_agent: str, prox
 
 
 def http_overviews(sport_ids, cookies, user_agent: str, proxy: str, get=None, *, on_row=None, issue=None) -> list:
-    """세 종목을 동시에 읽는다. 한 종목의 실패는 나머지를 취소하지 않는다."""
+    """Reads the three sports concurrently. One sport's failure does not cancel the rest."""
     fetch = get or _goldbet_get
     ids = list(sport_ids)
 
@@ -673,14 +673,14 @@ def chrome_proxy_scheme(scheme: str) -> str:
         return "socks5"
     if folded in {"socks5", "socks4"}:
         return folded
-    raise ProxyAuthError("지원하지 않는 프록시 스킴")
+    raise ProxyAuthError("unsupported proxy scheme")
 
 
 def proxy_extension_config(proxy: str) -> dict:
     text = proxy.strip()
     parsed = urlparse(text if "://" in text else f"http://{text}")
     if not parsed.hostname or not parsed.port:
-        raise ProxyAuthError("프록시 포트가 없다")
+        raise ProxyAuthError("proxy has no port")
     return {
         "scheme": chrome_proxy_scheme(parsed.scheme or "http"),
         "host": parsed.hostname,
@@ -720,7 +720,7 @@ def edge_launch_args(
     profile: Path,
     extension_dir: Path | None = None,
 ) -> list[str]:
-    """Edge 실행 인자. 프로필은 임시 디렉터리 하나다."""
+    """Edge launch arguments. The profile is one temporary directory."""
     root = Path(cache_root)
     args = [
         f"--remote-debugging-port={port}",
@@ -788,7 +788,7 @@ def leo_payload(body: str) -> dict | None:
 
 
 def pause_after(elapsed: float, interval: float) -> float:
-    """목표 간격에서 이번 요청에 이미 쓴 시간을 뺀다."""
+    """Subtracts the time already spent on this request from the target interval."""
     if interval <= 0:
         return 0.0
     remaining = interval - elapsed
@@ -798,7 +798,7 @@ def pause_after(elapsed: float, interval: float) -> float:
 
 
 def next_interval(current: float, floor: float, overview_ok: bool) -> float:
-    """개요가 실패하면 간격을 늘리고, 성공하면 설정값으로 되돌린다."""
+    """Grows the interval when the overview fails and restores it on success."""
     floor = max(0.0, floor)
     current = max(0.0, current)
     if not overview_ok:
@@ -810,7 +810,7 @@ def next_interval(current: float, floor: float, overview_ok: bool) -> float:
 
 
 def log_timing(row: dict) -> None:
-    """한 주기의 실측만 남긴다. 배당 본문은 넣지 않는다."""
+    """Keeps only one cycle's measurements. The odds body is not included."""
     record = {"ts": datetime.now(timezone.utc).isoformat(), **row}
     _timing_file_logger().info(json.dumps(record, ensure_ascii=False))
 
@@ -843,7 +843,7 @@ def _reset_timing_logger() -> None:
 
 
 def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
-    """받은 Goldbet 본문을 다른 스레드에 넘긴다. 프록시와 쿠키는 넣지 않는다."""
+    """Passes the received Goldbet body to another thread. Proxy and cookies are not included."""
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "kind": kind,
@@ -859,7 +859,7 @@ def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None
 
 
 def flush_raw_log(timeout: float = 5) -> bool:
-    """테스트가 파일을 읽기 전에 큐를 비운다."""
+    """Drains the queue before tests read the file."""
     with _raw_thread_lock:
         thread = _raw_thread
     if thread is None or not thread.is_alive():
@@ -890,7 +890,7 @@ def _raw_worker() -> None:
             line = json.dumps(item, ensure_ascii=False, default=str)
             _raw_file_logger().info(line)
         except Exception:
-            logger.warning("goldbet 원문 로그 실패")
+            logger.warning("goldbet raw log failed")
 
 
 def _raw_file_logger() -> logging.Logger:
@@ -1127,7 +1127,7 @@ class CdpConnection:
             try:
                 handler(*item)
             except Exception:
-                logger.warning("goldbet 페이지 동작 실패")
+                logger.warning("goldbet page action failed")
 
 
 def _open_websocket(ws_url: str) -> tuple[socket.socket, bytes]:
@@ -1212,7 +1212,7 @@ class CdpSession:
         return proc is not None and proc.poll() is None
 
     def reconnect(self) -> None:
-        """같은 Edge 프로세스의 페이지에 소켓만 다시 연다."""
+        """Reopens only the socket to a page of the same Edge process."""
         self.drop_sockets()
         port = self._port
         if port is None or not self.process_alive():
@@ -1330,7 +1330,7 @@ class CdpSession:
                     self._http_down = True
                 except Exception:
                     self._http_down = True
-                    logger.warning("goldbet http 요청 실패, 브라우저로 다시 읽는다")
+                    logger.warning("goldbet http request failed, reading again via the browser")
         with self._page_lock:
             expression = f"({FETCH_OVERVIEWS})({json.dumps(list(sport_ids))})"
             value = self._evaluate(expression, await_promise=True)
@@ -1352,7 +1352,7 @@ class CdpSession:
                     self._http_down = True
                 except Exception:
                     self._http_down = True
-                    logger.warning("goldbet http 요청 실패, 브라우저로 다시 읽는다")
+                    logger.warning("goldbet http request failed, reading again via the browser")
         with self._page_lock:
             expression = f"({FETCH_DETAILS})({json.dumps(jobs)})"
             value = self._evaluate(expression, await_promise=True)
@@ -1372,7 +1372,7 @@ class CdpSession:
             return load(cookies, agent)
         except Exception:
             self._http_down = True
-            logger.warning("goldbet http 요청 실패, 브라우저로 다시 읽는다")
+            logger.warning("goldbet http request failed, reading again via the browser")
             return None
 
     def _session_auth(self) -> tuple[list[tuple[str, str]], str]:
@@ -1691,9 +1691,9 @@ class GoldbetLiveSource:
             return
         parsed = parse_leo(payload)
         for label in parsed.unknown_labels:
-            logger.info("goldbet 라벨 드롭 %s", label)
+            logger.info("goldbet label dropped %s", label)
         for name in parsed.bad_names:
-            logger.info("goldbet 이름 분리 실패 %s", name)
+            logger.info("goldbet name split failed %s", name)
         with self._lock:
             if replace_sports is None:
                 merged: dict[str, LiveEvent] = {}
@@ -1738,7 +1738,7 @@ class GoldbetLiveSource:
     def _remember_quotes(self, sport: str, items: list[dict], when: datetime, gen: int) -> None:
         parsed = parse_goldbet({"ok": True, "items": items}, when)
         for label in parsed.unknown_labels:
-            logger.info("goldbet 라벨 드롭 %s", label)
+            logger.info("goldbet label dropped %s", label)
         with self._lock:
             if self._sport_gen.get(sport) != gen:
                 return
@@ -1756,9 +1756,9 @@ class GoldbetLiveSource:
     def _commit_overview(self, sport: str, seq: int, leo_rows: list) -> bool:
         parsed = parse_leo({"leo": leo_rows})
         for label in parsed.unknown_labels:
-            logger.info("goldbet 라벨 드롭 %s", label)
+            logger.info("goldbet label dropped %s", label)
         for name in parsed.bad_names:
-            logger.info("goldbet 이름 분리 실패 %s", name)
+            logger.info("goldbet name split failed %s", name)
         with self._lock:
             if seq < self._overview_applied.get(sport, 0):
                 return False
@@ -1837,7 +1837,7 @@ class GoldbetLiveSource:
         except GoldbetBlocked:
             raise
         except Exception:
-            logger.warning("goldbet 개요 요청 실패")
+            logger.warning("goldbet overview request failed")
             self._remember_miss()
             return False
         if seen["rows"] and seen["blocked"] == seen["rows"] and seen["ok"] == 0:
@@ -1872,7 +1872,7 @@ class GoldbetLiveSource:
         except GoldbetBlocked:
             raise
         except Exception:
-            logger.warning("goldbet 배당 요청 실패")
+            logger.warning("goldbet odds request failed")
             return 0
         if not isinstance(results, list):
             return 0
@@ -1901,7 +1901,7 @@ class GoldbetLiveSource:
                 continue
             score, items, labels = applied
             for label in labels:
-                logger.info("goldbet 라벨 드롭 %s", label)
+                logger.info("goldbet label dropped %s", label)
             seq = seqs.get(event.event_id, 0)
             with self._lock:
                 if seq < self._detail_applied.get(event.event_id, 0):

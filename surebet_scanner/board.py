@@ -1,8 +1,9 @@
-"""북별 최신 스냅샷.
+"""Latest snapshot per book.
 
-실패한 북은 직전 호가를 유지하고, stale 인 종목은 곧바로 계산에서 뺀다.
-빈 성공 스냅샷은 그 종목에 진행 중 경기가 없다는 뜻이다.
-스냅샷 교체와 호가 하나 수정은 같은 잠금 안에서 일어난다.
+A failed book keeps its previous quotes, and a stale sport is dropped from
+calculation immediately. An empty successful snapshot means the sport has no
+in-progress events. Snapshot replacement and single-quote updates happen under
+the same lock.
 """
 
 from __future__ import annotations

@@ -253,7 +253,7 @@ namespace BetburgerServer.Controller
                 }
                 catch { }
 
-                await Task.Delay(500); // 0.5초마다 반복
+                await Task.Delay(500); // repeat every 0.5 seconds
             }
         }
         private async Task GetLiveGameOdds(SPORT sport, EventBets eventBets)
@@ -291,7 +291,7 @@ namespace BetburgerServer.Controller
                                 Handicap = handicap
                             };
 
-                            // 중복 제거 및 업데이트
+                            // deduplicate and update
                             lock (eventBets.Bets)
                             {
                                 var exist = eventBets.Bets.FirstOrDefault(b =>
@@ -302,7 +302,7 @@ namespace BetburgerServer.Controller
                                 );
 
                                 if (exist != null)
-                                    exist.Odds = bet.Odds; // 최신 배당 업데이트
+                                    exist.Odds = bet.Odds; // update to the latest odds
                                 else
                                     eventBets.Bets.Add(bet);
                             }

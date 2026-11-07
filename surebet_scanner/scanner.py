@@ -1,4 +1,4 @@
-"""한 주기: 수집, 매칭, 계산, 출력."""
+"""One cycle: collect, match, compute, output."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class Scanner:
             try:
                 source.poll(self.board, now)
             except Exception:
-                logger.exception("소스 실패 %s", book)
+                logger.exception("source failed %s", book)
                 if book:
                     self.board.fail_book(book)
         quotes = self.board.active(now, self.settings.max_leg_age)
@@ -55,7 +55,7 @@ class Scanner:
     def sleep_seconds(self) -> float:
         return self.settings.loop_interval
     def _log_quarter_moneyline(self, quotes, matches, result) -> None:
-        """실데이터 보드의 농구 쿼터 머니라인만, 내용이 바뀔 때 단계별로 남긴다."""
+        """Logs only basketball quarter moneylines from the live board, per stage when the content changes."""
         current: dict[tuple, str] = {}
         for quote in quotes:
             if not _is_quarter_moneyline(quote):
@@ -131,7 +131,7 @@ def build(settings: Settings) -> Scanner:
             api = PinnacleApi(settings.pinnacle_base, settings.pinnacle_key)
             sources.append(PinnacleSource(api, rps=settings.pinnacle_rps))
         else:
-            logger.warning("PINNAPI_KEY 가 없어 pinnacle 을 시작하지 않는다")
+            logger.warning("PINNAPI_KEY is missing so pinnacle will not start")
     matcher = EventMatcher(AliasBook.load(settings.alias_path))
     scanner = Scanner(settings, sources, matcher, SurebetEngine(settings), SurebetSink())
     for source in sources:

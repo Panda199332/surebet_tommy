@@ -1,8 +1,9 @@
-"""라이브 페이지가 목록을 더 좁힐 때 쓰는 규칙.
+"""Rules the live page uses to narrow the list further.
 
-서버는 걸러지지 않은 목록을 주고, 페이지 스크립트는 이 모듈과 같은 판정을 한다.
-수익 최소·최대는 퍼센트다. 비어 있으면 그 방향은 제한이 없다.
-필터가 여러 개면 넘어온 필터 중 하나라도 통과하면 남긴다. 빈 목록은 거절이다.
+The server returns the unfiltered list, and the page script applies the same
+decision as this module. Minimum and maximum profit are percentages. If empty,
+that direction has no limit. With several filters, an item is kept if it passes
+any one of them. An empty list is rejected.
 """
 
 from __future__ import annotations
@@ -95,7 +96,7 @@ def keep_any(surebet: Surebet, specs: list[LiveFilter], now: datetime) -> bool:
 
 
 def parse_filter_specs(payload: object) -> list[LiveFilter]:
-    """페이지가 보낸 켜진 필터 스펙. 배열이 아니면 팁을 내지 않도록 빈 목록이다."""
+    """The enabled filter specs sent by the page. Empty list when it is not an array, so no tips are emitted."""
     if not isinstance(payload, list):
         return []
     found: list[LiveFilter] = []
@@ -145,7 +146,7 @@ def _names(item: dict, key: str, default) -> frozenset[str]:
 
 
 def fraction_digits(line: str) -> str | None:
-    """라인 토큰의 소수부. 2 와 -2 는 0, -1.25 는 25, 2.5 는 5."""
+    """Fractional part of a line token. 2 and -2 are 0, -1.25 is 25, 2.5 is 5."""
     text = (line or "").strip()
     if not text:
         return None

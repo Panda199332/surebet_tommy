@@ -1,7 +1,7 @@
-"""같은 종목의 경기를 묶는다.
+"""Groups events of the same sport.
 
-임계값 이상은 자동 연결, 중간은 별칭 대기, 아래는 미연결이다.
-한 경기는 북마다 한 가족에만 들어간다.
+Above the threshold is auto-linked, the middle waits for an alias, and below is
+unlinked. One event enters only one family per book.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ class AliasBook:
         try:
             payload = json.loads(book.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            logger.warning("별칭 파일을 읽지 못했다")
+            logger.warning("could not read the aliases file")
             return book
         if not isinstance(payload, dict):
             return book

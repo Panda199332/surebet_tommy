@@ -1,4 +1,4 @@
-"""팀 이름 정규화와 스코어 비교."""
+"""Team name normalization and score comparison."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def player_score(left_tokens: tuple[str, ...], right_tokens: tuple[str, ...]) ->
 
 
 def _same_mascot_suffix(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
-    """끝 토큰이 두 개 이상 같고 앞자리만 하나씩 다르면 같은 팀이다."""
+    """Same team when at least two trailing tokens match and only one leading token differs each."""
     shared = 0
     while shared < len(left) and shared < len(right) and left[-1 - shared] == right[-1 - shared]:
         shared += 1
@@ -49,7 +49,7 @@ def _same_mascot_suffix(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
 
 
 def _acronym_of(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
-    """끝 이름이 같고 한쪽 한 단어가 다른 쪽 나머지 단어의 첫 글자면 같은 팀이다."""
+    """Same team when the trailing name matches and one side's single word is the initials of the other side's remaining words."""
     if len(left) < 2 or len(right) < 2 or left[-1] != right[-1] or len(left[-1]) < 4:
         return False
     return _initials(left[:-1], right[:-1]) or _initials(right[:-1], left[:-1])
@@ -81,7 +81,7 @@ def oriented_score(score: str, flipped: bool) -> tuple[int, int] | None:
 
 
 def scores_agree(left: str, right: str, flipped: bool) -> bool:
-    """양쪽 스코어가 있을 때만 검사한다. 한쪽이 비어 있으면 매칭 단계에서는 통과한다."""
+    """Checks only when both scores are present. If one side is empty, it passes at the matching stage."""
     if not (left or "").strip() or not (right or "").strip():
         return True
     a = oriented_score(left, False)

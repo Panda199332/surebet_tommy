@@ -1,120 +1,120 @@
-# Plan: Goldbet 라이브 배당 수집
+# Plan: Goldbet Live Odds Collection
 
-## 목적
+## Purpose
 
-[goldbet.it](https://www.goldbet.it/) 라이브 보드에서 축구, 농구, 테니스 경기의 공개 배당을 읽어 `BetburgerInfo`로 만들고, 기존 `FeedServer`로 보낸다.
+Read the public odds for Soccer, Basketball, and Tennis events from the [goldbet.it](https://www.goldbet.it/) live board, turn them into `BetburgerInfo`, and send them to the existing `FeedServer`.
 
-대상은 사이트가 이미 화면에 보여주는 라이브 배당이다. 로그인, 배팅 슬립, 계정 동작은 범위 밖이다.
+The target is the live odds the site already displays on screen. Login, betting slips, and account actions are out of scope.
 
-확인 기준:
+Verification criteria:
 
-- 라이브 허브 `https://www.goldbet.it/scommesse/live/tutti-gli-eventi/` 가 실제로 열린다
-- 축구, 농구, 테니스 진행 중 경기가 각각 한 경기 이상 잡힌다
-- 같은 경기의 화면 배당과 전송 JSON의 소수 배당이 같다
-- 잠긴 선택지와 종료 경기는 다음 주기에 빠진다
+- The live hub `https://www.goldbet.it/scommesse/live/tutti-gli-eventi/` actually opens
+- At least one in-progress event each for Soccer, Basketball, and Tennis is captured
+- The screen odds and the transmitted JSON decimal odds match for the same event
+- Locked selections and finished events disappear on the next cycle
 
-관련해서 이미 있는 코드:
+Related existing code:
 
-- `BetburgerServer/Controller/GameServer.cs` — Betburger 아비트리지 중 북메이커 이름에 goldbet이 있으면 `_goldbetInfo`로 모아 `FeedServer`에 방송한다. 이것은 사이트 수집이 아니다
-- `BetburgerServer/Controller/CDPController.cs` — Chrome 세션
-- `Protocol/BetburgerInfo.cs` — 피드 한 줄
-- `GameServer`의 `OddsFlowScanner`, `TipstrrScraper` — `scrap_thread()`로 붙는 수집기 자리
+- `BetburgerServer/Controller/GameServer.cs` — in Betburger arbitrage, when the bookmaker name contains goldbet, it collects them under `_goldbetInfo` and broadcasts to `FeedServer`. This is not site scraping.
+- `BetburgerServer/Controller/CDPController.cs` — Chrome session
+- `Protocol/BetburgerInfo.cs` — one feed row
+- `GameServer`'s `OddsFlowScanner`, `TipstrrScraper` — the scraper slots that attach via `scrap_thread()`
 
-이 플랜은 그 아비트리지 필터를 바꾸지 않는다. 사이트 보드를 따로 읽는 수집기다.
+This plan does not change that arbitrage filter. It is a separate scraper reading the site board.
 
 ---
 
-## 확인된 사실
+## Confirmed facts
 
-Goldbet은 공개 배당 API를 문서화하지 않는다. 라이브 화면은 SPA이고, 경기 주소는 쿼리로 종목과 이벤트를 가리킨다.
+Goldbet does not document a public odds API. The live screen is an SPA, and event URLs point to sports and events via query parameters.
 
-| 관찰 | 값 |
+| Observation | Value |
 |---|---|
-| 라이브 허브 | `/scommesse/live/tutti-gli-eventi/` |
-| 프리매치 예 | `/scommesse/sport/calcio/...?did=1&eid=1659487&nid=3040` |
-| 테니스 예 | `/scommesse/sport/tennis/...?did=5&eid=1101101&nid=420395` |
-| `did` | 종목. 축구 `1`, 테니스 `5`. 농구 번호는 메뉴에서 읽기 전에는 넣지 않는다 |
-| `eid` | 이벤트 |
-| `nid` | 내비 노드 |
+| Live hub | `/scommesse/live/tutti-gli-eventi/` |
+| Prematch example | `/scommesse/sport/calcio/...?did=1&eid=1659487&nid=3040` |
+| Tennis example | `/scommesse/sport/tennis/...?did=5&eid=1101101&nid=420395` |
+| `did` | Sport. Soccer `1`, Tennis `5`. The Basketball number is not entered until read from the menu |
+| `eid` | Event |
+| `nid` | Navigation node |
 
-이 환경에서 `https://www.goldbet.it/` 는 Akamai `Access Denied` (edgesuite) 로 막힌다. 데이터센터에서 `HttpClient`로 HTML을 당기는 방식은 1단계가 될 수 없다. 수집의 첫 동작은 사이트가 열리는 Chrome에서, 그 페이지가 이미 받는 JSON 또는 WebSocket을 기록하는 것이다.
+In this environment, `https://www.goldbet.it/` is blocked by Akamai `Access Denied` (edgesuite). Pulling HTML with `HttpClient` from a data center cannot be the first step. The initial scraper action is to record the JSON or WebSocket that the page is already receiving, from a Chrome where the site opens.
 
-가상 경기(Goldbet League, 레이싱, `/scommesse/live/scanbet`)는 넣지 않는다.
+Virtual events (Goldbet League, racing, `/scommesse/live/scanbet`) are not included.
 
 ---
 
-## 수집 한 줄
+## One scraped row
 
-세 종목의 진행 중 경기만 본다.
+Only in-progress events from the three sports are considered.
 
-1. **보드.** 라이브 허브에서 종목별 경기 목록. 팀, 리그, 스코어, 시계, 이벤트 id.
-2. **마켓.** 그 경기가 연 메인 라인. 선택지 하나당 배당 하나.
-3. **피드.** 바뀐 스냅샷을 `BetburgerInfo` 리스트로 `FeedServer`에 보낸다.
+1. **Board.** The per-sport event list from the live hub. Team, league, score, clock, event id.
+2. **Markets.** The main lines opened for that event. One odds value per selection.
+3. **Feed.** The changed snapshot is sent to `FeedServer` as a list of `BetburgerInfo`.
 
-프리매치, 선수 프로프, 코너, 카드는 나중에 같은 파서로 넓힌다. 1차 범위는 아래 메인 라인이다.
+Prematch, player props, corners, and cards will be expanded later with the same parser. The initial scope is the following main lines:
 
-| 종목 | `sport` | 1차 마켓 |
+| Sport | `sport` | Initial markets |
 |---|---|---|
-| 축구 | `Soccer` | 1X2, 더블 찬스, 기준 언오버, 양팀 득점, 아시안 핸디캡이 열려 있으면 그 라인 |
-| 농구 | `Basketball` | 머니라인, 스프레드, 토탈. 쿼터 라인이 같은 응답에 있으면 함께 |
-| 테니스 | `Tennis` | 매치 승자, 현재 세트 승자, 게임 핸디캡, 게임 토탈 |
+| Soccer | `Soccer` | 1X2, Double Chance, standard Over/Under, Both Teams to Score, and the Asian Handicap line when available |
+| Basketball | `Basketball` | Moneyline, Spread, Total. Quarter lines included when in the same response |
+| Tennis | `Tennis` | Match winner, current set winner, game handicap, game total |
 
-잠금, 배당 `1.00`, 판매 중지 플래그가 있는 선택지는 버린다.
-
----
-
-## 접속
-
-수집 프로세스는 기존 `CDPController`와 같은 Chrome 프로필 하나를 연다.
-
-- 시작 URL은 라이브 허브다
-- 언어는 이탈리아어 페이지 그대로 받는다. 표시 이름은 이탈리아어일 수 있고, 마켓 코드는 우리가 붙인다
-- 프로필은 재사용한다. 사이트가 세션 쿠키를 요구하면 그 쿠키는 이 브라우저 안에만 둔다
-- 서버 IP에서 허브가 열리지 않으면 Chrome은 사이트가 열리는 쪽에서 띄운다. 파서는 그 세션이 받은 응답만 본다
-
-발견이 끝나기 전에는 엔드포인트 문자열을 코드에 고정하지 않는다. 1차 산출물은 네트워크 로그다.
-
-기록할 것:
-
-- 라이브 허브 첫 로드의 XHR, fetch, WebSocket URL
-- 축구, 농구, 테니스 탭을 눌렀을 때 추가되는 요청
-- 경기 하나를 열었을 때 마켓 전체가 오는 요청과, 종목 탭 하나에 메인이 이미 들어 있는 요청 중 어느 쪽인지
-- 갱신 방식. 폴링이면 페이지가 쓰는 간격, 소켓이면 메시지 한 건이 스냅샷인지 델타인지
-
-그 로그에서 고르는 요청은 두 개다.
-
-1. 종목별 진행 중 경기 목록
-2. 그 경기들의 메인 마켓. 종목 응답에 메인이 있으면 경기 상세는 열지 않는다
-
-페이지가 2–5초마다 같은 JSON을 다시 받으면 수집기도 그 간격을 따른다. 페이지보다 짧게 당기지 않는다.
+Selections with a lock, odds `1.00`, or a suspended flag are discarded.
 
 ---
 
-## 도메인
+## Connection
 
-한 선택지가 `BetburgerInfo` 한 줄이다.
+The scraping process opens one Chrome profile, the same one used by the existing `CDPController`.
 
-| 필드 | 값 |
+- The start URL is the live hub
+- The language is kept as the Italian page. Display names may be Italian; we assign the market codes
+- The profile is reused. If the site requires session cookies, those cookies stay only inside this browser
+- If the hub does not open from the server IP, Chrome is launched from where the site opens. The parser only looks at responses received by that session
+
+Until discovery completes, endpoint strings are not hard-coded. The initial deliverable is network logs.
+
+What to record:
+
+- The XHR, fetch, and WebSocket URLs from the live hub's first load
+- Additional requests triggered when clicking the Soccer, Basketball, or Tennis tabs
+- Whether opening one event fetches all markets in one request, or the main lines are already included in the sport tab response
+- The refresh method. If polling, the interval the page uses; if a socket, whether one message is a snapshot or a delta
+
+Two requests are selected from those logs:
+
+1. The per-sport list of in-progress events
+2. The main markets for those events. If the sport response already contains the main lines, event details are not opened
+
+If the page re-fetches the same JSON every 2–5 seconds, the scraper follows the same interval. It does not pull at a shorter interval than the page.
+
+---
+
+## Domain
+
+One selection is one `BetburgerInfo` row.
+
+| Field | Value |
 |---|---|
 | `bookmaker` | `goldbet` |
 | `opbookmaker` | `goldbet-live` |
-| `kind` | 새 값. `Type_1` 아비트리지와 섞지 않는다 |
+| `kind` | New value. Not mixed with `Type_1` arbitrage |
 | `sport` | `Soccer`, `Basketball`, `Tennis` |
-| `league` | 대회명 |
-| `homeTeam`, `awayTeam` | 보드의 두 이름. 테니스는 선수 |
+| `league` | Competition name |
+| `homeTeam`, `awayTeam` | The two names from the board. Tennis: players |
 | `eventTitle` | `home vs away` |
-| `outcome` | 선택지 이름. 예: `1`, `X`, `2`, `Over 2.5`, `Home -1.5` |
-| `odds` | 유럽 소수 배당 |
-| `period` | `FT`, `1H`, `Q1`, `Set 2` 처럼 마켓이 속한 구간 |
-| `started` | 경기 시작 |
-| `updated` | 이 배당을 받은 시각 |
-| `league` 옆 스코어 | `extra` JSON |
+| `outcome` | Selection name. E.g. `1`, `X`, `2`, `Over 2.5`, `Home -1.5` |
+| `odds` | European decimal odds |
+| `period` | The segment the market belongs to, e.g. `FT`, `1H`, `Q1`, `Set 2` |
+| `started` | Event start |
+| `updated` | Time this odds was received |
+| `league` + score | `extra` JSON |
 | `raw_id` | `eid` |
-| `eventUrl` | 그 경기의 사이트 주소. `did`, `eid`, `nid`를 유지 |
-| `direct_link` | `did`, `eid`, 마켓 id, 선택지 id |
-| `isLive` | 쓰지 않는다. 이 필드는 배팅 실패 표시로 이미 쓰인다 |
+| `eventUrl` | The site URL for that event. Preserves `did`, `eid`, `nid` |
+| `direct_link` | `did`, `eid`, market id, selection id |
+| `isLive` | Not used. This field is already used as a bet-failure flag |
 
-`extra` 예:
+`extra` example:
 
 ```json
 {
@@ -129,65 +129,65 @@ Goldbet은 공개 배당 API를 문서화하지 않는다. 라이브 화면은 S
 }
 ```
 
-같은 `eid + market + line + outcome` 이 키다. 배당이 같으면 다시 보내지 않는다. 경기가 목록에서 사라지거나 선택지가 잠기면 그 키를 제거한 스냅샷을 보낸다.
+The key is the same `eid + market + line + outcome`. When the odds are the same it is not resent. When an event disappears from the list or a selection is locked, send a snapshot with that key removed.
 
-이탈리아어 마켓 라벨은 코드로 접는다. 1차 표는 발견 단계에서 화면 라벨을 보고 채운다. 모르는 라벨은 드롭하고 로그에 라벨만 남긴다. 추측해서 `1X2`로 넣지 않는다.
-
----
-
-## 서버에 붙이는 자리
-
-새 클래스 `GoldbetLiveScraper`.
-
-- `scrap_thread()` 로 `GameServer` 태스크 목록에 넣는다. `OddsFlowScanner`와 같은 자리다
-- 설정 스위치가 켜져 있을 때만 시작한다
-- 한 주기 결과를 `List<BetburgerInfo>`로 직렬화해 `FeedServer.Instance.Broadcast` 한다
-- `GameServer`의 goldbet 아비트리지 분기(`opbookmaker = "Betburger"`)에는 넣지 않는다. 그 목록은 Betburger가 준 아비트리지이고, 이 목록은 보드 원문이다
-- 클라이언트가 `bookmaker == "goldbet"` 만 보면 두 피드가 섞인다. 구분은 `opbookmaker == "goldbet-live"` 와 새 `kind` 다
-- 로그는 종목별 경기 수, 선택지 수, 마지막 성공 시각, 연속 실패 횟수
-
-실패하면 마지막 성공 스냅샷을 유지하고, 빈 목록으로 방송을 덮어쓰지 않는다. 세션이 죽으면 Chrome을 다시 열고 허브부터 다시 기록한다. 연속 실패가 늘면 간격을 늘린다.
+Italian market labels are folded by code. The initial lookup table is populated from screen labels during the discovery phase. Unknown labels are dropped and only the label is logged. Do not guess and insert as `1X2`.
 
 ---
 
-## 단계
+## How it attaches to the server
 
-### 1. 네트워크 로그
+A new class `GoldbetLiveScraper`.
 
-Chrome으로 라이브 허브를 연다. 축구, 농구, 테니스 탭과 경기 하나를 연다. 종목 목록 요청과 마켓 요청의 URL, 메서드, 응답 샘플을 `docs`에 적는다. 농구 `did`는 여기서 확정한다.
+- Put it in the `GameServer` task list via `scrap_thread()`. Same slot as `OddsFlowScanner`.
+- Only start when the settings switch is on.
+- Serialize one cycle's result as `List<BetburgerInfo>` and call `FeedServer.Instance.Broadcast`.
+- Do not put it in `GameServer`'s goldbet arbitrage branch (`opbookmaker = "Betburger"`). That list is the arbitrage provided by Betburger; this list is the raw board.
+- If the client only looks at `bookmaker == "goldbet"` the two feeds will mix. The distinction is `opbookmaker == "goldbet-live"` and the new `kind`.
+- Log: events per sport, selection count, last success time, consecutive failure count.
 
-완료: 세 종목 모두, 진행 중 경기 id와 메인 배당이 들어 있는 응답 샘플이 있다.
-
-### 2. 파서
-
-샘플 JSON을 `BetburgerInfo`로 바꾸는 순수 함수. 브라우저 없이 샘플 파일로 검증한다.
-
-완료: 샘플 경기의 1X2 또는 머니라인, 언오버가 화면과 같은 소수로 나온다. 잠긴 줄은 없다.
-
-### 3. 세션 루프
-
-Chrome이 그 요청을 다시 받게 하고, 파서를 돌린다. 변화만 모아 한 주기 스냅샷을 만든다.
-
-완료: 한 경기의 배당이 바뀌면 다음 주기에 `odds`가 바뀌고, 경기가 끝나면 그 `eid`가 빠진다.
-
-### 4. 피드
-
-`GameServer`에 스위치를 넣고 `FeedServer`로 보낸다.
-
-완료: 기존 goldbet 아비트리지 방송과 별도 목록으로 도착하고, `opbookmaker`가 `goldbet-live`다.
-
-### 5. 화면 대조
-
-라이브 경기가 있는 시간에 종목마다 한 경기씩, 사이트 화면과 피드의 팀, 스코어, 메인 배당을 대조한다.
-
-완료: 세 종목 대조가 맞고, 가상 경기는 한 건도 없다.
+On failure, keep the last successful snapshot and do not overwrite the broadcast with an empty list. If the session dies, reopen Chrome and start recording again from the hub. Increase the interval as consecutive failures grow.
 
 ---
 
-## 하지 않는 것
+## Steps
 
-- 엔드포인트를 추측해서 하드코딩
-- 데이터센터 `HttpClient`만으로 1차를 끝내기
-- `isLive`에 인플레이 여부를 넣기
-- 아비트리지 goldbet 목록과 합치기
-- 배팅, 로그인, 계정 쿠키를 피드에 실어 보내기
+### 1. Network log
+
+Open the live hub in Chrome. Open the Soccer, Basketball, and Tennis tabs plus one event. Record the URL, method, and response sample for the sport list request and the market request in `docs`. Confirm the Basketball `did` here.
+
+Done: Response samples for all three sports containing in-progress event ids and main odds.
+
+### 2. Parser
+
+A pure function that turns the sample JSON into `BetburgerInfo`. Validate with sample files, no browser.
+
+Done: The sample event's 1X2 or moneyline and over/under appear as the same decimals as on screen. No locked rows.
+
+### 3. Session loop
+
+Have Chrome fetch that request again and run the parser. Collect only changes into one cycle snapshot.
+
+Done: When an event's odds change, `odds` changes in the next cycle, and when an event ends its `eid` disappears.
+
+### 4. Feed
+
+Add a switch in `GameServer` and send to `FeedServer`.
+
+Done: Arrives as a separate list from the existing goldbet arbitrage broadcast, and `opbookmaker` is `goldbet-live`.
+
+### 5. Screen comparison
+
+During live event hours, compare one event per sport: teams, scores, and main odds between the site screen and the feed.
+
+Done: All three sports match, and there are zero virtual events.
+
+---
+
+## What is not done
+
+- Guessing and hard-coding endpoints
+- Completing the first step using only data-center `HttpClient`
+- Putting the in-play flag into `isLive`
+- Merging with the arbitrage goldbet list
+- Sending betting, login, or account cookies in the feed

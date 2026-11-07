@@ -13,10 +13,10 @@ from .web import start_live_page
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Goldbet × Pinnacle 라이브 슈어벳 스캐너")
-    parser.add_argument("--once", action="store_true", help="한 주기만 돌고 끝낸다")
-    parser.add_argument("--goldbet", help="goldbet-live 스냅샷 JSON 경로")
-    parser.add_argument("--aliases", help="별칭 JSON 경로")
+    parser = argparse.ArgumentParser(description="Goldbet × Pinnacle live surebet scanner")
+    parser.add_argument("--once", action="store_true", help="run a single cycle and exit")
+    parser.add_argument("--goldbet", help="path to a goldbet-live snapshot JSON")
+    parser.add_argument("--aliases", help="path to the aliases JSON")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

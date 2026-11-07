@@ -1,9 +1,9 @@
-http://goldbet.it/ 와 pinnacle사이의 surebet를 만드는 스캐너를 만들려고 한다.
-종목 : 라이브 축구, 농구, 테니스
+I want to build a scanner that finds surebets between goldbet.it and Pinnacle.
+Sports: live Soccer, Basketball, Tennis
 
-surebet scanner를 설계하여야 한다.
+I need to design the surebet scanner.
 
-goldbet 라이브배당자료를 얻어 오는 로직은 goldbet-live-odds.plan.md에 구현되여 있다.
-pinnacle자료는 https://pinnapi.com/docs#intro 여기서 끌어 올려고 한다.
+The logic for obtaining Goldbet live odds data is implemented in goldbet-live-odds.plan.md.
+Pinnacle data will be pulled from https://pinnapi.com/docs#intro.
 
-이에 기초해서 surebet scanner구조를 설계해달라.(사이트 확장가능하게)
+Based on this, design the surebet scanner structure. (Extensible for additional sites)

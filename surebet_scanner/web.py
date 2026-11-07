@@ -1,7 +1,7 @@
-"""이 컴퓨터의 모든 주소에서 여는 라이브 페이지.
+"""Live page served on every address of this computer.
 
-목록 API 는 걸러지지 않은 현재 슈어벳을 준다. 페이지가 보낸 켜진 필터는
-팁 API 에만 적용한다. 필터가 없으면 팁은 비어 있다.
+The list API returns the current unfiltered surebets. The enabled filters sent
+by the page apply only to the tips API. Without filters the tips are empty.
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ def _leg(item: Surebet, leg) -> dict:
 
 
 def _leg_line(market: str, line: str, side: str) -> str:
-    """핸디캡 키는 홈 라인이다. 원정 픽은 그 반대 부호다."""
+    """The handicap key is the home line. An away pick is the opposite sign."""
     if market in {SPREAD, SET_SPREAD, GAME_SPREAD} and side == AWAY and line:
         return _opposite_line(line)
     return line
@@ -92,7 +92,7 @@ def _opposite_line(line: str) -> str:
 
 
 def latency_records(payload: object) -> list[dict]:
-    """페이지가 그린 행의 수집 시각과 화면 시각으로 지연을 계산한다."""
+    """Computes latency from each painted row's collection time and screen time."""
     if not isinstance(payload, list):
         return []
     records = []
@@ -193,12 +193,12 @@ def start_live_page(sink) -> LivePage | None:
     try:
         server = ThreadingHTTPServer((HOST, PORT), handler)
     except OSError:
-        logger.warning("라이브 페이지를 열지 못했다. %s:%s", HOST, PORT)
+        logger.warning("could not open the live page. %s:%s", HOST, PORT)
         return None
     thread = threading.Thread(target=server.serve_forever, name="surebet-page", daemon=True)
     thread.start()
     for url in _listen_urls():
-        logger.info("라이브 페이지 %s", url)
+        logger.info("live page %s", url)
     return LivePage(server, thread)
 
 

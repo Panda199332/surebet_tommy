@@ -1,7 +1,8 @@
-"""Goldbet 라이브 스냅샷을 Quote 로 바꾼다.
+"""Turns a Goldbet live snapshot into Quotes.
 
-사이트는 읽지 않는다. 입력은 opbookmaker 가 goldbet-live 인 BetburgerInfo 다.
-실패를 나타내는 봉투는 {"ok": false} 다. {"ok": true, "items": []} 는 경기가 없는 성공 스냅샷이다.
+It does not read the site. The input is a BetburgerInfo whose opbookmaker is
+goldbet-live. The failure envelope is {"ok": false}. {"ok": true, "items": []}
+is a successful snapshot with no events.
 """
 
 from __future__ import annotations
@@ -257,17 +258,17 @@ class GoldbetFileSource:
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            logger.warning("goldbet 스냅샷을 읽지 못했다")
+            logger.warning("could not read the goldbet snapshot")
             board.fail_book(self.book, self.sports)
             self._sig = sig
             return
         if isinstance(payload, dict) and payload.get("ok") is False:
-            logger.warning("goldbet 스냅샷이 실패 상태다")
+            logger.warning("goldbet snapshot is in a failed state")
             board.fail_book(self.book, self.sports)
             self._sig = sig
             return
         parsed = parse_goldbet(payload, now)
         for label in parsed.unknown_labels:
-            logger.info("goldbet 라벨 드롭 %s", label)
+            logger.info("goldbet label dropped %s", label)
         board.replace_book(self.book, parsed.quotes, now, self.sports)
         self._sig = sig

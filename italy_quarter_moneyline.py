@@ -46,7 +46,7 @@ def _keep(record: logging.LogRecord) -> bool:
     return (
         message.startswith("step=")
         or message.startswith("italy ")
-        or message.startswith("goldbet 수집")
+        or message.startswith("goldbet collect")
         or record.levelno >= logging.ERROR
     )
 

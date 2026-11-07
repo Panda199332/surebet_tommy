@@ -1,4 +1,4 @@
-"""로그와 프로세스 안 목록."""
+"""Log and in-process list."""
 
 from __future__ import annotations
 
@@ -20,11 +20,11 @@ _match_handler: logging.Handler | None = None
 class _MatchLine(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
-        return message.startswith("매칭") or message.startswith("비교")
+        return message.startswith("match") or message.startswith("compare")
 
 
 def attach_match_log(path: Path | None = None) -> None:
-    """매칭·해제·대기 줄만 파일에 남긴다. 주기 요약은 터미널에만 둔다."""
+    """Writes only match/removal/pending lines to the file. The cycle summary stays on the terminal only."""
     global _match_handler
     target = path or MATCH_LOG_PATH
     with _match_lock:
@@ -80,14 +80,14 @@ class SurebetSink:
                     legs,
                 )
         for item in result.closed:
-            logger.info("surebet 종료 %s %s vs %s %s", item.sport, item.home, item.away, item.market)
+            logger.info("surebet closed %s %s vs %s %s", item.sport, item.home, item.away, item.market)
         self._log_matches(matches)
         self._log_pending(pending)
         self._log_compares(result.compares)
         linked = Counter(match.sport for match in matches)
         status = " ".join(board.status_lines())
         logger.info(
-            "주기 linked Soccer=%s Basketball=%s Tennis=%s compared=%s open=%s pending=%s %s",
+            "cycle linked Soccer=%s Basketball=%s Tennis=%s compared=%s open=%s pending=%s %s",
             linked.get("Soccer", 0),
             linked.get("Basketball", 0),
             linked.get("Tennis", 0),
@@ -108,7 +108,7 @@ class SurebetSink:
             if self._compare_lines[key] != current[key]:
                 logger.info("%s", current[key])
         for key in sorted(set(self._compare_lines) - set(current)):
-            logger.info("비교 해제 %s", key)
+            logger.info("compare removed %s", key)
         self._compare_lines = current
 
     def _log_matches(self, matches: list[MatchedEvent]) -> None:
@@ -116,16 +116,16 @@ class SurebetSink:
         for key in sorted(set(current) - self._match_ids):
             logger.info("%s", _match_text(current[key]))
         for key in sorted(self._match_ids - set(current)):
-            logger.info("매칭 해제 %s", key)
+            logger.info("match removed %s", key)
         self._match_ids = set(current)
 
     def _log_pending(self, pending: list[Pending]) -> None:
         current = {_pending_key(row): row for row in pending}
         for key in sorted(set(current) - self._pending_keys):
             row = current[key]
-            logger.info("매칭 대기 %s %s %s %.3f", row.sport, row.left, row.right, row.score)
+            logger.info("match pending %s %s %s %.3f", row.sport, row.left, row.right, row.score)
         for key in sorted(self._pending_keys - set(current)):
-            logger.info("매칭 대기 해제 %s %s %s", key[0], key[1], key[2])
+            logger.info("match pending removed %s %s %s", key[0], key[1], key[2])
         self._pending_keys = set(current)
 
 
@@ -137,14 +137,14 @@ def _match_text(match: MatchedEvent) -> str:
             f"{quote.home}/{quote.away} {quote.score} #{quote.source_event_id}",
         )
     books = " = ".join(f"{book} {sides[book]}" for book in sorted(sides))
-    return f"매칭 {match.sport} {books}"
+    return f"match {match.sport} {books}"
 
 
 def _compare_text(item) -> str:
     legs = ", ".join(f"{leg.book} {leg.side} {leg.odds}" for leg in item.legs)
     percent = item.profit * 100
     return (
-        f"비교 {item.sport} {item.home} vs {item.away} {item.period} {item.market} "
+        f"compare {item.sport} {item.home} vs {item.away} {item.period} {item.market} "
         f"{legs} = {percent:+.2f}%"
     )
 

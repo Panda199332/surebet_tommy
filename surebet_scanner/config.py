@@ -1,4 +1,4 @@
-"""스캐너 설정. API 키는 환경 변수에서만 읽는다."""
+"""Scanner settings. The API key is read only from environment variables."""
 
 from __future__ import annotations
 

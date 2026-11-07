@@ -1,21 +1,21 @@
-"""pinnapi 라이브 WebSocket을 Quote 로 바꾼다.
+"""Turns the pinnapi live WebSocket into Quotes.
 
-wss://pinnapi.com/ws/feed 가 축구·농구·테니스 라이브 프레임을 보낸다.
-끊기면 GET /kit/v1/markets?sport_id=&event_type=live&when_stale=hide 로 메운다.
-since 증분은 쓰지 않는다.
-REST 기간은 description 으로만 접는다.
-테니스 부모의 스프레드·토탈은 세트 라인이고, (Games) 자식만 게임 라인이다.
-소켓 matchup 은 participants 와 markets 로 온다.
-period 0 머니라인은 풀타임 1X2, 테니스 period 1–5 머니라인은 Set1–Set5 다.
-축구 period 1 머니라인·토탈·팀 토탈은 전반이다.
-농구 라이브 period 정수는 0 풀타임, 1·2 전후반, 3–6 1–4쿼터다. REST 기간은 설명으로만 접는다.
-농구 쿼터 머니라인과 쿼터 팀 토탈은 넣지 않는다. 농구 팀 토탈은 period 0 만 홈·원정으로 나눈다.
-period 0 토탈은 풀타임 오버/언더다. 농구 period 0 스프레드는 홈 라인 하나의 풀타임 핸디캡이다.
-축구 팀 토탈은 키 끝의 home/away 로 홈·원정 토탈을 나눈다.
-미국식 가격은 소수 배당으로 바꾼다. 대체 토탈 라인도 라인 번호 그대로 둔다.
-테니스 세트 토탈과 세트 핸디캡은 부모 경기에 있고, 게임 토탈과 게임 핸디캡은 (Games) 자식에만 있다.
-게임 토탈은 선수 이름이 같은 부모 경기의 id 로 붙인다. parentId 가 달라도 그 id 를 쓴다.
-코너처럼 괄호로 끝나는 다른 파생 경기는 넣지 않는다.
+wss://pinnapi.com/ws/feed sends live Soccer, Basketball, and Tennis frames.
+When it drops, backfill with GET /kit/v1/markets?sport_id=&event_type=live&when_stale=hide.
+The since increment is not used.
+REST periods are folded only via description.
+A tennis parent's spread and total are set lines; only the (Games) child is a game line.
+The socket matchup arrives via participants and markets.
+period 0 moneyline is the full-time 1X2, tennis period 1-5 moneylines are Set1-Set5.
+Soccer period 1 moneyline, total, and team totals are the first half.
+Basketball live period integers are 0 full time, 1-2 halves, 3-6 quarters 1-4. REST periods are folded only via description.
+Basketball quarter moneylines and quarter team totals are not included. Basketball team totals split home/away only for period 0.
+period 0 total is the full-time over/under. The basketball period 0 spread is one home-line full-time handicap.
+Soccer team totals split home/away totals by the home/away at the end of the key.
+American prices are converted to decimal odds. Alternative total lines keep their line number as-is.
+Tennis set totals and set handicaps are on the parent event; game totals and game handicaps are only on the (Games) child.
+Game totals attach by the id of the parent event with the same player names. That id is used even if parentId differs.
+Other derived events that end in a parenthesis, like corners, are not included.
 """
 
 from __future__ import annotations
@@ -679,7 +679,7 @@ def _match_score(event: dict, sport: str) -> str:
 
 
 def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
-    """받은 Pinnacle 본문만 큐에 넘긴다. 소켓 스레드는 파일 쓰기를 기다리지 않는다."""
+    """Passes only the received Pinnacle body to the queue. The socket thread does not wait for the file write."""
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "kind": kind,
@@ -697,7 +697,7 @@ def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None
 
 
 def flush_raw_log(timeout: float = 5) -> bool:
-    """테스트가 파일을 읽기 전에 큐를 비운다."""
+    """Drains the queue before tests read the file."""
     with _raw_thread_lock:
         thread = _raw_thread
     if thread is None or not thread.is_alive():
@@ -731,7 +731,7 @@ def _raw_worker() -> None:
             line = json.dumps(item, ensure_ascii=False, default=str)
             _raw_file_logger().info(line)
         except Exception:
-            logger.warning("pinnacle 원문 로그 실패")
+            logger.warning("pinnacle raw log failed")
 
 
 def _raw_file_logger() -> logging.Logger:
@@ -849,7 +849,7 @@ class PinnacleSource:
         if kind == "ping":
             return "pong"
         if kind == "error" and message.get("error") == "plan_lacks_ws":
-            logger.warning("pinnacle 플랜에 WebSocket이 없다")
+            logger.warning("the pinnacle plan has no WebSocket")
             self.feed.reconnect = False
             for sport in self.sports:
                 board.fail_sport(self.book, sport)
@@ -884,7 +884,7 @@ class PinnacleSource:
                 board.fail_sport(self.book, sport)
                 continue
             except (PinnacleError, OSError, TimeoutError):
-                logger.warning("pinnacle 요청 실패 %s", sport)
+                logger.warning("pinnacle request failed %s", sport)
                 board.fail_sport(self.book, sport)
                 continue
             if payload.get("stale") is True or payload.get("hidden") == "stale":
@@ -900,7 +900,7 @@ class PinnacleSource:
         if sport not in self.sports or not isinstance(events, list):
             return
         if events and not any(_feed_event(item) for item in events):
-            logger.info("pinnacle snapshot 형식이 스냅샷 파서와 다르다 %s", sport)
+            logger.info("pinnacle snapshot format differs from the snapshot parser %s", sport)
             return
         self._store_sport(sport, events)
         self._publish(sport, board, now)
@@ -944,7 +944,7 @@ class PinnacleSource:
                     store[event_id] = incoming
                 cluster = self._cluster_locked(sport, store[event_id], include_self=True)
             else:
-                logger.info("pinnacle live 레코드를 파서에 넣지 않는다 %s %s", sport, event_id)
+                logger.info("pinnacle live record not passed to the parser %s %s", sport, event_id)
                 return
             cluster = list(cluster)
         self._publish_cluster(sport, event_id, cluster, board, now)
@@ -973,7 +973,7 @@ class PinnacleSource:
     def _publish_cluster(self, sport: str, event_id: str, cluster: list[dict], board: QuoteBoard, now: datetime) -> None:
         parsed = parse_pinnacle({"events": cluster}, sport, now)
         for label in parsed.unknown_periods:
-            logger.info("pinnacle 기간 드롭 %s %s", sport, label)
+            logger.info("pinnacle period dropped %s %s", sport, label)
         ids = {str(quote.source_event_id) for quote in parsed.quotes}
         ids.add(event_id)
         board.replace_event(self.book, sport, ids, parsed.quotes, now)
@@ -997,7 +997,7 @@ class PinnacleSource:
             events = list(self._events.get(sport, {}).values())
         parsed = parse_pinnacle({"events": events}, sport, now)
         for label in parsed.unknown_periods:
-            logger.info("pinnacle 기간 드롭 %s %s", sport, label)
+            logger.info("pinnacle period dropped %s %s", sport, label)
         board.replace_sport(self.book, sport, parsed.quotes, now)
 
 
@@ -1030,11 +1030,11 @@ class LiveFeed:
             except Exception:
                 if not self.reconnect or self._stop.is_set():
                     break
-                logger.warning("pinnacle WebSocket 재접속")
+                logger.warning("pinnacle WebSocket reconnect")
             else:
                 if not self.reconnect or self._stop.is_set():
                     break
-                logger.warning("pinnacle WebSocket 재접속")
+                logger.warning("pinnacle WebSocket reconnect")
             if self._stop.wait(delay):
                 break
             delay = min(delay * 2, 30)

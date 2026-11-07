@@ -1,4 +1,4 @@
-"""사이드별 최고 배당으로 함의확률을 더한다."""
+"""Sums implied probability using the best odds per side."""
 
 from __future__ import annotations
 

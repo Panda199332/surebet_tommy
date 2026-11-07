@@ -1,7 +1,7 @@
-"""공통 호가와 슈어벳.
+"""Common quotes and surebets.
 
-북 원문은 어댑터 안에서 끝나고, 보드 위에는 Quote 만 있다.
-마켓 키는 기간 + 마켓 + 라인이고 사이드는 키 밖이다.
+Book raw text ends inside the adapter, and only Quote lives on the board.
+The market key is period + market + line, and side is outside the key.
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ class MarketKey:
 
 @dataclass(frozen=True)
 class GoldbetPick:
-    """Goldbet insertBet 경기 한 건에 넣는 피드 값. 로그인과 금액은 클라이언트에 둔다."""
+    """Feed values put into one Goldbet insertBet event. Login and amount stay on the client."""
 
     sel_id: str = ""
     odds_id: str = ""

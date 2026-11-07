@@ -1,4 +1,4 @@
-"""Goldbet 과 Pinnacle 사이 라이브 슈어벳 스캐너."""
+"""Live surebet scanner between Goldbet and Pinnacle."""
 
 from .engine import SurebetEngine
 from .models import Quote, Surebet
