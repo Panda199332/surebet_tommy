@@ -663,8 +663,8 @@ class ConfigTests(unittest.TestCase):
         text = "\n".join(first.output)
         self.assertLess(text.index("step=goldbet-parse"), text.index("step=pinnacle-parse"))
         self.assertLess(text.index("step=pinnacle-parse"), text.index("step=match "))
-        self.assertLess(text.index("step=match "), text.index("step=compare"))
-        self.assertIn("step=open Q1 Moneyline", text)
+        self.assertNotIn("step=compare", text)
+        self.assertNotIn("step=open", text)
         with self.assertLogs("surebet", level="INFO") as second:
             scan.run_once()
         repeated = "\n".join(second.output)
@@ -1162,14 +1162,9 @@ class QuarterMoneylinePipelineTests(unittest.TestCase):
         self.assertFalse(any(quote.home == "Heat" for quote in linked.quotes))
         self.assertEqual({(quote.period, quote.market) for quote in linked.quotes}, {("Q1", "Moneyline"), ("Q2", "Moneyline")})
 
-        self.assertEqual(result.compared, 2)
-        self.assertEqual(len(result.opened), 1)
-        opened = result.opened[0]
-        self.assertEqual((opened.period, opened.market), ("Q1", "Moneyline"))
-        self.assertEqual({(leg.book, leg.side, leg.odds) for leg in opened.legs}, {("goldbet", "Home", Decimal("2.300")), ("pinnacle", "Away", Decimal("2.300"))})
-        q2 = next(row for row in result.compares if row.period == "Q2")
-        self.assertLess(q2.profit, 0)
-        self.assertEqual({(leg.book, leg.side) for leg in q2.legs}, {("goldbet", "Home"), ("pinnacle", "Away")})
+        self.assertEqual(result.compared, 0)
+        self.assertEqual(result.opened, ())
+        self.assertEqual(result.compares, ())
 
 
 if __name__ == "__main__":

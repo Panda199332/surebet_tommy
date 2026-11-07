@@ -590,13 +590,13 @@ class QuoteTests(unittest.TestCase):
         self.assertTrue(any(quote.market == "Total" and quote.key.line == "22.5" for quote in parsed.quotes))
 
     def test_soccer_full_time_spread_and_tennis_games_spread_keep_separate_keys(self):
-        def spread(period, points, away_points, *, draw=False):
+        def spread(period, points, away_points, *, draw_points=None):
             prices = [
                 {"designation": "home", "price": -110, "points": points},
                 {"designation": "away", "price": -110, "points": away_points},
             ]
-            if draw:
-                prices.append({"designation": "draw", "price": 300, "points": 0})
+            if draw_points is not None:
+                prices.append({"designation": "draw", "price": 300, "points": draw_points})
             return {
                 "type": "spread",
                 "period": period,
@@ -615,7 +615,12 @@ class QuoteTests(unittest.TestCase):
                             {"name": "Juventus", "alignment": "home", "state": {"score": 1}},
                             {"name": "Milan", "alignment": "away", "state": {"score": 0}},
                         ],
-                        "markets": [spread(0, -0.5, 0.5), spread(1, -0.5, 0.5), spread(0, -1.5, 1.5, draw=True)],
+                        "markets": [
+                            spread(0, -0.5, 0.5),
+                            spread(1, -0.5, 0.5),
+                            spread(0, -1.5, 1.5, draw_points=0),
+                            spread(0, -1, 1, draw_points=-1),
+                        ],
                     }
                 ]
             },
@@ -626,7 +631,10 @@ class QuoteTests(unittest.TestCase):
         self.assertIn(("FT", "Spread", "Home", "-0.5"), found)
         self.assertIn(("FT", "Spread", "Away", "-0.5"), found)
         self.assertNotIn(("1H", "Spread", "Home", "-0.5"), found)
-        self.assertFalse(any(quote.key.line == "-1.5" for quote in soccer.quotes))
+        self.assertFalse(any(quote.market == "EuropeanHandicap" and quote.key.line == "-1.5" for quote in soccer.quotes))
+        self.assertIn(("FT", "EuropeanHandicap", "Home", "-1"), found)
+        self.assertIn(("FT", "EuropeanHandicap", "Draw", "-1"), found)
+        self.assertIn(("FT", "EuropeanHandicap", "Away", "-1"), found)
 
         tennis = parse_pinnacle(
             {
@@ -648,7 +656,19 @@ class QuoteTests(unittest.TestCase):
                             {"name": "Sinner (Games)", "alignment": "home", "state": {"setsWon": 1}},
                             {"name": "Alcaraz (Games)", "alignment": "away", "state": {"setsWon": 0}},
                         ],
-                        "markets": [spread(0, -1.5, 1.5), spread(1, -2.5, 2.5)],
+                        "markets": [
+                            spread(0, -1.5, 1.5),
+                            spread(1, -2.5, 2.5),
+                            {
+                                "type": "total",
+                                "period": 1,
+                                "status": "open",
+                                "prices": [
+                                    {"designation": "over", "price": -110, "points": 9.5},
+                                    {"designation": "under", "price": -110, "points": 9.5},
+                                ],
+                            },
+                        ],
                     },
                 ]
             },
@@ -660,6 +680,8 @@ class QuoteTests(unittest.TestCase):
         self.assertTrue(all(quote.period == "FT" and quote.source_event_id == "80" for quote in games))
         self.assertFalse(any(quote.market == SPREAD for quote in tennis.quotes))
         self.assertFalse(any(quote.market == SET_SPREAD for quote in tennis.quotes))
+        set_totals = [quote for quote in tennis.quotes if quote.market == "SetTotal"]
+        self.assertEqual({(quote.period, quote.key.line) for quote in set_totals}, {("Set1", "9.5")})
 
     def test_matchup_double_chance_becomes_full_time_quote(self):
         parsed = parse_pinnacle(

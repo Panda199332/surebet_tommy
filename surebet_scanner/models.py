@@ -22,6 +22,8 @@ AWAY_TOTAL = "AwayTotal"
 SET_SPREAD = "SetSpread"
 GAME_SPREAD = "GameSpread"
 SET_TOTAL = "SetTotal"
+EUROPEAN_HANDICAP = "EuropeanHandicap"
+DRAW_NO_BET = "DrawNoBet"
 DOUBLE_CHANCE = "DoubleChance"
 
 HOME = "Home"

@@ -11,7 +11,7 @@ import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .models import AWAY_TOTAL, GAME_SPREAD, HOME_TOTAL, SET_SPREAD, SPREAD, Quote
+from .models import AWAY_TOTAL, EUROPEAN_HANDICAP, GAME_SPREAD, HOME_TOTAL, SET_SPREAD, SPREAD, Quote
 from .names import player_score, scores_agree, swap_score_text, tokens
 
 logger = logging.getLogger("surebet")
@@ -281,7 +281,7 @@ def orient(quote: Quote, flipped: bool) -> Quote:
     side = _FLIP_SIDE.get(quote.side, quote.side)
     market = _FLIP_MARKET.get(quote.market, quote.market)
     line = quote.line
-    if quote.market in {SPREAD, SET_SPREAD, GAME_SPREAD} and line is not None:
+    if quote.market in {SPREAD, SET_SPREAD, GAME_SPREAD, EUROPEAN_HANDICAP} and line is not None:
         line = -line
     return replace(
         quote,

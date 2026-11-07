@@ -42,7 +42,7 @@ from surebet_scanner.goldbet_live import (
     run_session,
     write_proxy_extension,
 )
-from surebet_scanner.models import AWAY, HOME, OVER
+from surebet_scanner.models import AWAY, DRAW, HOME, OVER
 from surebet_scanner.scanner import build
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -236,7 +236,12 @@ class ParserTests(unittest.TestCase):
         quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
         self.assertEqual(
             {(quote.market, quote.side, quote.period) for quote in quotes.quotes},
-            {("DoubleChance", "1X", "FT"), ("DoubleChance", "X2", "FT"), ("DoubleChance", "12", "FT")},
+            {
+                ("DoubleChance", "1X", "FT"),
+                ("DoubleChance", "X2", "FT"),
+                ("DoubleChance", "12", "FT"),
+                ("DoubleChance", "1X", "1H"),
+            },
         )
 
     def test_soccer_half_and_team_totals_keep_their_own_keys(self):
@@ -456,6 +461,19 @@ class ParserTests(unittest.TestCase):
                                     }
                                 },
                             },
+                            "plain": {
+                                "mn": "Handicap",
+                                "ms": {
+                                    "line": {
+                                        "sl": "-2",
+                                        "asl": [
+                                            {"sn": "1", "ov": 2.40, "ms": 1, "sNL": ""},
+                                            {"sn": "X", "ov": 3.10, "ms": 1, "sNL": ""},
+                                            {"sn": "2", "ov": 2.70, "ms": 1, "sNL": ""},
+                                        ],
+                                    }
+                                },
+                            },
                             "three": {
                                 "mn": "Handicap 1X2",
                                 "ms": {
@@ -478,7 +496,11 @@ class ParserTests(unittest.TestCase):
         spreads = [quote for quote in quotes.quotes if quote.market == "Spread"]
         self.assertEqual({(quote.side, quote.key.line) for quote in spreads}, {(HOME, "-0.5"), (AWAY, "-0.5")})
         self.assertFalse(any(quote.market in {"GameSpread", "SetSpread"} for quote in quotes.quotes))
-        self.assertNotIn(Decimal("3.400"), {quote.odds for quote in quotes.quotes})
+        european = [quote for quote in quotes.quotes if quote.market == "EuropeanHandicap"]
+        self.assertEqual(
+            {(quote.side, quote.key.line) for quote in european},
+            {(HOME, "-1"), (DRAW, "-1"), (AWAY, "-1"), (HOME, "-2"), (DRAW, "-2"), (AWAY, "-2")},
+        )
 
     def test_half_and_quarter_follow_description(self):
         event = parse_leo(

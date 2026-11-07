@@ -42,6 +42,8 @@ from .models import (
     AWAY,
     DOUBLE_CHANCE,
     DRAW,
+    DRAW_NO_BET,
+    EUROPEAN_HANDICAP,
     GAME_SPREAD,
     AWAY_TOTAL,
     HOME,
@@ -318,8 +320,16 @@ def _matchup_quotes(
             continue
         if games and kind not in {"total", "spread"}:
             continue
-        if kind == "total" and sport == "Tennis" and not games:
-            continue
+        tennis_set_total = False
+        if kind == "total" and sport == "Tennis":
+            try:
+                set_number = int(market.get("period"))
+            except (TypeError, ValueError):
+                set_number = None
+            if set_number is not None and 1 <= set_number <= 5:
+                tennis_set_total = True
+            elif not games:
+                continue
         if kind == "team_total" and sport not in {"Soccer", "Basketball"}:
             continue
         period_name = _matchup_period_name(sport, kind, market.get("period"))
@@ -331,7 +341,7 @@ def _matchup_quotes(
             continue
         if kind == "spread" and sport not in {"Basketball", "Soccer", "Tennis"}:
             continue
-        if kind == "spread" and sport == "Soccer" and period_name != "FT":
+        if kind == "dnb" and sport != "Soccer":
             continue
         if kind == "spread" and sport == "Tennis" and period_name != "FT":
             continue
@@ -339,6 +349,37 @@ def _matchup_quotes(
             continue
         prices = market.get("prices")
         if not isinstance(prices, list):
+            continue
+        if kind == "spread" and sport == "Soccer" and _has_draw(prices):
+            line = _european_home_line(prices)
+            if line is None or period_name not in {"FT", "1H", "2H"}:
+                continue
+            for row in prices:
+                if not isinstance(row, dict):
+                    continue
+                label = str(row.get("designation") or "").casefold().replace("-", "_").replace(" ", "")
+                side = {"home": HOME, "draw": DRAW, "away": AWAY}.get(label)
+                if side is None:
+                    continue
+                quote = _quote(
+                    "pinnacle",
+                    sport,
+                    source_id,
+                    str(league or ""),
+                    home_name,
+                    away_name,
+                    period_name,
+                    EUROPEAN_HANDICAP,
+                    line,
+                    side,
+                    _american_decimal(row.get("price")),
+                    score,
+                    received_at,
+                )
+                if quote is not None:
+                    quotes.append(quote)
+            continue
+        if kind == "spread" and sport == "Soccer" and period_name != "FT":
             continue
         spread_line = _spread_home_line(prices) if kind == "spread" else None
         if kind == "spread" and spread_line is None:
@@ -357,7 +398,7 @@ def _matchup_quotes(
                 market_name = MONEYLINE
             elif kind == "total":
                 side = {"over": OVER, "under": UNDER}.get(label)
-                market_name = TOTAL
+                market_name = SET_TOTAL if tennis_set_total else TOTAL
                 line = parse_decimal(row.get("points"))
                 if side is None or line is None or line <= 0:
                     continue
@@ -366,6 +407,9 @@ def _matchup_quotes(
                 side = {"home": HOME, "away": AWAY}.get(label)
                 market_name = GAME_SPREAD if sport == "Tennis" and games else SPREAD
                 line = spread_line
+            elif kind == "dnb":
+                side = {"home": HOME, "away": AWAY}.get(label)
+                market_name = DRAW_NO_BET
             elif kind == "team_total":
                 side = {"over": OVER, "under": UNDER}.get(label)
                 market_name = _team_total_name(market)
@@ -404,6 +448,8 @@ def _matchup_market_kind(market: dict) -> str | None:
     token = bits[2] if len(bits) >= 3 else ""
     if raw == "doublechance" or token in {"dc", "doublechance"}:
         return "double"
+    if raw in {"drawnobet", "dnb"} or token in {"dnb", "drawnobet"}:
+        return "dnb"
     if raw == "moneyline" or token == "m":
         return "moneyline"
     if raw == "total" or token == "ou":
@@ -433,6 +479,31 @@ def _has_draw(prices: list) -> bool:
         if label == "draw":
             return True
     return False
+
+
+def _european_home_line(prices: list) -> Decimal | None:
+    home_line = None
+    away_line = None
+    draw_lines = []
+    for row in prices:
+        if not isinstance(row, dict):
+            continue
+        label = str(row.get("designation") or "").casefold().replace("-", "_").replace(" ", "")
+        points = parse_decimal(row.get("points"))
+        if points is None:
+            continue
+        points = points.quantize(LINE_QUANT)
+        if label == "home":
+            home_line = points
+        elif label == "away":
+            away_line = points
+        elif label == "draw":
+            draw_lines.append(points)
+    if home_line is None or away_line is None or away_line != -home_line:
+        return None
+    if not draw_lines or any(line != home_line for line in draw_lines):
+        return None
+    return home_line
 
 
 def _spread_home_line(prices: list) -> Decimal | None:
@@ -476,9 +547,11 @@ def _matchup_period_name(sport: str, kind: str, value: object) -> str | None:
         if kind in {"moneyline", "total", "spread"}:
             return period
         return None
-    if sport == "Soccer" and number == 1 and kind in {"moneyline", "total", "team_total"}:
+    if sport == "Soccer" and number == 1 and kind in {"moneyline", "total", "team_total", "double", "spread", "dnb"}:
         return "1H"
     if sport == "Tennis" and kind == "moneyline" and 1 <= number <= 5:
+        return f"Set{number}"
+    if sport == "Tennis" and kind == "total" and 1 <= number <= 5:
         return f"Set{number}"
     return None
 
@@ -602,7 +675,7 @@ def _prices(
         total_market = SET_TOTAL if sport == "Tennis" else TOTAL
     elif kind == "games" and sport == "Tennis":
         spread_market = GAME_SPREAD if period_name == "FT" else None
-        total_market = TOTAL
+        total_market = SET_TOTAL if period_name.startswith("Set") else TOTAL
     else:
         spread_market = SPREAD
         total_market = TOTAL

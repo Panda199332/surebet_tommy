@@ -134,6 +134,7 @@ _HOME_TEAM = re.compile(r"\bcasa\b|\bhome\b", re.IGNORECASE)
 _AWAY_TEAM = re.compile(r"\bospite\b|\baway\b", re.IGNORECASE)
 _HAND = re.compile(r"\bhand\b", re.IGNORECASE)
 _THREE_WAY = re.compile(r"1\s*x\s*2", re.IGNORECASE)
+_EUROPEAN = re.compile(r"europeo|european", re.IGNORECASE)
 _DNB = re.compile(r"\bdnb\b|draw\s+no\s+bet", re.IGNORECASE)
 _MONEY = re.compile(
     r"1\s*x\s*2|esito\s+finale|money\s*line|match\s+winner|"
@@ -308,7 +309,7 @@ def markets_to_items(container: object, event: LiveEvent) -> tuple[list[dict], l
     for market in _market_nodes(container):
         name = str(market.get("mn") or "").strip()
         kind = _market_kind(name)
-        if kind is None and event.sport == "Basketball" and _DNB.search(name):
+        if kind == "dnb" and event.sport == "Basketball":
             kind = "money"
         if kind is None:
             push_unknown(name or "(empty)")
@@ -317,25 +318,36 @@ def markets_to_items(container: object, event: LiveEvent) -> tuple[list[dict], l
             continue
         if kind == "money" and event.sport == "Basketball" and _THREE_WAY.search(name):
             continue
-        if kind == "spread" and _THREE_WAY.search(name):
-            continue
         for line, selections, group_key in _selection_groups(market):
             period = _period_of(name, selections, group_key)
             if period is None:
                 push_unknown(name)
                 continue
-            if kind == "double":
-                if event.sport != "Soccer" or period != "FT":
+            group_kind = kind
+            if kind == "spread" and event.sport == "Soccer" and (
+                _THREE_WAY.search(name) or _EUROPEAN.search(name) or _has_draw_selection(selections)
+            ):
+                group_kind = "european"
+            if group_kind == "double":
+                if event.sport != "Soccer" or period not in {"FT", "1H", "2H"}:
                     continue
                 rows = _double_rows(selections, push_unknown, name)
-            elif kind in {"home_total", "away_total"}:
+            elif group_kind == "dnb":
+                if event.sport != "Soccer" or period not in {"FT", "1H", "2H"}:
+                    continue
+                rows = _dnb_rows(selections, push_unknown, name)
+            elif group_kind == "european":
+                if event.sport != "Soccer" or period not in {"FT", "1H", "2H"}:
+                    continue
+                rows = _european_rows(line, selections, push_unknown, name)
+            elif group_kind in {"home_total", "away_total"}:
                 soccer_team = event.sport == "Soccer" and period in {"FT", "1H"}
                 basketball_team = event.sport == "Basketball" and period == "FT"
                 if not soccer_team and not basketball_team:
                     continue
-                rows = _team_total_rows(kind, line, selections, push_unknown, name)
+                rows = _team_total_rows(group_kind, line, selections, push_unknown, name)
             else:
-                rows = _rows_for_group(kind, line, selections, push_unknown, name)
+                rows = _rows_for_group(group_kind, line, selections, push_unknown, name)
             for outcome, odds, pick in rows:
                 found.append(_item(event, period, outcome, odds, _line_scope(name), name, pick))
     return _drop_tennis_collisions(found, event.sport), unknown
@@ -2180,6 +2192,8 @@ def _object_values(node: object) -> list[dict]:
 
 
 def _market_kind(name: str) -> str | None:
+    if _DNB.search(name):
+        return "dnb"
     if _DOUBLE.search(name):
         return "double"
     if _DROP_MARKET.search(name):
@@ -2281,6 +2295,34 @@ def _double_rows(selections, push_unknown, market_name) -> list[tuple[str, str, 
             push_unknown(f"{market_name} / {row.get('sn')}")
             continue
         found.append((side, odds, _selection_pick(row)))
+    return found
+
+
+def _dnb_rows(selections, push_unknown, market_name) -> list[tuple[str, str, dict]]:
+    found = []
+    for side, odds, pick in _open_rows(selections):
+        token = _MONEY_SIDE.get(side.casefold())
+        outcome = {"1": "DnbHome", "2": "DnbAway"}.get(token or "")
+        if outcome is None:
+            push_unknown(f"{market_name} / {side}")
+            continue
+        found.append((outcome, odds, pick))
+    return found
+
+
+def _european_rows(line, selections, push_unknown, market_name) -> list[tuple[str, str, dict]]:
+    if line is None:
+        push_unknown(market_name)
+        return []
+    number = _format_signed(line)
+    found = []
+    for side, odds, pick in _open_rows(selections):
+        token = _MONEY_SIDE.get(side.casefold())
+        outcome = {"1": "EhHome", "X": "EhDraw", "2": "EhAway"}.get(token or "")
+        if outcome is None:
+            push_unknown(f"{market_name} / {side}")
+            continue
+        found.append((f"{outcome} {number}", odds, pick))
     return found
 
 

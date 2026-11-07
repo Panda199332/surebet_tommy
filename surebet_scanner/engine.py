@@ -10,19 +10,16 @@ from .config import Settings
 from .match import MatchedEvent
 from .models import (
     AWAY,
-    AWAY_TOTAL,
     DOUBLE_CHANCE,
     DRAW,
+    DRAW_NO_BET,
+    EUROPEAN_HANDICAP,
     HOME,
-    HOME_TOTAL,
     MONEYLINE,
     ONE_TWO,
     ONE_X,
     OVER,
-    GAME_SPREAD,
-    SET_SPREAD,
     SET_TOTAL,
-    SPREAD,
     TOTAL,
     UNDER,
     X_TWO,
@@ -34,15 +31,10 @@ from .models import (
 from .names import parse_score
 
 _ONE = Decimal(1)
-SUREBET_MARKETS = frozenset({MONEYLINE, TOTAL, SPREAD, GAME_SPREAD, HOME_TOTAL, AWAY_TOTAL})
-SUREBET_PERIODS = frozenset({"FT"})
+_SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
+_SOCCER_DC_PERIODS = _SOCCER_PERIODS
+_BASKET_TOTAL_PERIODS = frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"})
 _TENNIS_SET_PERIODS = frozenset({"Set1", "Set2", "Set3", "Set4", "Set5"})
-_SOCCER_HALF_MARKETS = frozenset({MONEYLINE, TOTAL, HOME_TOTAL, AWAY_TOTAL})
-_TEAM_TOTALS = frozenset({HOME_TOTAL, AWAY_TOTAL})
-_BASKETBALL_HALF_PERIODS = frozenset({"1H", "2H"})
-_BASKETBALL_QUARTER_PERIODS = frozenset({"Q1", "Q2", "Q3", "Q4"})
-_BASKETBALL_HALF_MARKETS = frozenset({MONEYLINE, TOTAL, SPREAD})
-_BASKETBALL_QUARTER_MARKETS = frozenset({TOTAL, SPREAD, MONEYLINE})
 
 
 class SurebetEngine:
@@ -133,7 +125,8 @@ class SurebetEngine:
                     flags=flags,
                 )
             if event.sport == "Soccer":
-                _collect_double_chance(event, now, flags, self.settings, self.open, found, views)
+                for period in ("FT", "1H", "2H"):
+                    _collect_double_chance(event, period, now, flags, self.settings, self.open, found, views)
         closed = tuple(item for key, item in self.open.items() if key not in found)
         self.open = found
         return CycleResult(tuple(found.values()), closed, compared, tuple(views))
@@ -149,30 +142,32 @@ _DC_PAIRS = (
 )
 
 
-def _collect_double_chance(event, now, flags, settings, opened, found, views) -> None:
+def _collect_double_chance(event, period, now, flags, settings, opened, found, views) -> None:
+    if period not in _SOCCER_DC_PERIODS:
+        return
     for code, book_a, market_a, side_a, book_b, market_b, side_b in _DC_PAIRS:
-        left = _priced(event, book_a, market_a, side_a, now, settings.max_leg_age)
-        right = _priced(event, book_b, market_b, side_b, now, settings.max_leg_age)
+        left = _priced(event, book_a, market_a, side_a, period, now, settings.max_leg_age)
+        right = _priced(event, book_b, market_b, side_b, period, now, settings.max_leg_age)
         if left is None or right is None:
             continue
         implied = _ONE / left.odds + _ONE / right.odds
         if implied >= 1:
             continue
         profit = _ONE / implied - 1
-        identity = f"{event.id}|FT|{code}|"
+        identity = f"{event.id}|{period}|{code}|"
         legs = (_dc_leg(left, implied), _dc_leg(right, implied))
-        views.append(_dc_surebet(event, identity, code, legs, profit, now, flags))
+        views.append(_dc_surebet(event, identity, period, code, legs, profit, now, flags))
         if profit < settings.min_profit:
             continue
         previous = opened.get(identity)
         detected = previous.detected_at if previous else now
-        found[identity] = _dc_surebet(event, identity, code, legs, profit, detected, flags)
+        found[identity] = _dc_surebet(event, identity, period, code, legs, profit, detected, flags)
 
 
-def _priced(event: MatchedEvent, book: str, market: str, side: str, now: datetime, max_age) -> Quote | None:
+def _priced(event: MatchedEvent, book: str, market: str, side: str, period: str, now: datetime, max_age) -> Quote | None:
     chosen = None
     for quote in event.quotes:
-        if quote.book != book or quote.market != market or quote.side != side or quote.period != "FT":
+        if quote.book != book or quote.market != market or quote.side != side or quote.period != period:
             continue
         if now - quote.received_at > max_age:
             continue
@@ -195,14 +190,14 @@ def _dc_leg(quote: Quote, implied: Decimal) -> Leg:
     )
 
 
-def _dc_surebet(event, identity, market, legs, profit, detected, flags) -> Surebet:
+def _dc_surebet(event, identity, period, market, legs, profit, detected, flags) -> Surebet:
     return Surebet(
         id=identity,
         sport=event.sport,
         league=event.league,
         home=event.home,
         away=event.away,
-        period="FT",
+        period=period,
         market=market,
         line="",
         legs=legs,
@@ -213,38 +208,20 @@ def _dc_surebet(event, identity, market, legs, profit, detected, flags) -> Sureb
 
 
 def _required_sides(sport: str, market: str, period: str) -> tuple[str, ...] | None:
-    if market not in SUREBET_MARKETS:
+    if sport == "Soccer" and period in _SOCCER_PERIODS:
+        if market == TOTAL:
+            return (OVER, UNDER)
+        if market == DRAW_NO_BET:
+            return (HOME, AWAY)
+        if market in {MONEYLINE, EUROPEAN_HANDICAP}:
+            return (HOME, DRAW, AWAY)
         return None
-    if market == SPREAD and sport not in {"Basketball", "Soccer"}:
-        return None
-    if market == SPREAD and sport == "Soccer" and period != "FT":
-        return None
-    if market == GAME_SPREAD and not (sport == "Tennis" and period == "FT"):
-        return None
-    if market in _TEAM_TOTALS and sport == "Soccer" and period not in {"FT", "1H"}:
-        return None
-    if market in _TEAM_TOTALS and sport == "Basketball" and period != "FT":
-        return None
-    if market in _TEAM_TOTALS and sport not in {"Soccer", "Basketball"}:
-        return None
-    tennis_set = sport == "Tennis" and market == MONEYLINE and period in _TENNIS_SET_PERIODS
-    soccer_half = sport == "Soccer" and period == "1H" and market in _SOCCER_HALF_MARKETS
-    basketball_half = (
-        sport == "Basketball" and period in _BASKETBALL_HALF_PERIODS and market in _BASKETBALL_HALF_MARKETS
-    )
-    basketball_quarter = (
-        sport == "Basketball"
-        and period in _BASKETBALL_QUARTER_PERIODS
-        and market in _BASKETBALL_QUARTER_MARKETS
-    )
-    if period not in SUREBET_PERIODS and not tennis_set and not soccer_half and not basketball_half and not basketball_quarter:
-        return None
-    if market == MONEYLINE and sport == "Soccer":
-        return None
-    if market in {TOTAL, SET_TOTAL, HOME_TOTAL, AWAY_TOTAL}:
+    if sport == "Basketball" and market == TOTAL and period in _BASKET_TOTAL_PERIODS:
         return (OVER, UNDER)
-    if market in {MONEYLINE, SPREAD, SET_SPREAD, GAME_SPREAD}:
-        return (HOME, AWAY)
+    if sport == "Tennis" and market == TOTAL and period == "FT":
+        return (OVER, UNDER)
+    if sport == "Tennis" and market == SET_TOTAL and period in _TENNIS_SET_PERIODS:
+        return (OVER, UNDER)
     return None
 
 

@@ -21,6 +21,8 @@ from .models import (
     AWAY_TOTAL,
     DOUBLE_CHANCE,
     DRAW,
+    DRAW_NO_BET,
+    EUROPEAN_HANDICAP,
     GAME_SPREAD,
     HOME,
     HOME_TOTAL,
@@ -45,7 +47,7 @@ from .models import (
 logger = logging.getLogger("surebet")
 
 _OUTCOME = re.compile(
-    r"^(?P<kind>1X|X2|12|1|X|2|Over|Under|SetHome|SetAway|Home|Away)(?:\s+(?P<line>[+-]?\d+(?:[.,]\d+)?))?$",
+    r"^(?P<kind>1X|X2|12|1|X|2|Over|Under|SetHome|SetAway|Home|Away|EhHome|EhDraw|EhAway|DnbHome|DnbAway)(?:\s+(?P<line>[+-]?\d+(?:[.,]\d+)?))?$",
     re.IGNORECASE,
 )
 _TEAM_OUTCOME = re.compile(
@@ -225,6 +227,15 @@ def _parse_outcome(outcome: str) -> tuple[str, Decimal | None, str] | None:
             return None
         side = {"1": HOME, "x": DRAW, "2": AWAY}[kind]
         return MONEYLINE, None, side
+    if kind in {"dnbhome", "dnbaway"}:
+        if line is not None:
+            return None
+        return DRAW_NO_BET, None, HOME if kind == "dnbhome" else AWAY
+    if kind in {"ehhome", "ehdraw", "ehaway"}:
+        if line is None:
+            return None
+        side = {"ehhome": HOME, "ehdraw": DRAW, "ehaway": AWAY}[kind]
+        return EUROPEAN_HANDICAP, line.quantize(LINE_QUANT), side
     if line is None:
         return None
     line = line.quantize(LINE_QUANT)

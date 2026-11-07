@@ -12,7 +12,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from .models import GAME_SPREAD, SET_SPREAD, SET_TOTAL, SPREAD, TOTAL, HOME_TOTAL, AWAY_TOTAL, DC_CODES, Surebet
+from .models import (
+    AWAY_TOTAL,
+    DC_CODES,
+    DRAW_NO_BET,
+    EUROPEAN_HANDICAP,
+    GAME_SPREAD,
+    HOME_TOTAL,
+    SET_SPREAD,
+    SET_TOTAL,
+    SPREAD,
+    TOTAL,
+    Surebet,
+)
 
 BOOKS = ("goldbet", "pinnacle", "bet365")
 PAGE_SPORTS = ("Soccer", "Basketball", "Tennis")
@@ -31,8 +43,8 @@ PAGE_PERIODS = (
     "Set5",
 )
 MARKET_GROUPS = {
-    "ml": frozenset({"Moneyline", *DC_CODES}),
-    "handicap": frozenset({SPREAD, SET_SPREAD, GAME_SPREAD}),
+    "ml": frozenset({"Moneyline", DRAW_NO_BET, *DC_CODES}),
+    "handicap": frozenset({SPREAD, SET_SPREAD, GAME_SPREAD, EUROPEAN_HANDICAP}),
     "total": frozenset({TOTAL, SET_TOTAL}),
     "team_total": frozenset({HOME_TOTAL, AWAY_TOTAL}),
 }

@@ -68,8 +68,8 @@ class EngineTests(unittest.TestCase):
             [
                 event(
                     [
-                        q(book="goldbet", side=HOME, odds=Decimal("1.95")),
-                        q(book="pinnacle", side=AWAY, odds=Decimal("2.15"), source_event_id="2"),
+                        q(book="goldbet", market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("1.95")),
+                        q(book="pinnacle", market="Total", line=Decimal("22.5"), side=UNDER, odds=Decimal("2.15"), source_event_id="2"),
                     ]
                 )
             ],
@@ -89,8 +89,8 @@ class EngineTests(unittest.TestCase):
             [
                 event(
                     [
-                        q(book="goldbet", side=HOME, odds=Decimal("2.10"), goldbet=pick),
-                        q(book="pinnacle", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
+                        q(book="goldbet", market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("2.10"), goldbet=pick),
+                        q(book="pinnacle", market="Total", line=Decimal("22.5"), side=UNDER, odds=Decimal("2.10"), source_event_id="2"),
                     ]
                 )
             ],
@@ -105,8 +105,8 @@ class EngineTests(unittest.TestCase):
             [
                 event(
                     [
-                        q(side=HOME, odds=Decimal("2.008")),
-                        q(book="pinnacle", side=AWAY, odds=Decimal("2.008"), source_event_id="2"),
+                        q(market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("2.008")),
+                        q(book="pinnacle", market="Total", line=Decimal("22.5"), side=UNDER, odds=Decimal("2.008"), source_event_id="2"),
                     ]
                 )
             ],
@@ -120,8 +120,8 @@ class EngineTests(unittest.TestCase):
             [
                 event(
                     [
-                        q(side=HOME, odds=Decimal("2.01")),
-                        q(book="pinnacle", side=AWAY, odds=Decimal("2.01"), source_event_id="2"),
+                        q(market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("2.01")),
+                        q(book="pinnacle", market="Total", line=Decimal("22.5"), side=UNDER, odds=Decimal("2.01"), source_event_id="2"),
                     ]
                 )
             ],
@@ -135,10 +135,10 @@ class EngineTests(unittest.TestCase):
             [
                 event(
                     [
-                        q(side=HOME, odds=Decimal("3")),
-                        q(side=AWAY, odds=Decimal("3")),
-                        q(book="pinnacle", side=HOME, odds=Decimal("1.50"), source_event_id="2"),
-                        q(book="pinnacle", side=AWAY, odds=Decimal("1.50"), source_event_id="2"),
+                        q(market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("3")),
+                        q(market="Total", line=Decimal("22.5"), side=UNDER, odds=Decimal("3")),
+                        q(book="pinnacle", market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("1.50"), source_event_id="2"),
+                        q(book="pinnacle", market="Total", line=Decimal("22.5"), side=UNDER, odds=Decimal("1.50"), source_event_id="2"),
                     ]
                 )
             ],
@@ -173,18 +173,29 @@ class EngineTests(unittest.TestCase):
             [
                 event(
                     [
-                        q(side=HOME, odds=Decimal("2.10")),
-                        q(book="pinnacle", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
+                        q(market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("2.10")),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("22.5"),
+                            side=UNDER,
+                            odds=Decimal("2.10"),
+                            source_event_id="2",
+                        ),
                     ]
                 )
             ],
             NOW,
         )
         self.assertEqual(len(opened.opened), 1)
-        self.assertEqual(opened.opened[0].market, "Moneyline")
+        self.assertEqual(opened.opened[0].market, "Total")
         self.assertEqual(opened.opened[0].period, "FT")
 
         blocked = [
+            [
+                q(side=HOME, odds=Decimal("2.10")),
+                q(book="pinnacle", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
+            ],
             [
                 q(period="Q1", side=HOME, odds=Decimal("2.10")),
                 q(book="pinnacle", period="Q1", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
@@ -219,9 +230,30 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(len(opened.opened), 1)
-        self.assertEqual(opened.opened[0].market, "Moneyline")
-        self.assertEqual(opened.opened[0].period, "Set2")
+        self.assertEqual(opened.opened, ())
+        self.assertEqual(opened.compared, 0)
+        sets = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(period="Set2", market="SetTotal", line=Decimal("9.5"), side=OVER, odds=Decimal("2.10")),
+                        q(
+                            book="pinnacle",
+                            period="Set2",
+                            market="SetTotal",
+                            line=Decimal("9.5"),
+                            side=UNDER,
+                            odds=Decimal("2.10"),
+                            source_event_id="2",
+                        ),
+                    ]
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(len(sets.opened), 1)
+        self.assertEqual(sets.opened[0].market, "SetTotal")
+        self.assertEqual(sets.opened[0].period, "Set2")
 
         mixed = SurebetEngine(Settings()).update(
             [
@@ -279,10 +311,8 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(len(opened.opened), 1)
-        self.assertEqual(opened.opened[0].market, "Spread")
-        self.assertEqual(opened.opened[0].period, "FT")
-        self.assertEqual(opened.opened[0].line, "-22.5")
+        self.assertEqual(opened.opened, ())
+        self.assertEqual(opened.compared, 0)
 
         blocked = [
             [
@@ -323,10 +353,8 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(len(soccer.opened), 1)
-        self.assertEqual(soccer.opened[0].market, "Spread")
-        self.assertEqual(soccer.opened[0].period, "FT")
-        self.assertEqual(soccer.opened[0].line, "-1.5")
+        self.assertEqual(soccer.opened, ())
+        self.assertEqual(soccer.compared, 0)
 
     def test_soccer_full_time_handicap_and_tennis_game_handicap(self):
         half = SurebetEngine(Settings()).update(
@@ -393,10 +421,8 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(games.compared, 1)
-        self.assertEqual(len(games.opened), 1)
-        self.assertEqual(games.opened[0].market, "GameSpread")
-        self.assertEqual(games.opened[0].line, "-1.5")
+        self.assertEqual(games.compared, 0)
+        self.assertEqual(games.opened, ())
 
     def test_soccer_half_and_team_total_compare_on_the_same_line(self):
         def leg(**kwargs):
@@ -425,9 +451,10 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(half.compared, 0)
+        self.assertEqual(half.compared, 1)
         self.assertEqual(half.opened, ())
-        self.assertEqual(half.compares, ())
+        self.assertEqual(half.compares[0].period, "1H")
+        self.assertEqual(half.compares[0].market, "Moneyline")
 
         total = SurebetEngine(Settings()).update(
             [
@@ -470,8 +497,8 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(len(home.opened), 1)
-        self.assertEqual(home.opened[0].market, "HomeTotal")
+        self.assertEqual(home.opened, ())
+        self.assertEqual(home.compared, 0)
 
         blocked = [
             matched(
@@ -540,12 +567,9 @@ class EngineTests(unittest.TestCase):
 
         opened_cases = [
             ("1H", "Total", Decimal("116.5"), OVER, UNDER),
-            ("2H", "Spread", Decimal("-3.5"), HOME, AWAY),
+            ("2H", "Total", Decimal("108.5"), OVER, UNDER),
             ("Q1", "Total", Decimal("58.5"), OVER, UNDER),
-            ("Q4", "Spread", Decimal("-3.5"), HOME, AWAY),
-            ("1H", "Moneyline", None, HOME, AWAY),
-            ("Q1", "Moneyline", None, HOME, AWAY),
-            ("FT", "HomeTotal", Decimal("117.5"), OVER, UNDER),
+            ("Q4", "Total", Decimal("52.5"), OVER, UNDER),
         ]
         for period, market, line, side_a, side_b in opened_cases:
             result = SurebetEngine(Settings()).update([pair(period, market, line, side_a, side_b)], NOW)
@@ -554,6 +578,10 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(result.opened[0].market, market)
 
         blocked = [
+            pair("FT", "Total", Decimal("220.5"), OVER, UNDER),
+            pair("1H", "Spread", Decimal("-3.5"), HOME, AWAY),
+            pair("Q1", "Moneyline", None, HOME, AWAY),
+            pair("FT", "HomeTotal", Decimal("117.5"), OVER, UNDER),
             pair("1H", "HomeTotal", Decimal("56.5"), OVER, UNDER),
             matched(
                 [
@@ -635,6 +663,26 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(flat.compares), 1)
         self.assertLess(flat.compares[0].profit, 0)
 
+    def test_soccer_1x2_opens_when_all_three_sides_match(self):
+        result = self.engine.update(
+            [
+                event(
+                    [
+                        q(sport="Soccer", side=HOME, odds=Decimal("3.40"), score="1-0"),
+                        q(sport="Soccer", side=DRAW, odds=Decimal("3.60"), score="1-0"),
+                        q(sport="Soccer", book="pinnacle", side=AWAY, odds=Decimal("3.50"), source_event_id="2", score="1-0"),
+                    ],
+                    sport="Soccer",
+                    scores={"goldbet": "1-0", "pinnacle": "1-0"},
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(len(result.opened), 1)
+        self.assertEqual(result.opened[0].market, "Moneyline")
+        self.assertEqual(result.opened[0].period, "FT")
+        self.assertEqual({leg.side for leg in result.opened[0].legs}, {HOME, DRAW, AWAY})
+
     def test_soccer_1x2_does_not_open(self):
         result = self.engine.update(
             [
@@ -642,7 +690,6 @@ class EngineTests(unittest.TestCase):
                     [
                         q(sport="Soccer", side=HOME, odds=Decimal("3.50")),
                         q(sport="Soccer", book="pinnacle", side=HOME, odds=Decimal("3.10"), source_event_id="2"),
-                        q(sport="Soccer", book="goldbet", side=DRAW, odds=Decimal("4.00")),
                         q(sport="Soccer", book="pinnacle", side=AWAY, odds=Decimal("3.20"), source_event_id="2"),
                         q(sport="Soccer", book="soft", side=HOME, odds=Decimal("3.40"), source_event_id="3"),
                     ],
@@ -673,8 +720,16 @@ class EngineTests(unittest.TestCase):
             [
                 event(
                     [
-                        q(received_at=NOW - timedelta(seconds=9)),
-                        q(book="pinnacle", side=AWAY, odds=Decimal("2.15"), received_at=NOW),
+                        q(market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("2.10"), received_at=NOW - timedelta(seconds=9)),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("22.5"),
+                            side=UNDER,
+                            odds=Decimal("2.15"),
+                            received_at=NOW,
+                            source_event_id="2",
+                        ),
                     ]
                 )
             ],
@@ -684,7 +739,21 @@ class EngineTests(unittest.TestCase):
 
     def test_detected_at_stays_while_the_market_stays_open(self):
         first = self.engine.update(
-            [event([q(), q(book="pinnacle", side=AWAY, odds=Decimal("2.15"))])],
+            [
+                event(
+                    [
+                        q(market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("2.10")),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("22.5"),
+                            side=UNDER,
+                            odds=Decimal("2.15"),
+                            source_event_id="2",
+                        ),
+                    ]
+                )
+            ],
             NOW,
         )
         self.assertEqual(first.opened[0].detected_at, NOW)
@@ -693,8 +762,16 @@ class EngineTests(unittest.TestCase):
             [
                 event(
                     [
-                        q(received_at=later, odds=Decimal("1.96")),
-                        q(book="pinnacle", side=AWAY, odds=Decimal("2.16"), received_at=later),
+                        q(market="Total", line=Decimal("22.5"), side=OVER, odds=Decimal("1.96"), received_at=later),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("22.5"),
+                            side=UNDER,
+                            odds=Decimal("2.16"),
+                            received_at=later,
+                            source_event_id="2",
+                        ),
                     ]
                 )
             ],
