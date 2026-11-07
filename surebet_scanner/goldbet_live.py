@@ -50,6 +50,9 @@ _timing_logger: logging.Logger | None = None
 HOME_URL = "https://www.goldbet.it/"
 LIVE_URL = "https://www.goldbet.it/scommesse/live"
 OVERVIEW_IDS = (1, 2, 5)
+BASKETBALL_OVERVIEW_IDS = (2,)
+OTHER_OVERVIEW_IDS = (1, 5)
+BASKETBALL_OVERVIEW_PAUSE = 0.4
 OVERVIEW_PAUSE = 2.5
 INTERVAL_MAX = 8.0
 DETAIL_BATCH = 20
@@ -345,7 +348,6 @@ def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
     while not source.stopped() and not _step(session.goto, LIVE_URL):
         source._stop.wait(1)
     floor = source.interval
-    interval = floor
     done = threading.Event()
 
     def details() -> None:
@@ -374,24 +376,23 @@ def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
             if done.wait(DETAIL_REFRESH.total_seconds()):
                 return
 
-    thread = threading.Thread(target=details, name="goldbet-detail", daemon=True)
-    thread.start()
-    try:
+    def overview_loop(sport_ids: tuple[int, ...], loop_floor: float) -> None:
+        interval = loop_floor
         while not source.stopped():
             started = time.monotonic()
             overview_ok = False
             try:
-                overview_ok = source.refresh_overview(session)
+                overview_ok = source.refresh_overview(session, sport_ids)
             except GoldbetBlocked:
                 source.reopen_live(session)
-            if source.stopped():
-                return
+                overview_ok = False
             overview_s = time.monotonic() - started
             pause = pause_after(overview_s, interval)
-            nxt = next_interval(interval, floor, overview_ok)
+            nxt = next_interval(interval, loop_floor, overview_ok)
             log_timing(
                 {
                     "loop": "overview",
+                    "sports": list(sport_ids),
                     "overview_s": round(overview_s, 3),
                     "elapsed_s": round(overview_s, 3),
                     "sleep_s": round(pause, 3),
@@ -401,16 +402,32 @@ def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
                 }
             )
             logger.info(
-                "goldbet interval overview=%.3f sleep=%.3f next=%.3f ok=%s",
+                "goldbet interval overview=%.3f sleep=%.3f next=%.3f ok=%s sports=%s",
                 overview_s,
                 pause,
                 nxt,
                 overview_ok,
+                ",".join(str(sport_id) for sport_id in sport_ids),
             )
             interval = nxt
+            if source.stopped():
+                return
             sleep(session, pause)
+
+    thread = threading.Thread(target=details, name="goldbet-detail", daemon=True)
+    basketball = threading.Thread(
+        target=overview_loop,
+        args=(BASKETBALL_OVERVIEW_IDS, BASKETBALL_OVERVIEW_PAUSE),
+        name="goldbet-basketball",
+        daemon=True,
+    )
+    thread.start()
+    basketball.start()
+    try:
+        overview_loop(OTHER_OVERVIEW_IDS, floor)
     finally:
         done.set()
+        basketball.join(timeout=5)
         thread.join(timeout=5)
 
 
@@ -1807,7 +1824,10 @@ class GoldbetLiveSource:
             return False
         return self._commit_overview(sport, int(seq), leo)
 
-    def refresh_overview(self, session) -> bool:
+    def refresh_overview(self, session, sport_ids: tuple[int, ...] | list[int] | None = None) -> bool:
+        ids = OVERVIEW_IDS if sport_ids is None else tuple(sport_ids)
+        if not ids:
+            return False
         seen = {"rows": 0, "blocked": 0, "ok": 0}
 
         def on_row(row: dict) -> None:
@@ -1822,9 +1842,9 @@ class GoldbetLiveSource:
 
         try:
             try:
-                session.fetch_overviews(OVERVIEW_IDS, on_row, self._issue_for_sport_id)
+                session.fetch_overviews(ids, on_row, self._issue_for_sport_id)
             except TypeError:
-                results = session.fetch_overviews(OVERVIEW_IDS)
+                results = session.fetch_overviews(ids)
                 if not isinstance(results, list):
                     self._remember_miss()
                     return False

@@ -22,6 +22,9 @@ import surebet_scanner.goldbet_live as goldbet_live
 from surebet_scanner.goldbet_live import (
     HOME_URL,
     LIVE_URL,
+    BASKETBALL_OVERVIEW_IDS,
+    BASKETBALL_OVERVIEW_PAUSE,
+    OTHER_OVERVIEW_IDS,
     OVERVIEW_IDS,
     DETAIL_REFRESH,
     OVERVIEW_PAUSE,
@@ -919,11 +922,10 @@ class SourceTests(unittest.TestCase):
                 self.urls.append(url)
 
             def fetch_overviews(self, sport_ids):
-                self.ids = list(sport_ids)
+                self.ids.append(tuple(sport_ids))
                 return [
-                    {"id": "1", "ok": True, "body": json.dumps(_load("goldbet_leo.json"))},
-                    {"id": "2", "ok": True, "body": json.dumps({"leo": []})},
-                    {"id": "5", "ok": True, "body": json.dumps({"leo": []})},
+                    {"id": str(sport_id), "ok": True, "body": json.dumps(_load("goldbet_leo.json") if sport_id == 1 else {"leo": []})}
+                    for sport_id in sport_ids
                 ]
 
             def fetch_details(self, jobs):
@@ -935,18 +937,23 @@ class SourceTests(unittest.TestCase):
 
         def sleep(session, seconds):
             sleeps.append(seconds)
-            source._stop.set()
+            if {BASKETBALL_OVERVIEW_IDS, OTHER_OVERVIEW_IDS} <= set(session.ids):
+                source._stop.set()
 
         with patch.object(goldbet_live, "log_timing", rows.append):
             run_session(source, session, sleep)
         self.assertEqual(session.urls, [HOME_URL, LIVE_URL])
-        self.assertEqual(session.ids, list(OVERVIEW_IDS))
-        self.assertEqual(len(sleeps), 1)
-        self.assertAlmostEqual(sleeps[0], OVERVIEW_PAUSE, delta=1)
+        self.assertIn(BASKETBALL_OVERVIEW_IDS, session.ids)
+        self.assertIn(OTHER_OVERVIEW_IDS, session.ids)
         overview = [row for row in rows if row.get("loop") == "overview"]
-        self.assertEqual(len(overview), 1)
-        self.assertTrue(overview[0]["overview_ok"])
-        self.assertEqual(overview[0]["interval_s"], OVERVIEW_PAUSE)
+        other = next(row for row in overview if row["sports"] == list(OTHER_OVERVIEW_IDS))
+        ball = next(row for row in overview if row["sports"] == list(BASKETBALL_OVERVIEW_IDS))
+        self.assertTrue(other["overview_ok"] and ball["overview_ok"])
+        self.assertEqual(other["interval_s"], OVERVIEW_PAUSE)
+        self.assertEqual(ball["interval_s"], BASKETBALL_OVERVIEW_PAUSE)
+        self.assertAlmostEqual(other["sleep_s"], OVERVIEW_PAUSE, delta=1)
+        self.assertAlmostEqual(ball["sleep_s"], BASKETBALL_OVERVIEW_PAUSE, delta=0.2)
+        self.assertTrue(sleeps)
 
     def test_collection_break_reconnects_without_closing_edge(self):
         source = GoldbetLiveSource(runner=lambda _source: None)
@@ -1340,6 +1347,7 @@ class IntervalTests(unittest.TestCase):
             def __init__(self):
                 self.urls = []
                 self.calls = 0
+                self.lock = threading.Lock()
 
             def goto(self, url):
                 self.urls.append(url)
@@ -1348,13 +1356,14 @@ class IntervalTests(unittest.TestCase):
                 self.urls.append("clear")
 
             def fetch_overviews(self, sport_ids):
-                self.calls += 1
-                if self.calls == 1:
+                with self.lock:
+                    self.calls += 1
+                    call = self.calls
+                if call == 1:
                     raise goldbet_live.GoldbetBlocked()
                 return [
-                    {"id": "1", "ok": True, "body": json.dumps({"leo": []})},
-                    {"id": "2", "ok": True, "body": json.dumps({"leo": []})},
-                    {"id": "5", "ok": True, "body": json.dumps({"leo": []})},
+                    {"id": str(sport_id), "ok": True, "body": json.dumps({"leo": []})}
+                    for sport_id in sport_ids
                 ]
 
             def fetch_details(self, jobs):
@@ -1368,7 +1377,7 @@ class IntervalTests(unittest.TestCase):
 
         with patch.object(goldbet_live, "log_timing", lambda row: None):
             run_session(source, session, sleep)
-        self.assertEqual(session.calls, 2)
+        self.assertGreaterEqual(session.calls, 2)
         self.assertEqual(session.urls, [HOME_URL, LIVE_URL, "clear", LIVE_URL])
         self.assertEqual(source._fail_gen, 0)
 
