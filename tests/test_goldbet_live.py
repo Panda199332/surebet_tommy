@@ -957,33 +957,41 @@ class SourceTests(unittest.TestCase):
 
     def test_collection_break_reconnects_without_closing_edge(self):
         source = GoldbetLiveSource(runner=lambda _source: None)
-        events = []
+        lock = threading.Lock()
+        sessions = []
 
         class Fake:
             def __init__(self, proxy, on_leo):
                 self.alive = True
+                self.runs = 0
+                self.events = []
+                with lock:
+                    sessions.append(self)
 
             def open(self):
-                events.append("open")
+                self.events.append("open")
 
             def process_alive(self):
                 return self.alive
 
             def reconnect(self):
-                events.append("reconnect")
+                self.events.append("reconnect")
 
             def drop_sockets(self):
-                events.append("drop")
+                self.events.append("drop")
 
             def close(self):
-                events.append("close")
+                self.events.append("close")
                 self.alive = False
 
-        def session_runner(current, session, sleep):
-            events.append("run")
-            if events.count("run") == 1:
+        def session_runner(current, session, sleep, sport_ids=None, loop_floor=None):
+            with lock:
+                session.runs += 1
+                ready = len(sessions) == 3 and all(item.runs >= 2 for item in sessions)
+            if session.runs == 1:
                 raise RuntimeError("cdp")
-            current._stop.set()
+            if ready:
+                current._stop.set()
 
         with (
             patch.object(goldbet_live, "CdpSession", Fake),
@@ -991,20 +999,33 @@ class SourceTests(unittest.TestCase):
             patch.object(goldbet_live, "REOPEN_PAUSE", 0),
         ):
             goldbet_live.run_browser(source)
-        self.assertEqual(events, ["open", "run", "drop", "reconnect", "run", "close"])
+        self.assertEqual(len(sessions), 3)
+        for session in sessions:
+            self.assertEqual(session.events[0], "open")
+            self.assertIn("reconnect", session.events)
+            self.assertEqual(session.events[-1], "close")
+            self.assertLess(session.events.index("reconnect"), session.events.index("close"))
 
     def test_dead_edge_is_opened_again_until_stop(self):
         source = GoldbetLiveSource(runner=lambda _source: None)
-        events = []
+        lock = threading.Lock()
+        sessions = []
+        state = {"failures": 0, "runs": 0}
 
         class Fake:
             def __init__(self, proxy, on_leo):
-                events.append("new")
                 self.alive = True
+                self.events = []
+                with lock:
+                    sessions.append(self)
 
             def open(self):
-                events.append("open")
-                if events.count("open") == 1:
+                self.events.append("open")
+                with lock:
+                    fail = state["failures"] == 0
+                    if fail:
+                        state["failures"] = 1
+                if fail:
                     self.alive = False
                     raise RuntimeError("edge exited")
 
@@ -1012,18 +1033,21 @@ class SourceTests(unittest.TestCase):
                 return self.alive
 
             def reconnect(self):
-                events.append("reconnect")
+                self.events.append("reconnect")
 
             def drop_sockets(self):
-                events.append("drop")
+                self.events.append("drop")
 
             def close(self):
-                events.append("close")
+                self.events.append("close")
                 self.alive = False
 
-        def session_runner(current, session, sleep):
-            events.append("run")
-            current._stop.set()
+        def session_runner(current, session, sleep, sport_ids=None, loop_floor=None):
+            with lock:
+                state["runs"] += 1
+                ready = state["failures"] == 1 and len(sessions) >= 4 and state["runs"] >= 3
+            if ready:
+                current._stop.set()
 
         with (
             patch.object(goldbet_live, "CdpSession", Fake),
@@ -1031,7 +1055,11 @@ class SourceTests(unittest.TestCase):
             patch.object(goldbet_live, "REOPEN_PAUSE", 0),
         ):
             goldbet_live.run_browser(source)
-        self.assertEqual(events, ["new", "open", "drop", "close", "new", "open", "run", "close"])
+        self.assertEqual(state["failures"], 1)
+        self.assertGreaterEqual(len(sessions), 4)
+        self.assertGreaterEqual(state["runs"], 3)
+        self.assertTrue(any(session.events[:2] == ["open", "drop"] for session in sessions))
+        self.assertTrue(all(session.events[-1] == "close" for session in sessions))
         self.assertEqual(REOPEN_PAUSE, 2)
 
 

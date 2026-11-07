@@ -341,13 +341,38 @@ def markets_to_items(container: object, event: LiveEvent) -> tuple[list[dict], l
     return _drop_tennis_collisions(found, event.sport), unknown
 
 
-def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
+def _sports_for_ids(sport_ids: tuple[int, ...]) -> set[str]:
+    return {
+        sport
+        for sport_id in sport_ids
+        if (sport := _SPORT_BY_SID.get(str(sport_id))) is not None
+    }
+
+
+def _edge_specs(source: "GoldbetLiveSource") -> tuple[tuple[tuple[int, ...], float], ...]:
+    specs = []
+    for sport, sport_id in (("Soccer", 1), ("Basketball", 2), ("Tennis", 5)):
+        if sport not in source.sports:
+            continue
+        floor = BASKETBALL_OVERVIEW_PAUSE if sport == "Basketball" else source.interval
+        specs.append(((sport_id,), floor))
+    return tuple(specs)
+
+
+def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[int, ...] | None = None, loop_floor: float | None = None) -> None:
     _step(session.goto, HOME_URL)
     if source.stopped():
         return
     while not source.stopped() and not _step(session.goto, LIVE_URL):
         source._stop.wait(1)
-    floor = source.interval
+    detail_sports = None if sport_ids is None else _sports_for_ids(tuple(sport_ids))
+    if sport_ids is None:
+        groups = (
+            (BASKETBALL_OVERVIEW_IDS, BASKETBALL_OVERVIEW_PAUSE),
+            (OTHER_OVERVIEW_IDS, source.interval),
+        )
+    else:
+        groups = ((tuple(sport_ids), source.interval if loop_floor is None else loop_floor),)
     done = threading.Event()
 
     def details() -> None:
@@ -356,7 +381,7 @@ def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
             jobs = 0
             detail_ok = True
             try:
-                jobs = source.refresh_missing_spreads(session)
+                jobs = source.refresh_missing_spreads(session, detail_sports)
             except GoldbetBlocked:
                 detail_ok = False
                 source.reopen_live(session)
@@ -415,19 +440,24 @@ def run_session(source: "GoldbetLiveSource", session, sleep) -> None:
             sleep(session, pause)
 
     thread = threading.Thread(target=details, name="goldbet-detail", daemon=True)
-    basketball = threading.Thread(
-        target=overview_loop,
-        args=(BASKETBALL_OVERVIEW_IDS, BASKETBALL_OVERVIEW_PAUSE),
-        name="goldbet-basketball",
-        daemon=True,
-    )
+    workers = [
+        threading.Thread(
+            target=overview_loop,
+            args=group,
+            name="goldbet-overview-" + "-".join(str(sport_id) for sport_id in group[0]),
+            daemon=True,
+        )
+        for group in groups[:-1]
+    ]
     thread.start()
-    basketball.start()
+    for worker in workers:
+        worker.start()
     try:
-        overview_loop(OTHER_OVERVIEW_IDS, floor)
+        overview_loop(*groups[-1])
     finally:
         done.set()
-        basketball.join(timeout=5)
+        for worker in workers:
+            worker.join(timeout=5)
         thread.join(timeout=5)
 
 
@@ -440,8 +470,10 @@ def _step(action, *args) -> bool:
         return False
 
 
-def run_browser(source: "GoldbetLiveSource") -> None:
-    """Keeps Edge until the scanner stops. If collection breaks, it leaves the process and reattaches."""
+def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...], loop_floor: float) -> None:
+    """One Edge process reads one sport until the scanner stops."""
+    sports = ",".join(sorted(_sports_for_ids(sport_ids)))
+    logger.info("goldbet edge start sports=%s", sports)
     session = None
     try:
         while not source.stopped():
@@ -454,7 +486,7 @@ def run_browser(source: "GoldbetLiveSource") -> None:
                     session.open()
                 else:
                     session.reconnect()
-                run_session(source, session, source.sleep_with_odds)
+                run_session(source, session, source.sleep_with_odds, sport_ids, loop_floor)
             except FileNotFoundError:
                 logger.warning("no edge found so goldbet live will not start")
                 source.mark_failed()
@@ -473,6 +505,24 @@ def run_browser(source: "GoldbetLiveSource") -> None:
     finally:
         if session is not None:
             session.close()
+
+
+def run_browser(source: "GoldbetLiveSource") -> None:
+    """Opens one Edge per sport. Each sport keeps its own page and request interval."""
+    specs = _edge_specs(source)
+    threads = [
+        threading.Thread(
+            target=_run_one_edge,
+            args=(source, sport_ids, loop_floor),
+            name="goldbet-edge-" + "-".join(str(sport_id) for sport_id in sport_ids),
+            daemon=True,
+        )
+        for sport_ids, loop_floor in specs
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 class ProxyAuthError(Exception):
@@ -1635,7 +1685,7 @@ class GoldbetLiveSource:
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._events: dict[str, LiveEvent] = {}
-        self._spread_cursor = 0
+        self._spread_cursor: dict[str, int] = {}
         self._items: list[dict] | None = None
         self._success_at: datetime | None = None
         self._generation = 0
@@ -1867,20 +1917,23 @@ class GoldbetLiveSource:
         self._remember_miss()
         return False
 
-    def refresh_missing_spreads(self, session) -> int:
+    def refresh_missing_spreads(self, session, sports: set[str] | None = None) -> int:
         now = self._now()
         with self._lock:
             matched = set(self._matched_ids)
             missing = [
                 event
                 for event in self._events.values()
-                if event.event_id in matched and _needs_detail(event, now)
+                if event.event_id in matched
+                and _needs_detail(event, now)
+                and (sports is None or event.sport in sports)
             ]
             if not missing:
                 return 0
-            start = self._spread_cursor % len(missing)
+            cursor_key = "*" if sports is None else ",".join(sorted(sports))
+            start = self._spread_cursor.get(cursor_key, 0) % len(missing)
             batch = [missing[(start + offset) % len(missing)] for offset in range(min(DETAIL_BATCH, len(missing)))]
-            self._spread_cursor = start + len(batch)
+            self._spread_cursor[cursor_key] = start + len(batch)
             seqs: dict[str, int] = {}
             for event in batch:
                 issued = self._detail_issued.get(event.event_id, 0) + 1
