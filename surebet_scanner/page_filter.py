@@ -19,6 +19,7 @@ from .models import (
     EUROPEAN_HANDICAP,
     GAME_SPREAD,
     HOME_TOTAL,
+    MONEYLINE,
     SET_SPREAD,
     SET_TOTAL,
     SPREAD,
@@ -43,8 +44,11 @@ PAGE_PERIODS = (
     "Set5",
 )
 MARKET_GROUPS = {
-    "ml": frozenset({"Moneyline", DRAW_NO_BET, *DC_CODES}),
-    "handicap": frozenset({SPREAD, SET_SPREAD, GAME_SPREAD, EUROPEAN_HANDICAP}),
+    "1x2": frozenset({MONEYLINE}),
+    "double_chance": frozenset(DC_CODES),
+    "european_handicap": frozenset({EUROPEAN_HANDICAP}),
+    "draw_no_bet": frozenset({DRAW_NO_BET}),
+    "handicap": frozenset({SPREAD, SET_SPREAD, GAME_SPREAD}),
     "total": frozenset({TOTAL, SET_TOTAL}),
     "team_total": frozenset({HOME_TOTAL, AWAY_TOTAL}),
 }

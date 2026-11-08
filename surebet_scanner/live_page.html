@@ -187,7 +187,10 @@
     </fieldset>
     <fieldset>
       <legend>Markets</legend>
-      <label><input type="checkbox" data-market="ml" checked> 1X2 &amp; Moneyline</label>
+      <label><input type="checkbox" data-market="1x2" checked> 1X2</label>
+      <label><input type="checkbox" data-market="double_chance" checked> Double Chance</label>
+      <label><input type="checkbox" data-market="european_handicap" checked> European Handicap</label>
+      <label><input type="checkbox" data-market="draw_no_bet" checked> Draw no bet</label>
       <label><input type="checkbox" data-market="handicap" checked> Handicap</label>
       <label><input type="checkbox" data-market="total" checked> Total</label>
       <label><input type="checkbox" data-market="team_total" checked> Team total</label>
@@ -205,10 +208,24 @@
 </main>
 <script>
 const GROUPS = {
-  ml: ["Moneyline", "DrawNoBet", "DC-01", "DC-02", "DC-03", "DC-04", "DC-05", "DC-06"],
-  handicap: ["Spread", "SetSpread", "GameSpread", "EuropeanHandicap"],
+  "1x2": ["Moneyline"],
+  double_chance: ["DC-01", "DC-02", "DC-03", "DC-04", "DC-05", "DC-06"],
+  european_handicap: ["EuropeanHandicap"],
+  draw_no_bet: ["DrawNoBet"],
+  handicap: ["Spread", "SetSpread", "GameSpread"],
   total: ["Total", "SetTotal"],
   team_total: ["HomeTotal", "AwayTotal"]
+};
+const MARKET_LABELS = {
+  Moneyline: "1X2",
+  DrawNoBet: "Draw no bet",
+  EuropeanHandicap: "European handicap",
+  "DC-01": "Double chance",
+  "DC-02": "Double chance",
+  "DC-03": "Double chance",
+  "DC-04": "Double chance",
+  "DC-05": "Double chance",
+  "DC-06": "Double chance"
 };
 const STORAGE = "surebet-live-filter";
 const form = document.getElementById("filters");
@@ -349,6 +366,18 @@ function legacySpec(state) {
   return specFromForm();
 }
 
+function migrateMarkets(spec, stored) {
+  if (!stored || !Array.isArray(stored.markets)) return;
+  const chosen = new Set(spec.markets);
+  if (chosen.delete("ml")) {
+    chosen.add("1x2");
+    chosen.add("double_chance");
+    chosen.add("draw_no_bet");
+  }
+  if (chosen.has("handicap")) chosen.add("european_handicap");
+  spec.markets = [...chosen];
+}
+
 function keepSavedTeamTotal(spec, stored) {
   const split = Boolean(stored && stored.teamTotalSplit);
   if (!split && spec.markets.includes("total") && !spec.markets.includes("team_total")) {
@@ -363,6 +392,7 @@ function normalize(row) {
   for (const key of ["books", "required", "sports", "periods", "markets"]) {
     spec[key] = Array.isArray(spec[key]) ? spec[key].slice() : DEFAULT_SPEC[key].slice();
   }
+  migrateMarkets(spec, stored);
   keepSavedTeamTotal(spec, stored);
   return {
     id: String(row && row.id || newId()),
@@ -480,7 +510,8 @@ function esc(text) {
 
 function marketLabel(item) {
   const line = item.line ? " " + item.line : "";
-  return item.period + " " + item.market + line;
+  const name = MARKET_LABELS[item.market] || item.market;
+  return item.period + " " + name + line;
 }
 
 function render(data) {
@@ -489,7 +520,7 @@ function render(data) {
   rows.sort((a, b) => Number(b.profit) - Number(a.profit));
   status.textContent = rows.length + " matched";
   if (!rows.length) {
-    list.innerHTML = '<p class="empty">No matched full-time prices.</p>';
+    list.innerHTML = '<p class="empty">No matched prices.</p>';
     return;
   }
   list.innerHTML = rows.map(item => {
