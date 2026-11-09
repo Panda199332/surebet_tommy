@@ -162,6 +162,9 @@ class Leg:
     home: str
     away: str
     goldbet: Optional[GoldbetPick] = None
+    line: Optional[str] = None
+    market: Optional[str] = None
+    period: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -178,6 +181,9 @@ class Surebet:
     profit: Decimal
     detected_at: datetime
     flags: tuple[str, ...]
+    kind: str = "surebet"
+    middle: Decimal = Decimal(0)
+    middle_size: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)

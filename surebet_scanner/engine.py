@@ -7,6 +7,7 @@ from decimal import Decimal
 from itertools import product
 
 from .config import Settings
+from .expand import collect_handicap_middles
 from .match import MatchedEvent
 from .models import (
     AWAY,
@@ -27,10 +28,12 @@ from .models import (
     Leg,
     Quote,
     Surebet,
+    line_token,
 )
 from .names import parse_score
 
 _ONE = Decimal(1)
+_TWO = Decimal(2)
 _SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
 _SOCCER_DC_PERIODS = _SOCCER_PERIODS
 _BASKET_TOTAL_PERIODS = frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"})
@@ -72,6 +75,15 @@ class SurebetEngine:
                 options = {side: _best(by_side[side]) for side in sides}
                 chosen = _choose(sides, options)
                 if chosen is None:
+                    continue
+                # A whole line pushes both legs and a quarter line splits both, so a
+                # two-way total needs a half line. Whole lines stay in _collect_middles.
+                # A three-way market like the European handicap never pushes.
+                if (
+                    sides == (OVER, UNDER)
+                    and chosen[0].line is not None
+                    and not _is_half_line(chosen[0].line)
+                ):
                     continue
                 implied = sum((_ONE / quote.odds) for quote in chosen)
                 profit = _ONE / implied - 1
@@ -124,6 +136,8 @@ class SurebetEngine:
                     detected_at=detected,
                     flags=flags,
                 )
+            _collect_middles(event, now, flags, self.settings, self.open, found, views)
+            collect_handicap_middles(event, now, flags, self.settings, self.open, found, views)
             if event.sport == "Soccer":
                 for period in ("FT", "1H", "2H"):
                     _collect_double_chance(event, period, now, flags, self.settings, self.open, found, views)
@@ -205,6 +219,136 @@ def _dc_surebet(event, identity, period, market, legs, profit, detected, flags) 
         detected_at=detected,
         flags=flags,
     )
+
+
+def _collect_middles(event, now, flags, settings, opened, found, views) -> None:
+    """Collect the pairs where the lower line is Over and the upper line is Under.
+
+    Each line is a whole or half line, so a leg is settled in one step. A half
+    line never pushes; a whole line pushes when the score equals it, and the
+    pushed stake is refunded while the other leg still pays. The two outer cases
+    are the lowest net, so their net is the profit ratio and the push and the
+    band only pay more. The reversed orientation loses twice and a quarter line
+    is split into two halves, so neither is admitted.
+    """
+    grouped: dict[tuple[str, str], dict[str, dict[Decimal, list[Quote]]]] = {}
+    for quote in event.quotes:
+        if quote.line is None or quote.side not in {OVER, UNDER}:
+            continue
+        if _required_sides(event.sport, quote.market, quote.period) != (OVER, UNDER):
+            continue
+        if now - quote.received_at > settings.max_leg_age:
+            continue
+        if not _is_single_line(quote.line):
+            continue
+        sides = grouped.setdefault((quote.period, quote.market), {})
+        sides.setdefault(quote.side, {}).setdefault(quote.line, []).append(quote)
+    for (period, market), sides in grouped.items():
+        over = sides.get(OVER)
+        under = sides.get(UNDER)
+        if not over or not under:
+            continue
+        for lower in sorted(over):
+            for upper in sorted(under):
+                if upper <= lower:
+                    continue
+                chosen = _middle_choice(_best(over[lower]), _best(under[upper]))
+                if chosen is None:
+                    continue
+                _middle_view(event, period, market, lower, upper, chosen, now, flags, settings, opened, found, views)
+
+
+def _middle_view(event, period, market, lower, upper, chosen, now, flags, settings, opened, found, views) -> None:
+    """A pushed leg only gets its stake back, so the two outer cases are the lowest."""
+    implied = _ONE / chosen[0].odds + _ONE / chosen[1].odds
+    profit = _ONE / implied - 1
+    middle = _TWO / implied - 1
+    size = upper - lower
+    line = f"{line_token(lower)}-{line_token(upper)}"
+    identity = f"{event.id}|{period}|{market}|{line}"
+    legs = (_middle_leg(chosen[0], implied), _middle_leg(chosen[1], implied))
+    views.append(
+        _middle_surebet(event, identity, period, market, line, legs, profit, now, flags, middle, size)
+    )
+    if implied >= 1 or profit < settings.min_profit:
+        return
+    previous = opened.get(identity)
+    detected = previous.detected_at if previous else now
+    found[identity] = _middle_surebet(
+        event, identity, period, market, line, legs, profit, detected, flags, middle, size
+    )
+
+
+def _middle_choice(over: list[Quote], under: list[Quote]) -> tuple[Quote, Quote] | None:
+    """Pick the highest profit pair whose legs come from different books."""
+    winner: tuple[Quote, Quote] | None = None
+    winner_implied: Decimal | None = None
+    for over_quote in over:
+        for under_quote in under:
+            if over_quote.book == under_quote.book:
+                continue
+            implied = _ONE / over_quote.odds + _ONE / under_quote.odds
+            if winner_implied is None or implied < winner_implied:
+                winner = (over_quote, under_quote)
+                winner_implied = implied
+    return winner
+
+
+def _middle_leg(quote: Quote, implied: Decimal) -> Leg:
+    return Leg(
+        book=quote.book,
+        side=quote.side,
+        odds=quote.odds,
+        stake=(_ONE / quote.odds) / implied,
+        received_at=quote.received_at,
+        source_event_id=quote.source_event_id,
+        home=quote.home,
+        away=quote.away,
+        goldbet=quote.goldbet,
+        line=line_token(quote.line),
+        market=quote.market,
+        period=quote.period,
+    )
+
+
+def _middle_surebet(
+    event, identity, period, market, line, legs, profit, detected, flags, middle, size
+) -> Surebet:
+    return Surebet(
+        id=identity,
+        sport=event.sport,
+        league=event.league,
+        home=event.home,
+        away=event.away,
+        period=period,
+        market=market,
+        line=line,
+        legs=legs,
+        profit=profit,
+        detected_at=detected,
+        flags=flags,
+        kind="middle",
+        middle=middle,
+        middle_size=size,
+    )
+
+
+def _is_half_line(line: Decimal) -> bool:
+    """A half line like 2.5 never pushes, so a same-line pair is settled either way."""
+    doubled = line * 2
+    return doubled == doubled.to_integral_value() and line % 1 != 0
+
+
+def _is_single_line(line: Decimal) -> bool:
+    """A whole or half line is settled in one step; a quarter line is split in two.
+
+    A half line like 2.5 never pushes. A whole line like 2 pushes when the score
+    equals it, and the pushed stake is refunded while the other leg still pays.
+    A quarter line like 2.25 is split into two halves and needs the half-win and
+    half-loss arithmetic, so it stays out.
+    """
+    doubled = line * 2
+    return doubled == doubled.to_integral_value()
 
 
 def _required_sides(sport: str, market: str, period: str) -> tuple[str, ...] | None:
