@@ -194,6 +194,7 @@
       <label><input type="checkbox" data-market="handicap" checked> Handicap</label>
       <label><input type="checkbox" data-market="total" checked> Total</label>
       <label><input type="checkbox" data-market="team_total" checked> Team total</label>
+      <label><input type="checkbox" data-market="cross_market" checked> Cross market</label>
     </fieldset>
     <fieldset>
       <legend>Lines</legend>
@@ -214,7 +215,8 @@ const GROUPS = {
   draw_no_bet: ["DrawNoBet"],
   handicap: ["Spread", "SetSpread", "GameSpread"],
   total: ["Total", "SetTotal"],
-  team_total: ["HomeTotal", "AwayTotal"]
+  team_total: ["HomeTotal", "AwayTotal"],
+  cross_market: ["CrossMarket"]
 };
 const MARKET_LABELS = {
   Moneyline: "1X2",
@@ -375,6 +377,7 @@ function migrateMarkets(spec, stored) {
     chosen.add("draw_no_bet");
   }
   if (chosen.has("handicap")) chosen.add("european_handicap");
+  if (chosen.has("european_handicap")) chosen.add("cross_market");
   spec.markets = [...chosen];
 }
 

@@ -51,6 +51,7 @@ MARKET_GROUPS = {
     "handicap": frozenset({SPREAD, SET_SPREAD, GAME_SPREAD}),
     "total": frozenset({TOTAL, SET_TOTAL}),
     "team_total": frozenset({HOME_TOTAL, AWAY_TOTAL}),
+    "cross_market": frozenset({"CrossMarket"}),
 }
 _LINE_GROUPS = frozenset({"handicap", "total", "team_total"})
 _LINE_MARKETS = frozenset().union(*(MARKET_GROUPS[name] for name in _LINE_GROUPS))
