@@ -589,13 +589,13 @@ class EngineTests(unittest.TestCase):
         blocked = [
             matched(
                 [
-                    leg(period="1H", market="Total", line=Decimal("1.5"), side=OVER, odds=Decimal("2.10")),
+                    leg(period="1H", market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.10")),
                     leg(
                         book="pinnacle",
                         source_event_id="2",
                         period="1H",
                         market="Total",
-                        line=Decimal("2.5"),
+                        line=Decimal("1.5"),
                         side=UNDER,
                         odds=Decimal("2.10"),
                     ),
@@ -684,13 +684,13 @@ class EngineTests(unittest.TestCase):
             ),
             matched(
                 [
-                    leg(period="Q3", market="Total", line=Decimal("40.5"), side=OVER, odds=Decimal("2.10")),
+                    leg(period="Q3", market="Total", line=Decimal("41.5"), side=OVER, odds=Decimal("2.10")),
                     leg(
                         book="pinnacle",
                         source_event_id="2",
                         period="Q3",
                         market="Total",
-                        line=Decimal("41.5"),
+                        line=Decimal("40.5"),
                         side=UNDER,
                         odds=Decimal("2.10"),
                     ),
@@ -748,6 +748,275 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(flat.opened, ())
         self.assertEqual(len(flat.compares), 1)
         self.assertLess(flat.compares[0].profit, 0)
+
+    def test_middle_opens_when_the_under_line_is_above_the_over_line(self):
+        result = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.10")),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("3.5"),
+                            side=UNDER,
+                            odds=Decimal("2.10"),
+                            source_event_id="2",
+                        ),
+                    ]
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(result.compared, 0)
+        self.assertEqual(len(result.compares), 1)
+        self.assertEqual(len(result.opened), 1)
+        middle = result.opened[0]
+        self.assertEqual(middle.kind, "middle")
+        self.assertEqual(middle.period, "FT")
+        self.assertEqual(middle.market, "Total")
+        self.assertEqual(middle.line, "2.5-3.5")
+        implied = Decimal(1) / Decimal("2.10") + Decimal(1) / Decimal("2.10")
+        self.assertEqual(middle.profit, Decimal(1) / implied - 1)
+        self.assertEqual(middle.middle, Decimal(2) / implied - 1)
+        self.assertEqual(middle.middle_size, Decimal("1"))
+        self.assertEqual([(leg.book, leg.side) for leg in middle.legs], [("goldbet", OVER), ("pinnacle", UNDER)])
+        self.assertEqual([leg.line for leg in middle.legs], ["2.5", "3.5"])
+        self.assertAlmostEqual(float(sum(leg.stake for leg in middle.legs)), 1.0, places=9)
+        self.assertEqual(result.compares[0].kind, "middle")
+        self.assertEqual(result.compares[0].detected_at, NOW)
+
+    def test_middle_requires_the_under_line_above_the_over_line(self):
+        for upper, lower in ((Decimal("3.5"), Decimal("2.5")), (Decimal("4"), Decimal("2"))):
+            hole = [
+                q(market="Total", line=upper, side=OVER, odds=Decimal("2.10")),
+                q(
+                    book="pinnacle",
+                    market="Total",
+                    line=lower,
+                    side=UNDER,
+                    odds=Decimal("2.10"),
+                    source_event_id="2",
+                ),
+            ]
+            blocked = SurebetEngine(Settings()).update([event(hole)], NOW)
+            self.assertEqual(blocked.opened, (), msg=f"{upper} {lower}")
+            self.assertEqual(blocked.compares, (), msg=f"{upper} {lower}")
+
+        same = [
+            q(market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.10")),
+            q(
+                book="pinnacle",
+                market="Total",
+                line=Decimal("2.5"),
+                side=UNDER,
+                odds=Decimal("2.10"),
+                source_event_id="2",
+            ),
+        ]
+        paired = SurebetEngine(Settings()).update([event(same)], NOW)
+        self.assertEqual([item.kind for item in paired.opened], ["surebet"])
+        self.assertEqual(paired.opened[0].line, "2.5")
+
+    def test_middle_requires_two_books(self):
+        one_book = [
+            q(market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.10")),
+            q(market="Total", line=Decimal("3.5"), side=UNDER, odds=Decimal("2.10")),
+            q(book="pinnacle", market="Moneyline", side=HOME, odds=Decimal("2.10"), source_event_id="2"),
+        ]
+        result = SurebetEngine(Settings()).update([event(one_book)], NOW)
+        self.assertEqual(result.opened, ())
+        self.assertEqual(result.compares, ())
+
+    def test_middle_accepts_integer_lines_and_the_push_refunds(self):
+        result = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(market="Total", line=Decimal("2"), side=OVER, odds=Decimal("2.10")),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("4"),
+                            side=UNDER,
+                            odds=Decimal("2.10"),
+                            source_event_id="2",
+                        ),
+                    ]
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(len(result.opened), 1)
+        middle = result.opened[0]
+        self.assertEqual(middle.kind, "middle")
+        self.assertEqual(middle.line, "2-4")
+        self.assertEqual([leg.line for leg in middle.legs], ["2", "4"])
+        implied = Decimal(1) / Decimal("2.10") + Decimal(1) / Decimal("2.10")
+        self.assertEqual(middle.profit, Decimal(1) / implied - 1)
+        self.assertEqual(middle.middle, Decimal(2) / implied - 1)
+        self.assertEqual(middle.middle_size, Decimal("2"))
+
+        over = next(leg for leg in middle.legs if leg.side == OVER)
+        under = next(leg for leg in middle.legs if leg.side == UNDER)
+        over_win = over.stake * (over.odds - 1)
+        under_win = under.stake * (under.odds - 1)
+        nets = {
+            "below": under_win - over.stake,
+            "over_pushes": under_win,
+            "band": over_win + under_win,
+            "under_pushes": over_win,
+            "above": over_win - under.stake,
+        }
+        self.assertEqual(min(nets.values()), middle.profit)
+        self.assertGreater(nets["over_pushes"], middle.profit)
+        self.assertGreater(nets["under_pushes"], middle.profit)
+        self.assertGreater(nets["band"], middle.profit)
+
+    def test_middle_rejects_quarter_lines(self):
+        for lower, upper in ((Decimal("2.25"), Decimal("3.75")), (Decimal("2.75"), Decimal("4.25"))):
+            result = SurebetEngine(Settings()).update(
+                [
+                    event(
+                        [
+                            q(market="Total", line=lower, side=OVER, odds=Decimal("2.10")),
+                            q(
+                                book="pinnacle",
+                                market="Total",
+                                line=upper,
+                                side=UNDER,
+                                odds=Decimal("2.10"),
+                                source_event_id="2",
+                            ),
+                        ]
+                    )
+                ],
+                NOW,
+            )
+            self.assertEqual(result.opened, (), msg=f"{lower} {upper}")
+            self.assertEqual(result.compares, (), msg=f"{lower} {upper}")
+
+    def test_same_line_non_half_line_is_not_a_surebet(self):
+        for line in (Decimal("2"), Decimal("2.25")):
+            rows = [
+                q(market="Total", line=line, side=OVER, odds=Decimal("2.10")),
+                q(
+                    book="pinnacle",
+                    market="Total",
+                    line=line,
+                    side=UNDER,
+                    odds=Decimal("2.10"),
+                    source_event_id="2",
+                ),
+            ]
+            result = SurebetEngine(Settings()).update([event(rows)], NOW)
+            self.assertEqual(result.opened, (), msg=f"{line}")
+            self.assertEqual(result.compares, (), msg=f"{line}")
+            self.assertEqual(result.compared, 1, msg=f"{line}")
+
+        half = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.10")),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("2.5"),
+                            side=UNDER,
+                            odds=Decimal("2.10"),
+                            source_event_id="2",
+                        ),
+                    ]
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual([item.kind for item in half.opened], ["surebet"])
+        self.assertEqual(half.opened[0].line, "2.5")
+
+    def test_three_way_whole_line_still_opens(self):
+        rows = [
+            q(sport="Soccer", market="EuropeanHandicap", line=Decimal("-1"), side=HOME, odds=Decimal("3.10"), score="0-0"),
+            q(
+                book="pinnacle",
+                sport="Soccer",
+                market="EuropeanHandicap",
+                line=Decimal("-1"),
+                side=DRAW,
+                odds=Decimal("3.10"),
+                source_event_id="2",
+                score="0-0",
+            ),
+            q(
+                book="betfair",
+                sport="Soccer",
+                market="EuropeanHandicap",
+                line=Decimal("-1"),
+                side=AWAY,
+                odds=Decimal("3.10"),
+                source_event_id="3",
+                score="0-0",
+            ),
+        ]
+        result = SurebetEngine(Settings()).update([event(rows, sport="Soccer")], NOW)
+        self.assertEqual([item.kind for item in result.opened], ["surebet"])
+        self.assertEqual(result.opened[0].line, "-1")
+        self.assertEqual(result.compared, 1)
+
+    def test_middle_stays_open_and_closes_when_the_pair_disappears(self):
+        engine = SurebetEngine(Settings())
+        first = engine.update(
+            [
+                event(
+                    [
+                        q(market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.10")),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("3.5"),
+                            side=UNDER,
+                            odds=Decimal("2.10"),
+                            source_event_id="2",
+                        ),
+                    ]
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(len(first.opened), 1)
+        self.assertEqual(first.opened[0].detected_at, NOW)
+
+        later = NOW + timedelta(seconds=1)
+        second = engine.update(
+            [
+                event(
+                    [
+                        q(market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.06"), received_at=later),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("3.5"),
+                            side=UNDER,
+                            odds=Decimal("2.14"),
+                            received_at=later,
+                            source_event_id="2",
+                        ),
+                    ]
+                )
+            ],
+            later,
+        )
+        self.assertEqual(len(second.opened), 1)
+        self.assertEqual(second.opened[0].detected_at, NOW)
+        self.assertEqual(second.closed, ())
+
+        third = engine.update(
+            [event([q(market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.10"))])],
+            later,
+        )
+        self.assertEqual(third.opened, ())
+        self.assertEqual([item.id for item in third.closed], [first.opened[0].id])
 
     def test_soccer_1x2_opens_when_all_three_sides_match(self):
         result = self.engine.update(

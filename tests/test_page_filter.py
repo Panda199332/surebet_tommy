@@ -9,7 +9,7 @@ from surebet_scanner.web import latency_records, snapshot, tips
 NOW = datetime(2026, 10, 22, 8, 0, tzinfo=timezone.utc)
 
 
-def leg(book, odds, side=HOME):
+def leg(book, odds, side=HOME, line=None):
     return Leg(
         book=book,
         side=side,
@@ -19,6 +19,7 @@ def leg(book, odds, side=HOME):
         source_event_id="1",
         home="Home",
         away="Away",
+        line=line,
     )
 
 
@@ -58,6 +59,13 @@ class PageFilterTests(unittest.TestCase):
         self.assertTrue(keep(half, LiveFilter(hide_integer=True, hide_quarter=True), NOW))
         money = surebet(market="Moneyline", line="")
         self.assertTrue(keep(money, LiveFilter(hide_integer=True, hide_quarter=True), NOW))
+
+    def test_middle_keeps_the_line_filters_off(self):
+        whole = surebet(kind="middle", line="2-4", middle=Decimal("1.10"), middle_size=Decimal("2"))
+        self.assertTrue(keep(whole, LiveFilter(hide_integer=True), NOW))
+        self.assertTrue(keep(whole, LiveFilter(hide_quarter=True), NOW))
+        half = surebet(kind="middle", line="2.5-3.5", middle=Decimal("1.10"), middle_size=Decimal("1"))
+        self.assertTrue(keep(half, LiveFilter(hide_integer=True, hide_quarter=True), NOW))
 
     def test_required_book_must_be_a_leg(self):
         item = surebet()
@@ -196,6 +204,19 @@ class PageFilterTests(unittest.TestCase):
         )
         zeroed = {row["side"]: row["line"] for row in snapshot((zero,), now=NOW)["surebets"][0]["legs"]}
         self.assertEqual(zeroed, {HOME: "0", AWAY: "0"})
+
+    def test_middle_payload_shows_its_kind_and_each_leg_line(self):
+        middle = surebet(
+            kind="middle",
+            line="2.5-3.5",
+            legs=(leg("goldbet", "2.10", OVER, "2.5"), leg("pinnacle", "2.10", UNDER, "3.5")),
+        )
+        row = snapshot((middle,), now=NOW)["surebets"][0]
+        self.assertEqual(row["kind"], "middle")
+        self.assertEqual(row["line"], "2.5-3.5")
+        shown = {leg["side"]: leg["line"] for leg in row["legs"]}
+        self.assertEqual(shown, {OVER: "2.5", UNDER: "3.5"})
+        self.assertEqual(snapshot((surebet(),), now=NOW)["surebets"][0]["kind"], "surebet")
 
     def test_page_lag_is_paint_time_minus_each_fetch(self):
         gold_at = NOW
