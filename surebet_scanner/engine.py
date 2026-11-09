@@ -1,4 +1,4 @@
-"""Sums implied probability using the best odds per side."""
+"""Sums implied probability using each book's best odds per side."""
 
 from __future__ import annotations
 
@@ -226,25 +226,27 @@ def _required_sides(sport: str, market: str, period: str) -> tuple[str, ...] | N
 
 
 def _best(quotes: list[Quote]) -> list[Quote]:
-    best_odds = max(quote.odds for quote in quotes)
+    """Keep each book's best quote so cross-book combinations stay possible."""
     chosen: dict[str, Quote] = {}
     for quote in quotes:
-        if quote.odds == best_odds and quote.book not in chosen:
+        current = chosen.get(quote.book)
+        if current is None or quote.odds > current.odds:
             chosen[quote.book] = quote
     return list(chosen.values())
 
 
 def _choose(sides: tuple[str, ...], options: dict[str, list[Quote]]) -> tuple[Quote, ...] | None:
-    winner: tuple[tuple[str, ...], tuple[Quote, ...]] | None = None
+    """Pick the highest profit combination whose legs come from two or more books."""
+    winner: tuple[Quote, ...] | None = None
+    winner_implied: Decimal | None = None
     for combo in product(*(options[side] for side in sides)):
-        books = tuple(sorted({quote.book for quote in combo}))
-        if len(books) < 2:
+        if len({quote.book for quote in combo}) < 2:
             continue
-        if winner is None or books < winner[0]:
-            winner = (books, combo)
-    if winner is None:
-        return None
-    return winner[1]
+        implied = sum((_ONE / quote.odds) for quote in combo)
+        if winner_implied is None or implied < winner_implied:
+            winner = combo
+            winner_implied = implied
+    return winner
 
 
 def _score_gate(event: MatchedEvent, require_score: bool) -> tuple[bool, tuple[str, ...]]:

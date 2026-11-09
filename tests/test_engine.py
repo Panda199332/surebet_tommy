@@ -168,6 +168,92 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(lines.opened, ())
         self.assertEqual(lines.compared, 0)
 
+    def test_best_odds_are_taken_per_book_not_per_side(self):
+        result = self.engine.update(
+            [
+                event(
+                    [
+                        q(market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.10")),
+                        q(market="Total", line=Decimal("2.5"), side=UNDER, odds=Decimal("2.10")),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("2.5"),
+                            side=OVER,
+                            odds=Decimal("2.09"),
+                            source_event_id="2",
+                        ),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("2.5"),
+                            side=UNDER,
+                            odds=Decimal("2.09"),
+                            source_event_id="2",
+                        ),
+                    ]
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(result.compared, 1)
+        self.assertEqual(len(result.opened), 1)
+        sure = result.opened[0]
+        implied = Decimal(1) / Decimal("2.10") + Decimal(1) / Decimal("2.09")
+        self.assertEqual(sure.profit, Decimal(1) / implied - 1)
+        self.assertEqual({leg.book for leg in sure.legs}, {"goldbet", "pinnacle"})
+        legs = {leg.book: leg for leg in sure.legs}
+        self.assertEqual(legs["goldbet"].side, OVER)
+        self.assertEqual(legs["goldbet"].odds, Decimal("2.10"))
+        self.assertEqual(legs["pinnacle"].side, UNDER)
+        self.assertEqual(legs["pinnacle"].odds, Decimal("2.09"))
+
+    def test_highest_profit_combination_is_chosen(self):
+        result = self.engine.update(
+            [
+                event(
+                    [
+                        q(market="Total", line=Decimal("2.5"), side=OVER, odds=Decimal("2.00")),
+                        q(
+                            book="pinnacle",
+                            market="Total",
+                            line=Decimal("2.5"),
+                            side=UNDER,
+                            odds=Decimal("2.20"),
+                            source_event_id="2",
+                        ),
+                        q(
+                            book="soft",
+                            market="Total",
+                            line=Decimal("2.5"),
+                            side=OVER,
+                            odds=Decimal("2.10"),
+                            source_event_id="3",
+                        ),
+                        q(
+                            book="soft",
+                            market="Total",
+                            line=Decimal("2.5"),
+                            side=UNDER,
+                            odds=Decimal("2.10"),
+                            source_event_id="3",
+                        ),
+                    ]
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(len(result.opened), 1)
+        sure = result.opened[0]
+        self.assertEqual({leg.book for leg in sure.legs}, {"soft", "pinnacle"})
+        legs = {leg.book: leg for leg in sure.legs}
+        self.assertEqual(legs["soft"].side, OVER)
+        self.assertEqual(legs["soft"].odds, Decimal("2.10"))
+        self.assertEqual(legs["pinnacle"].side, UNDER)
+        self.assertEqual(legs["pinnacle"].odds, Decimal("2.20"))
+        implied = Decimal(1) / Decimal("2.10") + Decimal(1) / Decimal("2.20")
+        self.assertEqual(sure.profit, Decimal(1) / implied - 1)
+
     def test_only_full_time_moneyline_opens(self):
         opened = self.engine.update(
             [
