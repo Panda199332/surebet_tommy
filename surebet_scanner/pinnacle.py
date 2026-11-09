@@ -547,8 +547,11 @@ def _matchup_period_name(sport: str, kind: str, value: object) -> str | None:
         if kind in {"moneyline", "total", "spread"}:
             return period
         return None
-    if sport == "Soccer" and number == 1 and kind in {"moneyline", "total", "team_total", "double", "spread", "dnb"}:
-        return "1H"
+    if sport == "Soccer" and kind in {"moneyline", "total", "team_total", "double", "spread", "dnb"}:
+        if number == 1:
+            return "1H"
+        if number == 2:
+            return "2H"
     if sport == "Tennis" and kind == "moneyline" and 1 <= number <= 5:
         return f"Set{number}"
     if sport == "Tennis" and kind == "total" and 1 <= number <= 5:

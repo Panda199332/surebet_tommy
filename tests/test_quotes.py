@@ -6,7 +6,7 @@ from pathlib import Path
 
 from surebet_scanner.goldbet import parse_goldbet
 from surebet_scanner.models import GAME_SPREAD, HOME, AWAY, SET_SPREAD, SPREAD
-from surebet_scanner.pinnacle import parse_pinnacle
+from surebet_scanner.pinnacle import _matchup_period_name, parse_pinnacle
 
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
@@ -386,6 +386,56 @@ class QuoteTests(unittest.TestCase):
         self.assertTrue(
             all(quote.score == "1-0" and quote.home == "Emilio Camacho" and quote.source_event_id == "10" for quote in tennis.quotes)
         )
+
+    def test_soccer_second_half_matchup_markets_keep_the_2h_period(self):
+        self.assertEqual(_matchup_period_name("Soccer", "total", 2), "2H")
+        self.assertEqual(_matchup_period_name("Soccer", "moneyline", 2), "2H")
+        self.assertEqual(_matchup_period_name("Soccer", "total", 1), "1H")
+        self.assertIsNone(_matchup_period_name("Soccer", "total", 3))
+
+        parsed = parse_pinnacle(
+            {
+                "events": [
+                    {
+                        "id": 40,
+                        "type": "matchup",
+                        "participants": [
+                            {"name": "Home", "alignment": "home", "state": {"score": 1}},
+                            {"name": "Away", "alignment": "away", "state": {"score": 0}},
+                        ],
+                        "markets": [
+                            {
+                                "type": "total",
+                                "period": 2,
+                                "status": "open",
+                                "key": "s;2;ou;1.5",
+                                "prices": [
+                                    {"designation": "over", "price": -110, "points": 1.5},
+                                    {"designation": "under", "price": -110, "points": 1.5},
+                                ],
+                            },
+                            {
+                                "type": "moneyline",
+                                "period": 2,
+                                "status": "open",
+                                "key": "s;2;m",
+                                "prices": [
+                                    {"designation": "home", "price": 100},
+                                    {"designation": "away", "price": -120},
+                                ],
+                            },
+                        ],
+                    }
+                ]
+            },
+            "Soccer",
+            NOW,
+        )
+        found = {(quote.period, quote.market, quote.side) for quote in parsed.quotes}
+        self.assertIn(("2H", "Total", "Over"), found)
+        self.assertIn(("2H", "Total", "Under"), found)
+        self.assertIn(("2H", "Moneyline", "Home"), found)
+        self.assertIn(("2H", "Moneyline", "Away"), found)
 
     def test_basketball_live_periods_map_halves_quarters_and_full_time_team_totals(self):
         def prices(points):
