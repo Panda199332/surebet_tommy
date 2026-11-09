@@ -7,7 +7,7 @@ from decimal import Decimal
 from itertools import product
 
 from .config import Settings
-from .expand import collect_handicap_middles
+from .expand import collect_cross_market, collect_handicap_middles
 from .match import MatchedEvent
 from .models import (
     AWAY,
@@ -138,6 +138,7 @@ class SurebetEngine:
                 )
             _collect_middles(event, now, flags, self.settings, self.open, found, views)
             collect_handicap_middles(event, now, flags, self.settings, self.open, found, views)
+            collect_cross_market(event, now, flags, self.settings, self.open, found, views)
             if event.sport == "Soccer":
                 for period in ("FT", "1H", "2H"):
                     _collect_double_chance(event, period, now, flags, self.settings, self.open, found, views)

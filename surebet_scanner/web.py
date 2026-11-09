@@ -57,6 +57,7 @@ def _item(item: Surebet) -> dict:
         "kind": item.kind,
         "middle": format(item.middle, "f"),
         "middle_size": format(item.middle_size, "f"),
+        "structure": item.structure,
         "legs": [_leg(item, leg) for leg in item.legs],
     }
 

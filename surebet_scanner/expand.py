@@ -17,10 +17,17 @@ from decimal import Decimal
 
 from .models import (
     AWAY,
+    DOUBLE_CHANCE,
+    DRAW,
+    EUROPEAN_HANDICAP,
     GAME_SPREAD,
     HOME,
+    MONEYLINE,
+    ONE_TWO,
+    ONE_X,
     SET_SPREAD,
     SPREAD,
+    X_TWO,
     Leg,
     Quote,
     Surebet,
@@ -240,3 +247,168 @@ def collect_handicap_middles(event, now, flags, settings, opened, found, views) 
                     found,
                     views,
                 )
+
+
+
+# --- Cross-market: Soccer 1X2, double chance and European handicap -----------
+#
+# Two legs from different markets settle on the same home margin (home goals
+# minus away goals) of one period. Every rule below is authored here, never read
+# from a feed. A European handicap leg with home key h wins Home when
+# margin + h > 0, Draw when it is 0 and Away when it is below 0. The away leg
+# shows the opposite sign of the key. Draw no bet refunds on a draw, and that
+# push is not verified, so it stays out. 1X2 with double chance is the DC-01..06
+# path in the engine, so that pair is skipped here.
+CROSS_MARKET = "CrossMarket"
+_CROSS_PERIODS = frozenset({"FT", "1H", "2H"})
+_CROSS_MARKETS = frozenset({MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP})
+
+
+def _cross_wins(quote: Quote, margin: int) -> bool | None:
+    """True or False when the settlement is verified, None when it is not."""
+    side = quote.side
+    if quote.market == MONEYLINE:
+        if side == HOME:
+            return margin > 0
+        if side == DRAW:
+            return margin == 0
+        if side == AWAY:
+            return margin < 0
+    elif quote.market == DOUBLE_CHANCE:
+        if side == ONE_X:
+            return margin >= 0
+        if side == X_TWO:
+            return margin <= 0
+        if side == ONE_TWO:
+            return margin != 0
+    elif quote.market == EUROPEAN_HANDICAP and quote.line is not None:
+        if not _is_whole_line(quote.line):
+            return None
+        shifted = margin + quote.line
+        if side == HOME:
+            return shifted > 0
+        if side == DRAW:
+            return shifted == 0
+        if side == AWAY:
+            return shifted < 0
+    return None
+
+
+def _cross_token(quote: Quote) -> str:
+    """The line the leg is bet on: the key for home and draw, the opposite for away."""
+    if quote.market != EUROPEAN_HANDICAP or quote.line is None:
+        return ""
+    return line_token(_away_line(quote.line) if quote.side == AWAY else quote.line)
+
+
+def _cross_name(quote: Quote) -> str:
+    token = _cross_token(quote)
+    return f"{quote.market}:{quote.side}" + (f" {token}" if token else "")
+
+
+def _cross_leg(quote: Quote, implied: Decimal) -> Leg:
+    return Leg(
+        book=quote.book,
+        side=quote.side,
+        odds=quote.odds,
+        stake=(_ONE / quote.odds) / implied,
+        received_at=quote.received_at,
+        source_event_id=quote.source_event_id,
+        home=quote.home,
+        away=quote.away,
+        goldbet=quote.goldbet,
+        line=_cross_token(quote),
+        market=quote.market,
+        period=quote.period,
+    )
+
+
+def _cross_surebet(event, identity, period, line, legs, profit, detected, flags, middle, size, structure):
+    return Surebet(
+        id=identity,
+        sport=event.sport,
+        league=event.league,
+        home=event.home,
+        away=event.away,
+        period=period,
+        market=CROSS_MARKET,
+        line=line,
+        legs=legs,
+        profit=profit,
+        detected_at=detected,
+        flags=flags,
+        kind="surebet",
+        middle=middle,
+        middle_size=size,
+        structure=structure,
+    )
+
+
+def _cross_view(event, period, chosen, now, flags, settings, opened, found, views) -> None:
+    first, second = chosen
+    implied = _ONE / first.odds + _ONE / second.odds
+    stakes = ((_ONE / first.odds) / implied, (_ONE / second.odds) / implied)
+    reach = int(max(abs(first.line or 0), abs(second.line or 0))) + 3
+    nets = []
+    both = []
+    for margin in range(-reach, reach + 1):
+        wins = (_cross_wins(first, margin), _cross_wins(second, margin))
+        if wins[0] is None or wins[1] is None:
+            return
+        if not any(wins):
+            # A margin where both legs lose is not a surebet.
+            return
+        paid = sum(
+            (stake * quote.odds for stake, quote, hit in zip(stakes, chosen, wins) if hit),
+            Decimal(0),
+        )
+        nets.append(paid - _ONE)
+        if all(wins):
+            both.append(paid - _ONE)
+    profit = min(nets)
+    middle = max(both) if both else Decimal(0)
+    size = Decimal(len(both))
+    structure = "win+win" if both else "win+lose"
+    line = f"{_cross_name(first)} + {_cross_name(second)}"
+    identity = f"{event.id}|{period}|{CROSS_MARKET}|{line}"
+    legs = (_cross_leg(first, implied), _cross_leg(second, implied))
+    views.append(
+        _cross_surebet(event, identity, period, line, legs, profit, now, flags, middle, size, structure)
+    )
+    if profit <= 0 or profit < settings.min_profit:
+        return
+    previous = opened.get(identity)
+    detected = previous.detected_at if previous else now
+    found[identity] = _cross_surebet(
+        event, identity, period, line, legs, profit, detected, flags, middle, size, structure
+    )
+
+
+def collect_cross_market(event, now, flags, settings, opened, found, views) -> None:
+    """Collect Soccer pairs from two different markets that cover every margin."""
+    if event.sport != "Soccer":
+        return
+    groups: dict[tuple, list[Quote]] = {}
+    for quote in event.quotes:
+        if quote.period not in _CROSS_PERIODS or quote.market not in _CROSS_MARKETS:
+            continue
+        if now - quote.received_at > settings.max_leg_age:
+            continue
+        if _cross_wins(quote, 0) is None:
+            continue
+        groups.setdefault((quote.period, quote.market, quote.side, quote.line), []).append(quote)
+    keys = sorted(
+        groups,
+        key=lambda key: (key[0], key[1], key[2], key[3] if key[3] is not None else Decimal(0)),
+    )
+    for index, left in enumerate(keys):
+        for right in keys[index + 1 :]:
+            if left[0] != right[0] or left[1] == right[1]:
+                continue
+            if {left[1], right[1]} == {MONEYLINE, DOUBLE_CHANCE}:
+                continue
+            chosen = _best_handicap(groups[left], groups[right])
+            if chosen is None:
+                continue
+            _cross_view(event, left[0], chosen, now, flags, settings, opened, found, views)
+

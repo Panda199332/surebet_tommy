@@ -184,6 +184,7 @@ class Surebet:
     kind: str = "surebet"
     middle: Decimal = Decimal(0)
     middle_size: Decimal = Decimal(0)
+    structure: str = ""
 
 
 @dataclass(frozen=True)
