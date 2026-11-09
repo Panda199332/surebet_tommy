@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .models import AWAY, GAME_SPREAD, SET_SPREAD, SPREAD, Surebet
+from .models import AWAY, EUROPEAN_HANDICAP, GAME_SPREAD, SET_SPREAD, SPREAD, Surebet
 from .page_filter import keep_any, parse_filter_specs
 
 logger = logging.getLogger("surebet")
@@ -74,7 +74,7 @@ def _leg(item: Surebet, leg) -> dict:
 
 def _leg_line(market: str, line: str, side: str) -> str:
     """The handicap key is the home line. An away pick is the opposite sign."""
-    if market in {SPREAD, SET_SPREAD, GAME_SPREAD} and side == AWAY and line:
+    if market in {SPREAD, SET_SPREAD, GAME_SPREAD, EUROPEAN_HANDICAP} and side == AWAY and line:
         return _opposite_line(line)
     return line
 

@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from surebet_scanner.models import AWAY, HOME, OVER, UNDER, Leg, Surebet
+from surebet_scanner.models import AWAY, DRAW, HOME, OVER, UNDER, Leg, Surebet
 from surebet_scanner.page_filter import LiveFilter, fraction_digits, keep, keep_any, parse_filter_specs
 from surebet_scanner.web import latency_records, snapshot, tips
 
@@ -165,6 +165,37 @@ class PageFilterTests(unittest.TestCase):
 
         total = {row["side"]: row["line"] for row in snapshot((surebet(),), now=NOW)["surebets"][0]["legs"]}
         self.assertEqual(total, {OVER: "2.5", UNDER: "2.5"})
+
+    def test_european_handicap_away_leg_shows_the_opposite_line(self):
+        item = surebet(
+            market="EuropeanHandicap",
+            line="-1.5",
+            legs=(
+                leg("goldbet", "1.90", HOME),
+                leg("pinnacle", "2.10", DRAW),
+                leg("goldbet", "2.20", AWAY),
+            ),
+        )
+        body = snapshot((item,), now=NOW)
+        shown = {row["side"]: row["line"] for row in body["surebets"][0]["legs"]}
+        self.assertEqual(shown, {HOME: "-1.5", DRAW: "-1.5", AWAY: "1.5"})
+        self.assertEqual(body["surebets"][0]["line"], "-1.5")
+
+        positive = surebet(
+            market="EuropeanHandicap",
+            line="1.5",
+            legs=(leg("goldbet", "1.90", HOME), leg("pinnacle", "2.10", AWAY)),
+        )
+        flipped = {row["side"]: row["line"] for row in snapshot((positive,), now=NOW)["surebets"][0]["legs"]}
+        self.assertEqual(flipped, {HOME: "1.5", AWAY: "-1.5"})
+
+        zero = surebet(
+            market="EuropeanHandicap",
+            line="0",
+            legs=(leg("goldbet", "1.90", HOME), leg("pinnacle", "2.10", AWAY)),
+        )
+        zeroed = {row["side"]: row["line"] for row in snapshot((zero,), now=NOW)["surebets"][0]["legs"]}
+        self.assertEqual(zeroed, {HOME: "0", AWAY: "0"})
 
     def test_page_lag_is_paint_time_minus_each_fetch(self):
         gold_at = NOW
