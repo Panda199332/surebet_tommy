@@ -100,7 +100,7 @@ def keep(surebet: Surebet, spec: LiveFilter, now: datetime) -> bool:
             return False
         if spec.max_odds is not None and leg.odds > spec.max_odds:
             return False
-    if group in _LINE_GROUPS and surebet.market in _LINE_MARKETS:
+    if group in _LINE_GROUPS and surebet.market in _LINE_MARKETS and surebet.kind != "middle":
         digits = fraction_digits(surebet.line)
         if spec.hide_integer and digits == "0":
             return False

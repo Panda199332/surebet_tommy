@@ -54,6 +54,9 @@ def _item(item: Surebet) -> dict:
         "line": item.line,
         "profit": format(item.profit, "f"),
         "detected_at": item.detected_at.isoformat(),
+        "kind": item.kind,
+        "middle": format(item.middle, "f"),
+        "middle_size": format(item.middle_size, "f"),
         "legs": [_leg(item, leg) for leg in item.legs],
     }
 
@@ -62,7 +65,7 @@ def _leg(item: Surebet, leg) -> dict:
     row = {
         "book": leg.book,
         "side": leg.side,
-        "line": _leg_line(item.market, item.line, leg.side),
+        "line": leg.line if leg.line is not None else _leg_line(item.market, item.line, leg.side),
         "odds": format(leg.odds, "f"),
         "stake": format(leg.stake, "f"),
         "received_at": leg.received_at.isoformat(),
