@@ -20,7 +20,7 @@ AUTO = 0.82
 REVIEW = 0.45
 LEAGUE_BONUS = 0.05
 
-_FLIP_SIDE = {"Home": "Away", "Away": "Home"}
+_FLIP_SIDE = {"Home": "Away", "Away": "Home", "1X": "X2", "X2": "1X"}
 _FLIP_MARKET = {HOME_TOTAL: AWAY_TOTAL, AWAY_TOTAL: HOME_TOTAL}
 
 

@@ -7,7 +7,18 @@ from decimal import Decimal
 from pathlib import Path
 
 from surebet_scanner.match import AliasBook, EventMatcher, orient
-from surebet_scanner.models import AWAY_TOTAL, GAME_SPREAD, HOME, HOME_TOTAL, SPREAD, Quote
+from surebet_scanner.models import (
+    AWAY_TOTAL,
+    DOUBLE_CHANCE,
+    GAME_SPREAD,
+    HOME,
+    HOME_TOTAL,
+    ONE_TWO,
+    ONE_X,
+    SPREAD,
+    X_TWO,
+    Quote,
+)
 from surebet_scanner.names import player_score, tokens
 
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
@@ -256,6 +267,27 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(away_goals.period, "1H")
         self.assertEqual(away_goals.side, "Under")
         self.assertEqual(away_goals.line, Decimal("0.5"))
+
+    def test_orient_swaps_double_chance_sides(self):
+        one_x = orient(q(market=DOUBLE_CHANCE, side=ONE_X, score="1-0"), True)
+        self.assertEqual(one_x.side, X_TWO)
+        self.assertEqual(one_x.market, DOUBLE_CHANCE)
+        self.assertEqual(one_x.home, "Milan")
+        self.assertEqual(one_x.away, "Juventus")
+        self.assertEqual(one_x.score, "0-1")
+
+        x_two = orient(q(market=DOUBLE_CHANCE, side=X_TWO, score="0-0"), True)
+        self.assertEqual(x_two.side, ONE_X)
+        self.assertEqual(x_two.score, "0-0")
+
+        one_two = orient(q(market=DOUBLE_CHANCE, side=ONE_TWO, score="0-1"), True)
+        self.assertEqual(one_two.side, ONE_TWO)
+        self.assertEqual(one_two.home, "Milan")
+        self.assertEqual(one_two.score, "1-0")
+
+        unchanged = orient(q(market=DOUBLE_CHANCE, side=ONE_X, score="1-0"), False)
+        self.assertEqual(unchanged.side, ONE_X)
+        self.assertEqual(unchanged.home, "Juventus")
 
 
 if __name__ == "__main__":
