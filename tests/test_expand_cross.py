@@ -131,9 +131,30 @@ class CrossMarketTests(unittest.TestCase):
         away = q(book="pinnacle", market=MONEYLINE, side=AWAY, odds=D("2.5"), received_at=old)
         self.assertEqual(cross(run([away, home_eh("1")])), [])
 
+    def test_half_line_european_handicap_covers_every_margin(self):
+        # Away wins at margin <= -1. Home +0.5 wins at margin >= 0. A half line never
+        # refunds. Stakes 0.5 / 0.5, payout 1.25, profit 0.25.
+        items = cross(run([away_win(), home_eh("0.5")]))
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].kind, "surebet")
+        self.assertEqual(items[0].profit, D("0.25"))
+        self.assertEqual(items[0].structure, "win+lose")
+
+    def test_double_chance_with_the_away_half_line_handicap(self):
+        # 1X wins at margin >= 0. Away key +0.5 (shown -0.5) wins at margin <= -1.
+        away_eh = q(book="goldbet", market=EUROPEAN_HANDICAP, line=D("0.5"), side=AWAY, odds=D("2.5"))
+        one_x = q(book="pinnacle", market=DOUBLE_CHANCE, side=ONE_X, odds=D("2.5"))
+        items = cross(run([one_x, away_eh]))
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item.profit, D("0.25"))
+        self.assertEqual(item.structure, "win+lose")
+        by_market = {leg.market: leg for leg in item.legs}
+        self.assertEqual(by_market[EUROPEAN_HANDICAP].line, "-0.5")
+
     def test_unverified_markets_and_lines_stay_out(self):
         spread = q(book="goldbet", market=SPREAD, line=D("0.5"), side=HOME, odds=D("2.5"))
-        for other in (home_eh("0.5"), spread):
+        for other in (home_eh("0.25"), home_eh("0.75"), home_eh("-1.25"), spread):
             self.assertEqual(cross(run([away_win(), other])), [])
 
     def test_moneyline_with_double_chance_stays_on_the_engine_path(self):

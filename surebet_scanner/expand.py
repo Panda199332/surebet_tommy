@@ -282,7 +282,7 @@ def _cross_wins(quote: Quote, margin: int) -> bool | None:
         if side == ONE_TWO:
             return margin != 0
     elif quote.market == EUROPEAN_HANDICAP and quote.line is not None:
-        if not _is_whole_line(quote.line):
+        if not _is_single_line(quote.line):
             return None
         shifted = margin + quote.line
         if side == HOME:
