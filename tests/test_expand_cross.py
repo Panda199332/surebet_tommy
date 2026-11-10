@@ -1,7 +1,9 @@
+import json
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 from surebet_scanner import expand
 from surebet_scanner.config import Settings
@@ -21,7 +23,9 @@ from surebet_scanner.models import (
     Quote,
 )
 from surebet_scanner.page_filter import LiveFilter, keep
+from surebet_scanner.pinnacle import parse_pinnacle
 
+ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
 D = Decimal
 
@@ -214,6 +218,27 @@ class DrawNoBetCrossTests(unittest.TestCase):
         views = [v for v in result.compares if v.market == "CrossMarket"]
         self.assertEqual(len(views), 1)
         self.assertLess(views[0].profit, 0)
+
+class CrossFixtureTests(unittest.TestCase):
+    def test_pinnacle_fixture_parses_and_the_cross_opens(self):
+        # Fixture: Away at American +150 = 2.5. Goldbet European Home +1 at 2.5 is added.
+        # Away wins at margin <= -1, Home +1 wins at margin >= 0. Stakes 0.5 / 0.5,
+        # payout 1.25 on either side, profit 0.25.
+        parsed = parse_pinnacle(
+            json.loads((ROOT / "samples" / "cross_market.json").read_text(encoding="utf-8")),
+            "Soccer",
+            NOW,
+        )
+        self.assertFalse(parsed.stale)
+        quotes = list(parsed.quotes) + [home_eh("1")]
+        # The fixture also pairs X2 with the same handicap, so pick the Away pair.
+        items = [item for item in cross(run(quotes)) if "Moneyline:Away" in item.line]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].kind, "surebet")
+        self.assertEqual(items[0].profit, D("0.25"))
+        self.assertEqual(items[0].structure, "win+lose")
+        self.assertEqual({leg.book for leg in items[0].legs}, {"pinnacle", "goldbet"})
+
 
 class SinkLogTests(unittest.TestCase):
     def test_opened_cross_market_logs_its_kind_and_structure(self):

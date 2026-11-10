@@ -1,0 +1,37 @@
+{
+  "events": [
+    {
+      "id": 1700000001,
+      "type": "matchup",
+      "league": {"name": "Italy - Serie A"},
+      "participants": [
+        {"name": "Juventus", "alignment": "home", "state": {"score": 0}},
+        {"name": "Milan", "alignment": "away", "state": {"score": 0}}
+      ],
+      "markets": [
+        {
+          "type": "moneyline",
+          "period": 0,
+          "status": "open",
+          "key": "s;0;m",
+          "prices": [
+            {"designation": "home", "price": 160},
+            {"designation": "draw", "price": 210},
+            {"designation": "away", "price": 150}
+          ]
+        },
+        {
+          "type": "double_chance",
+          "period": 0,
+          "status": "open",
+          "key": "s;0;dc",
+          "prices": [
+            {"designation": "1x", "price": -150},
+            {"designation": "x2", "price": -120},
+            {"designation": "12", "price": -300}
+          ]
+        }
+      ]
+    }
+  ]
+}
