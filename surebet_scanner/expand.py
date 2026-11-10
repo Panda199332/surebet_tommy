@@ -19,6 +19,7 @@ from .models import (
     AWAY,
     DOUBLE_CHANCE,
     DRAW,
+    DRAW_NO_BET,
     EUROPEAN_HANDICAP,
     GAME_SPREAD,
     HOME,
@@ -257,11 +258,15 @@ def collect_handicap_middles(event, now, flags, settings, opened, found, views) 
 # from a feed. A European handicap leg with home key h wins Home when
 # margin + h > 0, Draw when it is 0 and Away when it is below 0. The away leg
 # shows the opposite sign of the key. Draw no bet refunds on a draw, and that
-# push is not verified, so it stays out. 1X2 with double chance is the DC-01..06
+# push is the strict rule: a leg refunded on a draw only counts when the
+# other leg wins there, and DNB_VERIFIED gates opening until both books are confirmed. 1X2 with double chance is the DC-01..06
 # path in the engine, so that pair is skipped here.
 CROSS_MARKET = "CrossMarket"
 _CROSS_PERIODS = frozenset({"FT", "1H", "2H"})
-_CROSS_MARKETS = frozenset({MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP})
+_CROSS_MARKETS = frozenset({MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET})
+# Draw no bet pairs are compared but never opened until both books are confirmed
+# to refund the stake on a draw.
+DNB_VERIFIED = False
 
 
 def _cross_wins(quote: Quote, margin: int) -> bool | None:
@@ -281,6 +286,11 @@ def _cross_wins(quote: Quote, margin: int) -> bool | None:
             return margin <= 0
         if side == ONE_TWO:
             return margin != 0
+    elif quote.market == DRAW_NO_BET:
+        if side == HOME:
+            return margin > 0
+        if side == AWAY:
+            return margin < 0
     elif quote.market == EUROPEAN_HANDICAP and quote.line is not None:
         if not _is_single_line(quote.line):
             return None
@@ -292,6 +302,11 @@ def _cross_wins(quote: Quote, margin: int) -> bool | None:
         if side == AWAY:
             return shifted < 0
     return None
+
+
+def _cross_refund(quote: Quote, margin: int) -> bool:
+    """Draw no bet returns the stake on a draw."""
+    return quote.market == DRAW_NO_BET and margin == 0
 
 
 def _cross_token(quote: Quote) -> str:
@@ -351,24 +366,32 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
     reach = int(max(abs(first.line or 0), abs(second.line or 0))) + 3
     nets = []
     both = []
+    pushed = False
     for margin in range(-reach, reach + 1):
         wins = (_cross_wins(first, margin), _cross_wins(second, margin))
         if wins[0] is None or wins[1] is None:
             return
-        if not any(wins):
+        refunds = tuple(_cross_refund(quote, margin) for quote in chosen)
+        if all(refunds):
+            return
+        if not any(wins) and not any(refunds):
             # A margin where both legs lose is not a surebet.
             return
-        paid = sum(
-            (stake * quote.odds for stake, quote, hit in zip(stakes, chosen, wins) if hit),
-            Decimal(0),
-        )
+        paid = Decimal(0)
+        for stake, quote, hit, refund in zip(stakes, chosen, wins, refunds):
+            if hit:
+                paid += stake * quote.odds
+            elif refund:
+                paid += stake
         nets.append(paid - _ONE)
         if all(wins):
             both.append(paid - _ONE)
+        if any(refunds):
+            pushed = True
     profit = min(nets)
     middle = max(both) if both else Decimal(0)
     size = Decimal(len(both))
-    structure = "win+win" if both else "win+lose"
+    structure = "win+push" if pushed else ("win+win" if both else "win+lose")
     line = f"{_cross_name(first)} + {_cross_name(second)}"
     identity = f"{event.id}|{period}|{CROSS_MARKET}|{line}"
     legs = (_cross_leg(first, implied), _cross_leg(second, implied))
@@ -376,6 +399,8 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
         _cross_surebet(event, identity, period, line, legs, profit, now, flags, middle, size, structure)
     )
     if profit <= 0 or profit < settings.min_profit:
+        return
+    if not DNB_VERIFIED and any(quote.market == DRAW_NO_BET for quote in chosen):
         return
     previous = opened.get(identity)
     detected = previous.detected_at if previous else now
