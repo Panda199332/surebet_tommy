@@ -530,6 +530,12 @@ function render(data) {
     const age = Math.max(0, Math.round((Date.parse(data.now) - Date.parse(item.detected_at)) / 1000));
     const percent = Number(item.profit) * 100;
     const profit = (percent > 0 ? "+" : "") + percent.toFixed(2);
+    const extraLabel = item => {
+      const parts = [];
+      if (item.kind === "middle") parts.push("middle " + Number(item.middle_size) + " +" + (Number(item.middle) * 100).toFixed(2) + "%");
+      else if (item.structure) parts.push(item.structure);
+      return parts.length ? " \u00b7 " + esc(parts.join(" ")) : "";
+    };
     const legs = item.legs.map(leg => {
       const shown = leg.line != null ? leg.line : item.line;
       const pick = shown ? esc(leg.side) + " " + esc(shown) : esc(leg.side);
@@ -539,7 +545,7 @@ function render(data) {
     }).join("");
     return "<article><div class=\"profit\">" + profit + "%</div><div class=\"event\"><h2>" +
       esc(item.home) + " vs " + esc(item.away) + "</h2><div class=\"meta\">" +
-      esc(item.sport) + " · " + esc(item.league) + " · " + esc(marketLabel(item)) + " · " + age +
+      esc(item.sport) + " · " + esc(item.league) + " · " + esc(marketLabel(item)) + extraLabel(item) + " · " + age +
       "s</div></div><div class=\"legs\">" + legs + "</div></article>";
   }).join("");
 }
