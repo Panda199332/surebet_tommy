@@ -27,7 +27,7 @@
 - Refund counts as stake returned. An outcome with two refunds excludes the pair.
 - If the draw outcome is not profitable, keep it in `compares` but not in `opened`.
 - `structure="win+push"` when a refund exists; `kind` is still decided by the strict rule.
-- Safety gate: until both books' DNB draw refund is verified, DNB pairs are not opened.
+- Safety gate: `expand.DNB_VERIFIED` (now True, confirmed by the user) can stop DNB pairs from opening.
 
 ### 2-3. Tests and fixtures
 - `samples/cross_market.json` plus a parser-based test.
@@ -54,5 +54,5 @@
 - English imperative commits; `config.py` excluded.
 
 ## 5. Open questions
-- Verify that both books refund DNB on a draw (real rules or samples).
+- Resolved: the user confirmed both books refund DNB on a draw, so `DNB_VERIFIED = True`.
 - Where Total middle should live.

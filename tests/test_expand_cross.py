@@ -191,8 +191,9 @@ class DrawNoBetCrossTests(unittest.TestCase):
         x_two = q(book="pinnacle", market=DOUBLE_CHANCE, side=X_TWO, odds=D("2.2"))
         return [dnb, x_two]
 
-    def test_pair_is_compared_but_not_opened_until_the_refund_is_verified(self):
-        result = run(self.pair())
+    def test_pair_is_compared_but_not_opened_when_the_refund_is_unverified(self):
+        with mock.patch.object(expand, "DNB_VERIFIED", False):
+            result = run(self.pair())
         self.assertEqual(cross(result), [])
         views = [v for v in result.compares if v.market == "CrossMarket"]
         self.assertEqual(len(views), 1)
@@ -201,8 +202,7 @@ class DrawNoBetCrossTests(unittest.TestCase):
         self.assertEqual(views[0].structure, "win+push")
 
     def test_verified_refund_opens_the_strict_surebet(self):
-        with mock.patch.object(expand, "DNB_VERIFIED", True):
-            items = cross(run(self.pair()))
+        items = cross(run(self.pair()))
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].kind, "surebet")
         self.assertAlmostEqual(float(items[0].profit), 7 / 26, places=9)
@@ -212,8 +212,7 @@ class DrawNoBetCrossTests(unittest.TestCase):
         # Home DNB refunds on a draw, Away European 0 loses on a draw: net is stake - 1 < 0.
         dnb = q(book="goldbet", market=DRAW_NO_BET, side=HOME, odds=D("3"))
         away_eh = q(book="pinnacle", market=EUROPEAN_HANDICAP, line=D("0"), side=AWAY, odds=D("3"))
-        with mock.patch.object(expand, "DNB_VERIFIED", True):
-            result = run([dnb, away_eh])
+        result = run([dnb, away_eh])
         self.assertEqual(cross(result), [])
         views = [v for v in result.compares if v.market == "CrossMarket"]
         self.assertEqual(len(views), 1)

@@ -259,14 +259,14 @@ def collect_handicap_middles(event, now, flags, settings, opened, found, views) 
 # margin + h > 0, Draw when it is 0 and Away when it is below 0. The away leg
 # shows the opposite sign of the key. Draw no bet refunds on a draw, and that
 # push is the strict rule: a leg refunded on a draw only counts when the
-# other leg wins there, and DNB_VERIFIED gates opening until both books are confirmed. 1X2 with double chance is the DC-01..06
+# other leg wins there, and DNB_VERIFIED can gate opening. 1X2 with double chance is the DC-01..06
 # path in the engine, so that pair is skipped here.
 CROSS_MARKET = "CrossMarket"
 _CROSS_PERIODS = frozenset({"FT", "1H", "2H"})
 _CROSS_MARKETS = frozenset({MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET})
-# Draw no bet pairs are compared but never opened until both books are confirmed
-# to refund the stake on a draw.
-DNB_VERIFIED = False
+# Both books refund a draw no bet stake on a draw (confirmed by the user; the feeds
+# carry no settlement data). Set False to compare DNB pairs without opening them.
+DNB_VERIFIED = True
 
 
 def _cross_wins(quote: Quote, margin: int) -> bool | None:
