@@ -132,7 +132,7 @@ label.off { opacity: .4; }
   <aside>
     <fieldset>
       <legend>Filters</legend>
-      <p class="hint">A row stays when any enabled filter matches.</p>
+      <p class="hint">A surebet shows when any switched-on filter matches it. A filter keeps its settings while it is switched off.</p>
       <div id="savedFilters"></div>
       <button type="button" id="addFilter">Add</button>
     </fieldset>
@@ -263,14 +263,14 @@ function syncAvailability() {
     .filter(node => node.checked).map(node => node.dataset.sport);
   const markets = new Set(sports.flatMap(sport => SPORT_MARKETS[sport] || []));
   const periods = new Set(sports.flatMap(sport => SPORT_PERIODS[sport] || []));
+  // A market or period the chosen sports do not offer is switched off but keeps
+  // its tick, so picking the sport again brings the same selection back.
   form.querySelectorAll("[data-market]").forEach(node => {
     node.disabled = !markets.has(node.dataset.market);
-    if (node.disabled) node.checked = false;
     node.closest("label").classList.toggle("off", node.disabled);
   });
   form.querySelectorAll("[data-period]").forEach(node => {
     node.disabled = !periods.has(node.dataset.period);
-    if (node.disabled) node.checked = false;
     node.closest("label").classList.toggle("off", node.disabled);
   });
 }
@@ -551,6 +551,10 @@ function render(data) {
   const rows = source.filter(item => filters.some(filter => filter.enabled && keep(item, filter.spec, data.now)));
   rows.sort((a, b) => Number(b.profit) - Number(a.profit));
   status.textContent = rows.length + " matched";
+  if (!filters.some(filter => filter.enabled)) {
+    list.innerHTML = '<p class="empty">Switch on a filter to build surebets.</p>';
+    return;
+  }
   if (!rows.length) {
     list.innerHTML = '<p class="empty">No matched prices.</p>';
     return;
@@ -612,12 +616,8 @@ document.getElementById("savedFilters").addEventListener("change", event => {
   if (!row || !event.target.classList.contains("on")) return;
   const filter = filters.find(item => item.id === row.dataset.id);
   if (!filter) return;
+  // A switched-off filter keeps every setting. It only stops feeding the list and tips.
   filter.enabled = event.target.checked;
-  if (!filter.enabled) {
-    // A switched-off filter keeps no sports, markets or periods checked.
-    filter.spec = Object.assign({}, filter.spec, { sports: [], markets: [], periods: [] });
-    if (filter.id === activeId) applySpec(filter.spec);
-  }
   persist();
   render(latest);
 });
