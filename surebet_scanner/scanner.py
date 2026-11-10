@@ -12,6 +12,7 @@ from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
 from .match import AliasBook, EventMatcher
 from .models import MONEYLINE, CycleResult
+from .page_filter import TipGate
 from .pinnacle import PinnacleApi, PinnacleSource
 from .sink import SurebetSink
 
@@ -40,6 +41,7 @@ class Scanner:
                 logger.exception("source failed %s", book)
                 if book:
                     self.board.fail_book(book)
+        self._count_protected()
         self.board.diagnose(now, self.settings.max_leg_age, self.engine.stats)
         quotes = self.board.active(now, self.settings.max_leg_age)
         matches = self.matcher.match(quotes)
@@ -53,6 +55,17 @@ class Scanner:
         self._log_quarter_moneyline(quotes, matches, result)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
         return result
+
+    def _count_protected(self) -> None:
+        """How many prices the protection window kept from an older snapshot."""
+        stats = self.engine.stats
+        for source in self.sources:
+            take = getattr(source, "take_protected", None)
+            if take is None:
+                continue
+            count = take()
+            if count and stats.enabled:
+                stats.gauge("pinnacle_rest_protected", count, float(count), float(count))
 
     def _count_unmatched(self, matches) -> None:
         """Counts the events one book did not match, and says why for each of them.
@@ -139,6 +152,7 @@ def _is_quarter_moneyline(quote) -> bool:
 
 def build(settings: Settings) -> Scanner:
     sources = []
+    pinnacle_source = None
     if "goldbet" in settings.books:
         if settings.goldbet_path:
             sources.append(GoldbetFileSource(settings.goldbet_path))
@@ -149,19 +163,39 @@ def build(settings: Settings) -> Scanner:
     if "pinnacle" in settings.books:
         if settings.pinnacle_key:
             api = PinnacleApi(settings.pinnacle_base, settings.pinnacle_key)
-            sources.append(
-                PinnacleSource(
-                    api,
-                    rps=settings.pinnacle_rps,
-                    refresh_interval=settings.pinnacle_refresh,
-                )
+            pinnacle_source = PinnacleSource(
+                api,
+                rps=settings.pinnacle_rps,
+                refresh_interval=settings.pinnacle_refresh,
+                protect=settings.pinnacle_protect,
             )
+            sources.append(pinnacle_source)
         else:
             logger.warning("PINNAPI_KEY is missing so pinnacle will not start")
     matcher = EventMatcher(AliasBook.load(settings.alias_path))
-    scanner = Scanner(settings, sources, matcher, SurebetEngine(settings), SurebetSink())
+    sink = SurebetSink()
+    sink.gate = tip_gate(settings, pinnacle_source)
+    scanner = Scanner(settings, sources, matcher, SurebetEngine(settings), sink)
     for source in sources:
         start = getattr(source, "start", None)
         if start:
             start(scanner.board)
     return scanner
+
+
+def tip_gate(settings: Settings, pinnacle_source):
+    """What the tips endpoint must refuse, from the settings and the live socket.
+
+    With `SUREBET_PINNACLE_CONFIRM=0` the reference checks are off and only the
+    goldbet selection is still checked, so a bad switch cannot hide a tip the
+    client would drop without a word.
+    """
+    silent = getattr(pinnacle_source, "silent_seconds", None) if pinnacle_source else None
+    if not settings.pinnacle_confirm:
+        return TipGate(max_age=None, ws_max_silence=None, silent_seconds=None)
+    return TipGate(
+        max_age=settings.pinnacle_leg_max_age,
+        ws_max_silence=settings.pinnacle_ws_max_silence.total_seconds(),
+        silent_seconds=silent,
+    )
+

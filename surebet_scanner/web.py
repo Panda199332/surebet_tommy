@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .models import AWAY, EUROPEAN_HANDICAP, GAME_SPREAD, SET_SPREAD, SPREAD, Surebet
-from .page_filter import keep_any, parse_filter_specs, reject_reason
+from .page_filter import TipGate, keep_any, parse_filter_specs, reject_reason
 
 logger = logging.getLogger("surebet")
 
@@ -27,12 +27,39 @@ _latency_lock = threading.Lock()
 _latency_logger: logging.Logger | None = None
 
 
-def tips(surebets: tuple, specs: list, now: datetime | None = None, stats=None) -> dict:
+def tips(
+    surebets: tuple,
+    specs: list,
+    now: datetime | None = None,
+    stats=None,
+    gate: TipGate | None = None,
+) -> dict:
+    """The tips a filter would send, minus what the client could not safely bet.
+
+    The filter decides what the page asked for. The gate then removes the tips
+    whose reference leg is stale, whose socket went quiet, or whose goldbet
+    selection is incomplete: the client verifies none of those itself.
+    """
     moment = now or datetime.now(timezone.utc)
-    kept = tuple(item for item in surebets if keep_any(item, specs, moment))
+    allowed = tuple(item for item in surebets if keep_any(item, specs, moment))
+    kept = allowed
+    if gate is not None:
+        held: list[tuple[str, object]] = []
+        survivors = []
+        for item in allowed:
+            reason = gate.reason(item, moment)
+            if reason is None:
+                survivors.append(item)
+            else:
+                held.append((reason, item))
+        kept = tuple(survivors)
+        if stats is not None and stats.enabled:
+            for reason, item in held:
+                stats.item("tips", reason, item, False, "tips")
     if stats is not None and stats.enabled:
-        _count_tip_drops(surebets, kept, specs, moment, stats)
+        _count_tip_drops(surebets, allowed, specs, moment, stats)
     return snapshot(kept, (), moment)
+
 
 
 def _count_tip_drops(surebets: tuple, kept: tuple, specs: list, now: datetime, stats) -> None:
@@ -260,7 +287,13 @@ def _handler(sink):
                 with lock:
                     current = list(specs)
                 body = json.dumps(
-                    tips(tuple(sink.surebets), current, None, getattr(sink, "stats", None)),
+                    tips(
+                        tuple(sink.surebets),
+                        current,
+                        None,
+                        getattr(sink, "stats", None),
+                        getattr(sink, "gate", None),
+                    ),
                     ensure_ascii=False,
                 ).encode("utf-8")
                 self._send(200, "application/json; charset=utf-8", body)

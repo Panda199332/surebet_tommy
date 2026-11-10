@@ -9,8 +9,9 @@ any one of them. An empty list is rejected.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from typing import Callable
 
 from .models import (
     DC_CODES,
@@ -83,6 +84,46 @@ class LiveFilter:
     markets: frozenset[str] = frozenset(MARKET_GROUPS)
     hide_integer: bool = False
     hide_quarter: bool = False
+
+
+@dataclass(frozen=True)
+class TipGate:
+    """What the tips endpoint must refuse, because the client cannot see it.
+
+    The client bets the goldbet leg and re-reads that price itself, so the two
+    things it cannot verify are the reference leg the surebet is built on, and a
+    goldbet selection it would drop without a word. `max_age=None` turns the
+    reference checks off and leaves only the completeness check.
+    """
+
+    max_age: timedelta | None = timedelta(seconds=4)
+    ws_max_silence: float | None = 20.0
+    silent_seconds: Callable[[datetime], float | None] | None = None
+
+    def reason(self, surebet: Surebet, now: datetime) -> str | None:
+        """Why this surebet may not be a tip, or None when it may."""
+        if _pick_incomplete(surebet):
+            return "goldbet_pick_incomplete"
+        if self.max_age is None:
+            return None
+        ages = [now - leg.received_at for leg in surebet.legs if leg.book != "goldbet"]
+        if ages and max(ages) > self.max_age:
+            return "pinnacle_stale"
+        if self.ws_max_silence is not None and self.silent_seconds is not None:
+            silence = self.silent_seconds(now)
+            if silence is not None and silence > self.ws_max_silence:
+                return "pinnacle_silent"
+        return None
+
+
+def _pick_incomplete(surebet: Surebet) -> bool:
+    """Whether the goldbet selection lacks what the client needs to place the bet."""
+    gold = next((leg for leg in surebet.legs if leg.book == "goldbet"), None)
+    if gold is None or gold.goldbet is None:
+        return True
+    pick = gold.goldbet.as_dict()
+    needed = ("selId", "evtId", "disId")
+    return any(not pick.get(key) for key in needed)
 
 
 def reject_reason(surebet: Surebet, spec: LiveFilter, now: datetime) -> str | None:

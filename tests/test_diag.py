@@ -10,8 +10,8 @@ from surebet_scanner.config import Settings
 from surebet_scanner.diag import DropStats
 from surebet_scanner.engine import SurebetEngine
 from surebet_scanner.match import EventMatcher, MatchedEvent
-from surebet_scanner.models import OVER, UNDER, Quote
-from surebet_scanner.page_filter import LiveFilter
+from surebet_scanner.models import OVER, UNDER, GoldbetPick, Leg, Quote, Surebet
+from surebet_scanner.page_filter import LiveFilter, TipGate
 from surebet_scanner.scanner import Scanner
 from surebet_scanner.web import tips
 
@@ -182,6 +182,69 @@ class UnmatchedDropTests(DropBase):
         )
         self.assertNotIn("event_unmatched", text)
         self.assertIn("gauge name=matched_events", text)
+
+
+class GatedTipDropTests(DropBase):
+    """A tip held back says why, and is not counted as a filter rejection."""
+
+    def tip(self, age=9.0, pick=None):
+        return Surebet(
+            id="tennis|1",
+            sport="Tennis",
+            league="ATP",
+            home="Sinner",
+            away="Alcaraz",
+            period="FT",
+            market="Total",
+            line="22.5",
+            legs=(
+                Leg(
+                    book="goldbet",
+                    side=OVER,
+                    odds=Decimal("2.10"),
+                    stake=Decimal("0.5"),
+                    received_at=NOW,
+                    source_event_id="1",
+                    home="Sinner",
+                    away="Alcaraz",
+                    goldbet=GoldbetPick(sel_id="s", event_id="e", discipline_id="d") if pick is None else pick,
+                ),
+                Leg(
+                    book="pinnacle",
+                    side=UNDER,
+                    odds=Decimal("2.10"),
+                    stake=Decimal("0.5"),
+                    received_at=NOW - timedelta(seconds=age),
+                    source_event_id="2",
+                    home="Sinner",
+                    away="Alcaraz",
+                ),
+            ),
+            profit=Decimal("0.05"),
+            detected_at=NOW,
+            flags=(),
+        )
+
+    def test_a_stale_tip_is_counted_and_held_back(self):
+        stats = DropStats(window=0)
+        payload = tips((self.tip(),), [LiveFilter()], NOW, stats, TipGate())
+        stats.flush()
+        self.assertEqual(payload["surebets"], [])
+        self.assertIn("scope=tips stage=tips reason=pinnacle_stale", self.text())
+
+    def test_a_gated_tip_is_not_counted_as_a_kept_filter_result(self):
+        stats = DropStats(window=0)
+        tips((self.tip(),), [LiveFilter()], NOW, stats, TipGate())
+        stats.flush()
+        self.assertNotIn("reason=kept", self.text())
+
+    def test_an_incomplete_goldbet_selection_is_counted(self):
+        stats = DropStats(window=0)
+        empty = GoldbetPick(sel_id="", event_id="e", discipline_id="d")
+        payload = tips((self.tip(0.0, empty),), [LiveFilter()], NOW, stats, TipGate())
+        stats.flush()
+        self.assertEqual(payload["surebets"], [])
+        self.assertIn("reason=goldbet_pick_incomplete", self.text())
 
 
 class BoardAndTipsDropTests(DropBase):

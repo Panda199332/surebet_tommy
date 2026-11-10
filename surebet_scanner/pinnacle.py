@@ -40,7 +40,7 @@ from pathlib import Path
 from urllib import error, request
 from urllib.parse import quote, urlparse
 
-from .board import QuoteBoard, QuoteRef
+from .board import PROTECT_WINDOW, QuoteBoard, QuoteRef
 from .models import (
     AWAY,
     DOUBLE_CHANCE,
@@ -956,17 +956,36 @@ class PinnacleSource:
         sports: tuple[str, ...] = ("Soccer", "Basketball", "Tennis"),
         rps: float = DEFAULT_RPS,
         refresh_interval: float = DEFAULT_REFRESH,
+        protect: timedelta = PROTECT_WINDOW,
     ):
         self.api = api
         self.sports = sports
         self.target_rps = _cap_rps(rps)
         self.refresh_interval = _cap_refresh(refresh_interval)
+        self.protect = protect
         self.feed_stale = False
+        self.last_message_at: datetime | None = None
+        self._protected = 0
         self._blocked_until: datetime | None = None
         self._pool: ThreadPoolExecutor | None = None
         self._events: dict[str, dict[str, dict]] = {sport: {} for sport in sports}
         self._lock = threading.Lock()
         self.feed = LiveFeed(self)
+
+    def silent_seconds(self, now: datetime) -> float | None:
+        """How long the socket has been quiet, or None before the first frame."""
+        with self._lock:
+            last = self.last_message_at
+        if last is None:
+            return None
+        return (now - last).total_seconds()
+
+    def take_protected(self) -> int:
+        """How many prices the protection window kept since the previous call."""
+        with self._lock:
+            count, self._protected = self._protected, 0
+        return count
+
 
     def subscribe_message(self) -> dict:
         sport_ids = [sport_id for sport_id in (1, 2, 3) if SPORT_BY_ID[sport_id] in self.sports]
@@ -986,7 +1005,10 @@ class PinnacleSource:
         return
 
     def handle(self, message: dict, board: QuoteBoard, now: datetime) -> str:
+        with self._lock:
+            self.last_message_at = now
         kind = message.get("type")
+
         if kind == "ping":
             return "pong"
         if kind == "error" and message.get("error") == "plan_lacks_ws":
@@ -1197,7 +1219,9 @@ class PinnacleSource:
         parsed = parse_pinnacle({"events": events}, sport, now)
         for label in parsed.unknown_periods:
             logger.info("pinnacle period dropped %s %s", sport, label)
-        board.merge_quotes(self.book, sport, parsed.quotes, now)
+        protected = board.merge_quotes(self.book, sport, parsed.quotes, now, self.protect)
+        with self._lock:
+            self._protected += protected
 
 
 class LiveFeed:

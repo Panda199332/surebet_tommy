@@ -15,6 +15,19 @@ def _flag(name: str, default: bool) -> bool:
     return raw.strip().casefold() in {"1", "true", "yes", "on"}
 
 
+def _seconds(settings: "Settings", env: str, field: str, low: float, high: float) -> "Settings":
+    """A duration read from the environment and kept inside a sane range."""
+    raw = os.environ.get(env)
+    if not raw:
+        return settings
+    try:
+        value = float(raw)
+    except ValueError:
+        return settings
+    return replace(settings, **{field: timedelta(seconds=min(high, max(low, value)))})
+
+
+
 @dataclass(frozen=True)
 class Settings:
     books: tuple[str, ...] = ("goldbet", "pinnacle")
@@ -30,6 +43,14 @@ class Settings:
     goldbet_proxy: str = ""
     goldbet_interval: float = 1.5
     alias_path: str = "data/aliases.json"
+    # The client bets the goldbet leg only, so the server has to vouch for the
+    # reference leg it never sees: how old it may be, how quiet the socket may get,
+    # and how long a snapshot may not overwrite a fresher push.
+    pinnacle_confirm: bool = True
+    pinnacle_leg_max_age: timedelta = timedelta(seconds=4)
+    pinnacle_ws_max_silence: timedelta = timedelta(seconds=20)
+    pinnacle_protect: timedelta = timedelta(seconds=3)
+
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -40,7 +61,11 @@ class Settings:
             goldbet_proxy=os.environ.get("SUREBET_GOLDBET_PROXY", "socks5://127.0.0.1:1080"),
             alias_path=os.environ.get("SUREBET_ALIASES", "data/aliases.json"),
             require_score=_flag("SUREBET_REQUIRE_SCORE", True),
+            pinnacle_confirm=_flag("SUREBET_PINNACLE_CONFIRM", True),
         )
+        settings = _seconds(settings, "SUREBET_PINNACLE_LEG_MAX_AGE", "pinnacle_leg_max_age", 0.0, 60.0)
+        settings = _seconds(settings, "SUREBET_PINNACLE_WS_SILENCE", "pinnacle_ws_max_silence", 0.0, 600.0)
+        settings = _seconds(settings, "SUREBET_PINNACLE_PROTECT", "pinnacle_protect", 0.0, 60.0)
         if os.environ.get("SUREBET_MIN_PROFIT"):
             settings = replace(settings, min_profit=Decimal(os.environ["SUREBET_MIN_PROFIT"]))
         if os.environ.get("SUREBET_MAX_LEG_AGE"):

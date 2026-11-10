@@ -57,6 +57,8 @@ class SurebetSink:
         # Enabled page filters. Empty until the page sends them, so without a
         # filter nothing is built and nothing is shown.
         self.specs: tuple = ()
+        # What the tips endpoint must refuse because the client cannot see it.
+        self.gate = None
         self.stats = NULL_STATS
         self._match_ids: set[str] = set()
         self._pending_keys: set[tuple] = set()

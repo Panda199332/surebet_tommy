@@ -1409,5 +1409,115 @@ class QuarterMoneylinePipelineTests(unittest.TestCase):
         self.assertEqual(result.compares, ())
 
 
+class TipGateSettingTests(unittest.TestCase):
+    """The reference checks are settings, so a bad value can be walked back."""
+
+    def from_env(self, **env):
+        previous = {name: os.environ.get(name) for name in env}
+        try:
+            for name, value in env.items():
+                os.environ[name] = value
+            return Settings.from_env()
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def test_the_gate_settings_are_read_from_the_environment(self):
+        settings = self.from_env(
+            SUREBET_PINNACLE_LEG_MAX_AGE="5",
+            SUREBET_PINNACLE_WS_SILENCE="30",
+            SUREBET_PINNACLE_PROTECT="2",
+            SUREBET_PINNACLE_CONFIRM="0",
+        )
+        self.assertEqual(settings.pinnacle_leg_max_age, timedelta(seconds=5))
+        self.assertEqual(settings.pinnacle_ws_max_silence, timedelta(seconds=30))
+        self.assertEqual(settings.pinnacle_protect, timedelta(seconds=2))
+        self.assertFalse(settings.pinnacle_confirm)
+
+    def test_a_gate_duration_is_kept_inside_its_range(self):
+        high = self.from_env(SUREBET_PINNACLE_LEG_MAX_AGE="999")
+        self.assertEqual(high.pinnacle_leg_max_age, timedelta(seconds=60))
+        low = self.from_env(SUREBET_PINNACLE_PROTECT="-5")
+        self.assertEqual(low.pinnacle_protect, timedelta(seconds=0))
+
+    def test_a_bad_gate_value_keeps_the_default(self):
+        settings = self.from_env(SUREBET_PINNACLE_WS_SILENCE="soon")
+        self.assertEqual(settings.pinnacle_ws_max_silence, timedelta(seconds=20))
+
+    def test_the_gate_settings_default_to_the_plan(self):
+        settings = self.from_env()
+        self.assertTrue(settings.pinnacle_confirm)
+        self.assertEqual(settings.pinnacle_leg_max_age, timedelta(seconds=4))
+        self.assertEqual(settings.pinnacle_ws_max_silence, timedelta(seconds=20))
+        self.assertEqual(settings.pinnacle_protect, timedelta(seconds=3))
+
+    def test_the_switch_leaves_only_the_goldbet_check_on(self):
+        from surebet_scanner.scanner import tip_gate
+
+        off = tip_gate(Settings(pinnacle_confirm=False), None)
+        self.assertIsNone(off.max_age)
+        self.assertIsNone(off.ws_max_silence)
+        on = tip_gate(Settings(), None)
+        self.assertEqual(on.max_age, timedelta(seconds=4))
+        self.assertEqual(on.ws_max_silence, 20.0)
+
+
+class SocketSilenceTests(unittest.TestCase):
+    def source(self):
+        return PinnacleSource(ScriptedApi([]), sports=("Soccer",), rps=20, refresh_interval=0)
+
+    def test_a_socket_that_never_spoke_has_no_silence(self):
+        self.assertIsNone(self.source().silent_seconds(NOW))
+
+    def test_the_silence_counts_from_the_last_frame(self):
+        source = self.source()
+        source.last_message_at = NOW - timedelta(seconds=7)
+        self.assertEqual(source.silent_seconds(NOW), 7.0)
+
+    def test_a_handled_frame_resets_the_silence(self):
+        source = self.source()
+        source.last_message_at = NOW - timedelta(seconds=40)
+        source.handle({"type": "heartbeat"}, QuoteBoard(), NOW)
+        self.assertEqual(source.silent_seconds(NOW), 0.0)
+
+    def test_the_protected_count_is_taken_once(self):
+        source = self.source()
+        source._protected = 3
+        self.assertEqual(source.take_protected(), 3)
+        self.assertEqual(source.take_protected(), 0)
+
+    def test_a_snapshot_inside_the_window_keeps_the_pushed_price(self):
+        source = PinnacleSource(
+            ScriptedApi([]), sports=("Soccer",), rps=20, refresh_interval=0, protect=timedelta(seconds=3)
+        )
+        board = QuoteBoard()
+        pushed = NOW
+        board.replace_sport(
+            "pinnacle", "Soccer", [q(book="pinnacle", side=UNDER, odds=Decimal("2.10"), received_at=pushed)], pushed
+        )
+        source._publish_merge(
+            "Soccer",
+            board,
+            NOW + timedelta(seconds=2),
+            [
+                {
+                    "event_id": 1,
+                    "home": "Juventus",
+                    "away": "Milan",
+                    "event_type": "live",
+                    "periods": {"num_0": {"number": 0, "description": "Game", "totals": {"2.5": {"points": 2.5, "over": 1.8, "under": 1.95}}}},
+                    "state": {"home": {"score": 1}, "away": {"score": 0}},
+                }
+            ],
+        )
+        self.assertEqual(source.take_protected(), 1)
+        kept = {(quote.side, quote.odds) for quote in board.active(NOW + timedelta(seconds=2), timedelta(seconds=60))}
+        self.assertIn((UNDER, Decimal("2.100")), kept)
+
+
+
 if __name__ == "__main__":
     unittest.main()

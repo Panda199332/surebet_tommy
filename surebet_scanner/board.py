@@ -27,6 +27,9 @@ class QuoteRef:
 
 # A quote that a periodic refresh did not restamp for this long is no longer offered.
 MERGE_KEEP = timedelta(seconds=30)
+# A price the book pushed this recently is newer than a snapshot that is already on
+# its way, so a disagreeing snapshot inside this window may not replace it.
+PROTECT_WINDOW = timedelta(seconds=3)
 
 
 @dataclass
@@ -79,11 +82,25 @@ class QuoteBoard:
             snap.status = "ok"
 
 
-    def merge_quotes(self, book: str, sport: str, quotes: list[Quote], now: datetime) -> None:
-        """Adds quotes and refreshes the ones the board did not restamp after `now`.
+    def merge_quotes(
+        self,
+        book: str,
+        sport: str,
+        quotes: list[Quote],
+        now: datetime,
+        protect: timedelta = PROTECT_WINDOW,
+    ) -> int:
+        """Adds quotes and restamps the ones the board did not touch after `now`.
 
-        A quote the book pushed while a snapshot request was in flight is newer than that
-        response, so it is kept instead of being overwritten by the older price.
+        `now` is when the snapshot request started. A quote the book pushed after
+        that is newer than the response, so it is kept. A quote it pushed inside
+        the protection window before the request is kept too when the response
+        disagrees with it, because the push is the fresher price. An equal price is
+        still restamped, so restamping never loses freshness.
+
+        A quote the response did not list is never restamped: it can only age out
+        after MERGE_KEEP. The returned number is how many quotes the window
+        protected from being overwritten by an older price.
         """
         with self._lock:
             snap = self._snaps.get((book, sport))
@@ -96,26 +113,35 @@ class QuoteBoard:
                     status="ok",
                     excluded=False,
                 )
-                return
+                return 0
             if snap.excluded:
-                return
+                return 0
             incoming = list(quotes)
-            incoming_keys = {_key(quote) for quote in incoming}
+            by_key = {_key(quote): quote for quote in incoming}
             kept: list[Quote] = []
-            newer: set[tuple] = set()
+            keep_keys: set[tuple] = set()
+            protected = 0
             for quote in snap.quotes:
                 key = _key(quote)
-                if key not in incoming_keys:
+                fresh = by_key.get(key)
+                if fresh is None:
                     if now - quote.received_at <= MERGE_KEEP:
                         kept.append(quote)
+                        keep_keys.add(key)
                     continue
                 if quote.received_at > now:
                     kept.append(quote)
-                    newer.add(key)
-            kept.extend(quote for quote in incoming if _key(quote) not in newer)
+                    keep_keys.add(key)
+                    continue
+                if fresh.odds != quote.odds and now - quote.received_at <= protect:
+                    kept.append(quote)
+                    keep_keys.add(key)
+                    protected += 1
+            kept.extend(quote for quote in incoming if _key(quote) not in keep_keys)
             snap.quotes = kept
             snap.last_success = now
             snap.status = "ok"
+            return protected
 
 
     def replace_book(self, book: str, quotes: list[Quote], now: datetime, sports: tuple[str, ...] = SPORTS) -> None:

@@ -2,9 +2,17 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from surebet_scanner.models import AWAY, DRAW, HOME, OVER, UNDER, Leg, Surebet
-from surebet_scanner.page_filter import LiveFilter, fraction_digits, keep, keep_any, parse_filter_specs
+from surebet_scanner.models import AWAY, DRAW, GoldbetPick, HOME, OVER, UNDER, Leg, Surebet
+from surebet_scanner.page_filter import (
+    LiveFilter,
+    TipGate,
+    fraction_digits,
+    keep,
+    keep_any,
+    parse_filter_specs,
+)
 from surebet_scanner.web import latency_records, snapshot, tips
+
 
 NOW = datetime(2026, 10, 22, 8, 0, tzinfo=timezone.utc)
 
@@ -270,6 +278,106 @@ class PageFilterTests(unittest.TestCase):
         self.assertEqual(row["publish_to_page_ms"], 300)
         self.assertEqual(latency_records([{"legs": []}]), [])
         self.assertEqual(latency_records({}), [])
+
+
+
+def gold_leg(age=0.0, book="goldbet", pick=None, side=OVER, odds="2.10"):
+    """A leg whose goldbet selection is complete unless the test says otherwise."""
+    return Leg(
+        book=book,
+        side=side,
+        odds=Decimal(odds),
+        stake=Decimal("0.5"),
+        received_at=NOW - timedelta(seconds=age),
+        source_event_id="1",
+        home="Sinner",
+        away="Alcaraz",
+        goldbet=GoldbetPick(sel_id="s1", event_id="e1", discipline_id="d1") if pick is None else pick,
+    )
+
+
+def gated_tip(ages=((0.0, "goldbet"), (0.0, "pinnacle")), pick=None):
+    legs = tuple(gold_leg(age, book, pick) for age, book in ages)
+    return Surebet(
+        id="tennis|1",
+        sport="Tennis",
+        league="ATP",
+        home="Sinner",
+        away="Alcaraz",
+        period="FT",
+        market="Total",
+        line="22.5",
+        legs=legs,
+        profit=Decimal("0.05"),
+        detected_at=NOW,
+        flags=(),
+    )
+
+
+class TipGateTests(unittest.TestCase):
+    """What the client cannot check, the tips endpoint refuses."""
+
+    def test_a_current_tip_passes(self):
+        self.assertIsNone(TipGate().reason(gated_tip(), NOW))
+
+    def test_a_stale_reference_leg_is_refused(self):
+        reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle"))), NOW)
+        self.assertEqual(reason, "pinnacle_stale")
+
+    def test_a_stale_goldbet_leg_alone_is_not_refused(self):
+        # The client re-reads the goldbet price itself, so that side is its job.
+        self.assertIsNone(TipGate().reason(gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle"))), NOW))
+
+    def test_a_stale_reference_on_a_third_book_is_refused_too(self):
+        reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (9.0, "bet365"))), NOW)
+        self.assertEqual(reason, "pinnacle_stale")
+
+    def test_a_leg_exactly_at_the_limit_is_still_sent(self):
+        self.assertIsNone(TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (4.0, "pinnacle"))), NOW))
+
+    def test_a_quiet_socket_refuses_every_tip(self):
+        gate = TipGate(ws_max_silence=20.0, silent_seconds=lambda now: 25.0)
+        self.assertEqual(gate.reason(gated_tip(), NOW), "pinnacle_silent")
+
+    def test_a_socket_that_never_opened_is_not_a_silence(self):
+        gate = TipGate(ws_max_silence=20.0, silent_seconds=lambda now: None)
+        self.assertIsNone(gate.reason(gated_tip(), NOW))
+
+    def test_an_incomplete_goldbet_pick_is_refused(self):
+        empty = GoldbetPick(sel_id="", event_id="e1", discipline_id="d1")
+        self.assertEqual(TipGate().reason(gated_tip(pick=empty), NOW), "goldbet_pick_incomplete")
+        no_event = GoldbetPick(sel_id="s1", event_id="", discipline_id="d1")
+        self.assertEqual(TipGate().reason(gated_tip(pick=no_event), NOW), "goldbet_pick_incomplete")
+
+    def test_a_tip_without_a_goldbet_selection_is_refused(self):
+        row = gated_tip(ages=((0.0, "pinnacle"), (0.0, "bet365")))
+        self.assertEqual(TipGate().reason(row, NOW), "goldbet_pick_incomplete")
+
+    def test_the_switch_turns_only_the_reference_checks_off(self):
+        gate = TipGate(max_age=None, ws_max_silence=None, silent_seconds=lambda now: 25.0)
+        stale = gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle")))
+        self.assertIsNone(gate.reason(stale, NOW))
+        empty = GoldbetPick(sel_id="", event_id="e1", discipline_id="d1")
+        self.assertEqual(gate.reason(gated_tip(pick=empty), NOW), "goldbet_pick_incomplete")
+
+
+class GatedTipsTests(unittest.TestCase):
+    def test_a_stale_tip_is_held_back(self):
+        stale = gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle")))
+        payload = tips((stale,), [LiveFilter()], NOW, None, TipGate())
+        self.assertEqual(payload["surebets"], [])
+
+    def test_a_current_tip_is_sent(self):
+        payload = tips((gated_tip(),), [LiveFilter()], NOW, None, TipGate())
+        self.assertEqual(len(payload["surebets"]), 1)
+
+    def test_without_a_gate_nothing_changes(self):
+        stale = gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle")))
+        self.assertEqual(len(tips((stale,), [LiveFilter()], NOW)["surebets"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 if __name__ == "__main__":
