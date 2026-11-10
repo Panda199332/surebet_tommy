@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from .board import QuoteBoard
+from .diag import NULL_STATS
 from .match import MatchedEvent, Pending
 from .models import CycleResult
 
@@ -55,6 +56,7 @@ class SurebetSink:
         self.compares: tuple = ()
         # Enabled page filters. None until the page sends them, which scans everything.
         self.specs: tuple | None = None
+        self.stats = NULL_STATS
         self._match_ids: set[str] = set()
         self._pending_keys: set[tuple] = set()
         self._compare_lines: dict[str, str] = {}

@@ -7,6 +7,7 @@ import logging
 import time
 
 from .config import Settings
+from .diag import DropStats, attach_drop_log
 from .scanner import build
 from .sink import attach_match_log
 from .web import start_live_page
@@ -21,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     attach_match_log()
+    attach_drop_log()
     settings = Settings.from_env()
     updates = {}
     if args.goldbet:
@@ -33,6 +35,7 @@ def main(argv: list[str] | None = None) -> int:
         settings = replace(settings, **updates)
 
     scanner = build(settings)
+    scanner.engine.stats = scanner.sink.stats = DropStats()
     page = None
     try:
         if args.once:

@@ -85,41 +85,50 @@ class LiveFilter:
     hide_quarter: bool = False
 
 
-def keep(surebet: Surebet, spec: LiveFilter, now: datetime) -> bool:
-    if surebet.sport not in spec.sports or surebet.period not in spec.periods:
-        return False
+def reject_reason(surebet: Surebet, spec: LiveFilter, now: datetime) -> str | None:
+    """The first rule that removes a surebet, or None when the filter keeps it."""
+    if surebet.sport not in spec.sports:
+        return "sport"
+    if surebet.period not in spec.periods:
+        return "period"
     group = _market_group(surebet.market)
-    if group is None or not _chosen(group, spec.markets):
-        return False
+    if group is None:
+        return "market_unknown"
+    if not _chosen(group, spec.markets):
+        return "market"
     if not _sport_allows(surebet.sport, group, surebet.period):
-        return False
+        return "sport_market_period"
     percent = surebet.profit * _HUNDRED
     if spec.min_profit is not None and percent < spec.min_profit:
-        return False
+        return "min_profit"
     if spec.max_profit is not None and percent > spec.max_profit:
-        return False
+        return "max_profit"
     age = Decimal(str((now - surebet.detected_at).total_seconds()))
     if spec.min_age is not None and age < spec.min_age:
-        return False
+        return "min_age"
     if spec.max_age is not None and age > spec.max_age:
-        return False
+        return "max_age"
     leg_books = {leg.book for leg in surebet.legs}
     if not leg_books or not leg_books <= spec.books:
-        return False
+        return "books"
     if not spec.required <= leg_books:
-        return False
+        return "required_book"
     for leg in surebet.legs:
         if spec.min_odds is not None and leg.odds < spec.min_odds:
-            return False
+            return "min_odds"
         if spec.max_odds is not None and leg.odds > spec.max_odds:
-            return False
+            return "max_odds"
     if group in _LINE_GROUPS and surebet.market in _LINE_MARKETS and surebet.kind != "middle":
         digits = fraction_digits(surebet.line)
         if spec.hide_integer and digits == "0":
-            return False
+            return "hide_integer"
         if spec.hide_quarter and digits in {"25", "75"}:
-            return False
-    return True
+            return "hide_quarter"
+    return None
+
+
+def keep(surebet: Surebet, spec: LiveFilter, now: datetime) -> bool:
+    return reject_reason(surebet, spec, now) is None
 
 
 def keep_any(surebet: Surebet, specs: list[LiveFilter], now: datetime) -> bool:

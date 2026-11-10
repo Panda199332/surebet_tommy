@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .models import AWAY, EUROPEAN_HANDICAP, GAME_SPREAD, SET_SPREAD, SPREAD, Surebet
-from .page_filter import keep_any, parse_filter_specs
+from .page_filter import keep_any, parse_filter_specs, reject_reason
 
 logger = logging.getLogger("surebet")
 
@@ -27,10 +27,25 @@ _latency_lock = threading.Lock()
 _latency_logger: logging.Logger | None = None
 
 
-def tips(surebets: tuple, specs: list, now: datetime | None = None) -> dict:
+def tips(surebets: tuple, specs: list, now: datetime | None = None, stats=None) -> dict:
     moment = now or datetime.now(timezone.utc)
     kept = tuple(item for item in surebets if keep_any(item, specs, moment))
+    if stats is not None and stats.enabled:
+        _count_tip_drops(surebets, kept, specs, moment, stats)
     return snapshot(kept, (), moment)
+
+
+def _count_tip_drops(surebets: tuple, kept: tuple, specs: list, now: datetime, stats) -> None:
+    """Counts why a surebet the engine opened is not in the tips, once per rule and filter."""
+    kept_ids = {item.id for item in kept}
+    for item in surebets:
+        if item.id in kept_ids:
+            continue
+        if not specs:
+            stats.item("tips", "no_filter_sent", item, False, "tips")
+            continue
+        reasons = [reject_reason(item, spec, now) or "kept" for spec in specs]
+        stats.item("tips", "+".join(sorted(set(reasons))), item, False, "tips")
 
 
 def snapshot(surebets: tuple, compares: tuple = (), now: datetime | None = None) -> dict:
@@ -245,7 +260,7 @@ def _handler(sink):
                 with lock:
                     current = list(specs)
                 body = json.dumps(
-                    tips(tuple(sink.surebets), current),
+                    tips(tuple(sink.surebets), current, None, getattr(sink, "stats", None)),
                     ensure_ascii=False,
                 ).encode("utf-8")
                 self._send(200, "application/json; charset=utf-8", body)

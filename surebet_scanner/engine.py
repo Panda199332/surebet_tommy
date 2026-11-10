@@ -10,7 +10,8 @@ from itertools import product
 from .config import Settings
 from .expand import collect_cross_market, collect_handicap_middles
 from .match import MatchedEvent
-from .page_filter import keep
+from .diag import NULL_STATS
+from .page_filter import keep, reject_reason
 from .models import (
     AWAY,
     DOUBLE_CHANCE,
@@ -46,6 +47,7 @@ class SurebetEngine:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.open: dict[str, Surebet] = {}
+        self.stats = NULL_STATS
 
     def update(self, matches: list[MatchedEvent], now: datetime, specs=None) -> CycleResult:
         """Scan the matched events.
@@ -55,39 +57,72 @@ class SurebetEngine:
         allow are compared, so the best pair is the best pair inside that filter.
         What a filter then keeps is merged, so filters never mix their choices.
         """
+        stats = self.stats
+        stats.begin(now)
         if specs is None:
+            stats.scope = "all"
             found, views, compared = self._scan(matches, now)
             view_list = views
         else:
+            stats.describe_filters(specs)
             found = {}
             merged: dict[str, Surebet] = {}
             compared = 0
-            for spec in specs:
-                part_found, part_views, part_compared = self._scan(_restrict(matches, spec), now)
+            for index, spec in enumerate(specs):
+                stats.scope = f"filter{index}"
+                part_found, part_views, part_compared = self._scan(_restrict(matches, spec, stats), now)
                 compared = max(compared, part_compared)
                 # The age rule is judged when the page or tips show a row. Judging it
                 # here would drop a new row before it could ever grow old.
                 rule = replace(spec, min_age=None, max_age=None)
                 for item in part_found.values():
-                    if keep(item, rule, now):
+                    reason = reject_reason(item, rule, now)
+                    if reason is None:
+                        stats.count("result", "kept", item.sport, item.period, item.market, item.id)
                         _take_best(found, item)
+                    else:
+                        stats.item("filter", reason, item)
                 for item in part_views:
                     if keep(item, rule, now):
                         _take_best(merged, item)
             view_list = list(merged.values())
         closed = tuple(item for key, item in self.open.items() if key not in found)
+        self._log_closed(closed, matches, now)
+        stats.scope = "all"
+        stats.end_cycle()
         self.open = found
         return CycleResult(tuple(found.values()), closed, compared, tuple(view_list))
+
+    def _log_closed(self, closed, matches, now) -> None:
+        """Says why each surebet that was open last cycle is gone."""
+        stats = self.stats
+        if not stats.enabled or not closed:
+            return
+        for item in closed:
+            reason = stats.why_gone(item.id)
+            if reason is None:
+                alive = any(item.id.startswith(event.id + "|") for event in matches)
+                reason = "lifecycle:event_unmatched" if not alive else "lifecycle:candidate_gone"
+            life = (now - item.detected_at).total_seconds()
+            stats.gauge("open_lifetime_s", 1, life, life)
+            stats.item("closed", reason.replace(":", "_"), item)
 
     def _scan(
         self, matches: list[MatchedEvent], now: datetime
     ) -> tuple[dict[str, Surebet], list[Surebet], int]:
+        stats = self.stats
         found: dict[str, Surebet] = {}
         views: list[Surebet] = []
         compared = 0
         for event in matches:
             allowed, flags = _score_gate(event, self.settings.require_score)
             if not allowed:
+                reason = _score_reason(event)
+                stats.drop("scan", reason, event)
+                stats.detail(
+                    ("scan", reason, event.id),
+                    lambda: f"stage=scan reason={reason} {event.sport} {event.home} vs {event.away} scores={event.scores}",
+                )
                 continue
             grouped: dict[tuple, list[Quote]] = {}
             for quote in event.quotes:
@@ -100,17 +135,24 @@ class SurebetEngine:
                 ]
                 sides = _required_sides(event.sport, key.market, key.period)
                 if sides is None:
+                    stats.drop("scan", "market_not_supported", event, key.period, key.market)
                     continue
                 by_side: dict[str, list[Quote]] = {side: [] for side in sides}
                 for quote in fresh:
                     if quote.side in by_side:
                         by_side[quote.side].append(quote)
-                if any(not by_side[side] for side in sides):
+                absent = [side for side in sides if not by_side[side]]
+                if absent:
+                    stale = len(rows) - len(fresh)
+                    why = "missing_side_" + "+".join(absent) + ("_stale_quotes" if stale else "")
+                    stats.drop("scan", why, event, key.period, key.market)
                     continue
                 compared += 1
                 options = {side: _best(by_side[side]) for side in sides}
                 chosen = _choose(sides, options)
                 if chosen is None:
+                    books = "+".join(sorted({quote.book for quote in fresh}))
+                    stats.drop("scan", f"single_book_{books}", event, key.period, key.market)
                     continue
                 # A quarter line splits both legs into halves, so it needs the half-win
                 # arithmetic and stays out. A whole line refunds both legs when the total
@@ -119,6 +161,7 @@ class SurebetEngine:
                 structure = ""
                 if sides == (OVER, UNDER) and chosen[0].line is not None:
                     if not _is_single_line(chosen[0].line):
+                        stats.drop("scan", "quarter_line_unsupported", event, key.period, key.market)
                         continue
                     if not _is_half_line(chosen[0].line):
                         structure = "win+lose|push+push"
@@ -156,7 +199,12 @@ class SurebetEngine:
                         structure=structure,
                     )
                 )
-                if implied >= 1 or profit < self.settings.min_profit:
+                stats.gauge(f"best_profit_pct_{event.sport}", 1, float(profit * 100), float(profit * 100))
+                if implied >= 1:
+                    stats.count("scan", "not_profitable", event.sport, key.period, key.market, identity)
+                    continue
+                if profit < self.settings.min_profit:
+                    stats.item("scan", "below_min_profit", views[-1])
                     continue
                 previous = self.open.get(identity)
                 detected = previous.detected_at if previous else now
@@ -175,31 +223,38 @@ class SurebetEngine:
                     flags=flags,
                     structure=structure,
                 )
-            _collect_middles(event, now, flags, self.settings, self.open, found, views)
-            collect_handicap_middles(event, now, flags, self.settings, self.open, found, views)
-            collect_cross_market(event, now, flags, self.settings, self.open, found, views)
+            _collect_middles(event, now, flags, self.settings, self.open, found, views, stats)
+            collect_handicap_middles(event, now, flags, self.settings, self.open, found, views, stats)
+            collect_cross_market(event, now, flags, self.settings, self.open, found, views, stats)
             if event.sport == "Soccer":
                 for period in ("FT", "1H", "2H"):
-                    _collect_double_chance(event, period, now, flags, self.settings, self.open, found, views)
+                    _collect_double_chance(event, period, now, flags, self.settings, self.open, found, views, stats)
         return found, views, compared
 
 
-def _restrict(matches: list[MatchedEvent], spec) -> list[MatchedEvent]:
+def _restrict(matches: list[MatchedEvent], spec, stats=NULL_STATS) -> list[MatchedEvent]:
     """Keep only the quotes one filter can use; its other rules apply to the result."""
     restricted: list[MatchedEvent] = []
     for event in matches:
         if event.sport not in spec.sports:
+            stats.drop("restrict", "sport", event)
             continue
-        quotes = [
-            quote
-            for quote in event.quotes
-            if quote.period in spec.periods
-            and quote.book in spec.books
-            and (spec.min_odds is None or quote.odds >= spec.min_odds)
-            and (spec.max_odds is None or quote.odds <= spec.max_odds)
-        ]
+        quotes = []
+        for quote in event.quotes:
+            if quote.period not in spec.periods:
+                stats.count("restrict", "period", quote.sport, quote.period, quote.market, event.id)
+            elif quote.book not in spec.books:
+                stats.count("restrict", "book", quote.sport, quote.period, quote.market, event.id)
+            elif spec.min_odds is not None and quote.odds < spec.min_odds:
+                stats.count("restrict", "min_odds", quote.sport, quote.period, quote.market, event.id)
+            elif spec.max_odds is not None and quote.odds > spec.max_odds:
+                stats.count("restrict", "max_odds", quote.sport, quote.period, quote.market, event.id)
+            else:
+                quotes.append(quote)
         if quotes:
             restricted.append(replace(event, quotes=quotes))
+        else:
+            stats.drop("restrict", "no_quote_left", event)
     return restricted
 
 
@@ -220,22 +275,25 @@ _DC_PAIRS = (
 )
 
 
-def _collect_double_chance(event, period, now, flags, settings, opened, found, views) -> None:
+def _collect_double_chance(event, period, now, flags, settings, opened, found, views, stats=NULL_STATS) -> None:
     if period not in _SOCCER_DC_PERIODS:
         return
     for code, book_a, market_a, side_a, book_b, market_b, side_b in _DC_PAIRS:
         left = _priced(event, book_a, market_a, side_a, period, now, settings.max_leg_age)
         right = _priced(event, book_b, market_b, side_b, period, now, settings.max_leg_age)
         if left is None or right is None:
+            stats.drop("scan", "dc_missing_leg", event, period, code)
             continue
         implied = _ONE / left.odds + _ONE / right.odds
+        identity = f"{event.id}|{period}|{code}|"
         if implied >= 1:
+            stats.count("scan", "not_profitable", event.sport, period, code, identity)
             continue
         profit = _ONE / implied - 1
-        identity = f"{event.id}|{period}|{code}|"
         legs = (_dc_leg(left, implied), _dc_leg(right, implied))
         views.append(_dc_surebet(event, identity, period, code, legs, profit, now, flags))
         if profit < settings.min_profit:
+            stats.item("scan", "below_min_profit", views[-1])
             continue
         previous = opened.get(identity)
         detected = previous.detected_at if previous else now
@@ -285,7 +343,7 @@ def _dc_surebet(event, identity, period, market, legs, profit, detected, flags) 
     )
 
 
-def _collect_middles(event, now, flags, settings, opened, found, views) -> None:
+def _collect_middles(event, now, flags, settings, opened, found, views, stats=NULL_STATS) -> None:
     """Collect the pairs where the lower line is Over and the upper line is Under.
 
     Each line is a whole or half line, so a leg is settled in one step. A half
@@ -302,8 +360,10 @@ def _collect_middles(event, now, flags, settings, opened, found, views) -> None:
         if _required_sides(event.sport, quote.market, quote.period) != (OVER, UNDER):
             continue
         if now - quote.received_at > settings.max_leg_age:
+            stats.count("scan", "leg_too_old", event.sport, quote.period, quote.market, event.id)
             continue
         if not _is_single_line(quote.line):
+            stats.count("scan", "quarter_line_unsupported", event.sport, quote.period, quote.market, event.id)
             continue
         sides = grouped.setdefault((quote.period, quote.market), {})
         sides.setdefault(quote.side, {}).setdefault(quote.line, []).append(quote)
@@ -311,18 +371,26 @@ def _collect_middles(event, now, flags, settings, opened, found, views) -> None:
         over = sides.get(OVER)
         under = sides.get(UNDER)
         if not over or not under:
+            stats.count("scan", "middle_one_side_only", event.sport, period, market, event.id)
             continue
         for lower in sorted(over):
             for upper in sorted(under):
                 if upper <= lower:
+                    if upper < lower:
+                        stats.count("scan", "middle_wrong_orientation", event.sport, period, market, event.id)
                     continue
                 chosen = _middle_choice(_best(over[lower]), _best(under[upper]))
                 if chosen is None:
+                    stats.count("scan", "middle_single_book", event.sport, period, market, event.id)
                     continue
-                _middle_view(event, period, market, lower, upper, chosen, now, flags, settings, opened, found, views)
+                _middle_view(
+                    event, period, market, lower, upper, chosen, now, flags, settings, opened, found, views, stats
+                )
 
 
-def _middle_view(event, period, market, lower, upper, chosen, now, flags, settings, opened, found, views) -> None:
+def _middle_view(
+    event, period, market, lower, upper, chosen, now, flags, settings, opened, found, views, stats=NULL_STATS
+) -> None:
     """A pushed leg only gets its stake back, so the two outer cases are the lowest."""
     implied = _ONE / chosen[0].odds + _ONE / chosen[1].odds
     profit = _ONE / implied - 1
@@ -334,7 +402,11 @@ def _middle_view(event, period, market, lower, upper, chosen, now, flags, settin
     views.append(
         _middle_surebet(event, identity, period, market, line, legs, profit, now, flags, middle, size)
     )
-    if implied >= 1 or profit < settings.min_profit:
+    if implied >= 1:
+        stats.count("scan", "not_profitable", event.sport, period, market, identity)
+        return
+    if profit < settings.min_profit:
+        stats.item("scan", "below_min_profit", views[-1])
         return
     previous = opened.get(identity)
     detected = previous.detected_at if previous else now
@@ -455,6 +527,15 @@ def _choose(sides: tuple[str, ...], options: dict[str, list[Quote]]) -> tuple[Qu
             winner = combo
             winner_implied = implied
     return winner
+
+
+def _score_reason(event: MatchedEvent) -> str:
+    """Why the score gate refused the event, for the drop log."""
+    parsed = [parse_score(score) for score in event.scores.values()]
+    present = [item for item in parsed if item is not None]
+    if len(present) >= 2 and any(item != present[0] for item in present[1:]):
+        return "score_mismatch"
+    return "score_missing"
 
 
 def _score_gate(event: MatchedEvent, require_score: bool) -> tuple[bool, tuple[str, ...]]:

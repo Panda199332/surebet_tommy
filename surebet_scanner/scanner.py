@@ -40,8 +40,10 @@ class Scanner:
                 logger.exception("source failed %s", book)
                 if book:
                     self.board.fail_book(book)
+        self.board.diagnose(now, self.settings.max_leg_age, self.engine.stats)
         quotes = self.board.active(now, self.settings.max_leg_age)
         matches = self.matcher.match(quotes)
+        self._count_unmatched(quotes, matches)
         matched = matched_goldbet_ids(matches)
         for source in self.sources:
             mark = getattr(source, "set_matched_ids", None)
@@ -51,6 +53,21 @@ class Scanner:
         self._log_quarter_moneyline(quotes, matches, result)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
         return result
+
+    def _count_unmatched(self, quotes, matches) -> None:
+        """Counts the live events of one book that no event of the other book matched."""
+        stats = self.engine.stats
+        if not stats.enabled:
+            return
+        linked = {(quote.book, quote.source_event_id) for event in matches for quote in event.quotes}
+        seen: set[tuple] = set()
+        for quote in quotes:
+            key = (quote.book, quote.source_event_id)
+            if key in linked or key in seen:
+                continue
+            seen.add(key)
+            stats.count("match", f"event_unmatched_{quote.book}", quote.sport, unit=f"{key[0]}:{key[1]}")
+        stats.gauge("matched_events", len(matches), float(len(matches)), float(len(matches)))
 
     def sleep_seconds(self) -> float:
         return self.settings.loop_interval

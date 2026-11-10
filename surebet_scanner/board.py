@@ -12,6 +12,7 @@ import threading
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
+from .diag import age_bucket
 from .models import SPORTS, Quote, line_token
 
 
@@ -148,6 +149,44 @@ class QuoteBoard:
                     if now - quote.received_at <= max_age:
                         out.append(quote)
             return out
+
+    def diagnose(self, now: datetime, max_age: timedelta, stats) -> None:
+        """Counts what active() leaves out and why, and measures how old the kept quotes are."""
+        ages: dict[str, list] = {}
+        with self._lock:
+            for snap in self._snaps.values():
+                label = f"{snap.book}.{snap.sport}"
+                if snap.excluded:
+                    stats.count("board", f"snapshot_excluded_{snap.book}", snap.sport, unit=label)
+                    continue
+                if snap.last_success is None:
+                    stats.count("board", f"snapshot_never_succeeded_{snap.book}", snap.sport, unit=label)
+                    continue
+                snap_age = (now - snap.last_success).total_seconds()
+                stats.gauge(f"snapshot_age_{label}", 1, snap_age, snap_age)
+                if snap.status != "ok":
+                    stats.count("board", f"snapshot_{snap.status}_{snap.book}", snap.sport, unit=label)
+                if now - snap.last_success > max_age:
+                    stats.count("board", f"snapshot_stale_{snap.book}", snap.sport, unit=label)
+                    continue
+                for quote in snap.quotes:
+                    age = (now - quote.received_at).total_seconds()
+                    if now - quote.received_at <= max_age:
+                        entry = ages.setdefault(snap.book, [0, 0.0, 0.0])
+                        entry[0] += 1
+                        entry[1] += age
+                        entry[2] = max(entry[2], age)
+                        continue
+                    stats.count(
+                        "board",
+                        f"quote_stale_{snap.book}_{age_bucket(age)}",
+                        quote.sport,
+                        quote.period,
+                        quote.market,
+                        f"{snap.book}:{quote.source_event_id}",
+                    )
+        for book, (count, total, maximum) in ages.items():
+            stats.gauge(f"quote_age_{book}", count, total, maximum)
 
     def status_lines(self) -> list[str]:
         with self._lock:
