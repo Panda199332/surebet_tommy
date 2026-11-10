@@ -377,7 +377,7 @@ function migrateMarkets(spec, stored) {
     chosen.add("draw_no_bet");
   }
   if (chosen.has("handicap")) chosen.add("european_handicap");
-  if (chosen.has("european_handicap")) chosen.add("cross_market");
+  if (chosen.has("european_handicap") || chosen.has("draw_no_bet")) chosen.add("cross_market");
   spec.markets = [...chosen];
 }
 
