@@ -25,6 +25,10 @@ class QuoteRef:
     line: str
 
 
+# A quote that a periodic refresh did not restamp for this long is no longer offered.
+MERGE_KEEP = timedelta(seconds=30)
+
+
 @dataclass
 class Snap:
     book: str
@@ -70,6 +74,45 @@ class QuoteBoard:
                 return
             kept = [quote for quote in snap.quotes if str(quote.source_event_id) not in ids]
             kept.extend(quotes)
+            snap.quotes = kept
+            snap.last_success = now
+            snap.status = "ok"
+
+
+    def merge_quotes(self, book: str, sport: str, quotes: list[Quote], now: datetime) -> None:
+        """Adds quotes and refreshes the ones the board did not restamp after `now`.
+
+        A quote the book pushed while a snapshot request was in flight is newer than that
+        response, so it is kept instead of being overwritten by the older price.
+        """
+        with self._lock:
+            snap = self._snaps.get((book, sport))
+            if snap is None:
+                self._snaps[(book, sport)] = Snap(
+                    book=book,
+                    sport=sport,
+                    quotes=list(quotes),
+                    last_success=now,
+                    status="ok",
+                    excluded=False,
+                )
+                return
+            if snap.excluded:
+                return
+            incoming = list(quotes)
+            incoming_keys = {_key(quote) for quote in incoming}
+            kept: list[Quote] = []
+            newer: set[tuple] = set()
+            for quote in snap.quotes:
+                key = _key(quote)
+                if key not in incoming_keys:
+                    if now - quote.received_at <= MERGE_KEEP:
+                        kept.append(quote)
+                    continue
+                if quote.received_at > now:
+                    kept.append(quote)
+                    newer.add(key)
+            kept.extend(quote for quote in incoming if _key(quote) not in newer)
             snap.quotes = kept
             snap.last_success = now
             snap.status = "ok"
@@ -205,4 +248,14 @@ def _matches(quote: Quote, ref: QuoteRef) -> bool:
         and quote.market == ref.market
         and quote.side == ref.side
         and line_token(quote.line) == ref.line
+    )
+
+
+def _key(quote: Quote) -> tuple[str, str, str, str, str]:
+    return (
+        quote.source_event_id,
+        quote.period,
+        quote.market,
+        quote.side,
+        line_token(quote.line),
     )

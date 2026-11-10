@@ -22,6 +22,7 @@ class Settings:
     max_leg_age: timedelta = timedelta(seconds=8)
     require_score: bool = True
     pinnacle_rps: float = 20
+    pinnacle_refresh: float = 2.0
     loop_interval: float = 0.05
     pinnacle_base: str = "https://pinnapi.com"
     pinnacle_key: str = ""
@@ -50,6 +51,12 @@ class Settings:
         raw_rps = os.environ.get("SUREBET_PINNACLE_RPS")
         if raw_rps:
             settings = replace(settings, pinnacle_rps=min(30.0, max(1.0, float(raw_rps))))
+        raw_refresh = os.environ.get("SUREBET_PINNACLE_REFRESH")
+        if raw_refresh:
+            settings = replace(
+                settings,
+                pinnacle_refresh=min(60.0, max(0.0, float(raw_refresh))),
+            )
         raw_interval = os.environ.get("SUREBET_GOLDBET_INTERVAL")
         if raw_interval:
             settings = replace(

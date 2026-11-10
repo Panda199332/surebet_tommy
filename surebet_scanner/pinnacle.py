@@ -2,6 +2,7 @@
 
 wss://pinnapi.com/ws/feed sends live Soccer, Basketball, and Tennis frames.
 When it drops, backfill with GET /kit/v1/markets?sport_id=&event_type=live&when_stale=hide.
+A periodic refresh re-reads the same endpoint, so quotes that did not change stop aging out.
 The since increment is not used.
 REST periods are folded only via description.
 A tennis parent's spread and total are set lines; only the (Games) child is a game line.
@@ -76,6 +77,8 @@ SPORT_IDS = {"Soccer": 1, "Tennis": 2, "Basketball": 3}
 SPORT_BY_ID = {sport_id: name for name, sport_id in SPORT_IDS.items()}
 SCALE_MAX_RPS = 30
 DEFAULT_RPS = 20
+DEFAULT_REFRESH = 2.0
+MAX_REFRESH = 60.0
 FEED_URL = "wss://pinnapi.com/ws/feed"
 
 _SECT_BY_MARKET = {
@@ -864,7 +867,6 @@ def urllib_transport(url: str, headers: dict[str, str], timeout: float = 10) -> 
         with request.urlopen(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8")
             payload = json.loads(body)
-            log_raw("markets", payload, url=url, status=resp.status)
             return resp.status, payload
     except error.HTTPError as exc:
         raw = exc.read().decode("utf-8", errors="replace")
@@ -872,7 +874,6 @@ def urllib_transport(url: str, headers: dict[str, str], timeout: float = 10) -> 
             payload = json.loads(raw)
         except json.JSONDecodeError:
             payload = {"error": raw[:200]}
-        log_raw("markets", payload, url=url, status=exc.code)
         return exc.code, payload
 
 
@@ -882,12 +883,14 @@ class PinnacleApi:
         self.key = key
         self.transport = transport
 
-    def markets(self, sport_id: int) -> dict:
+    def markets(self, sport_id: int, *, log: bool = True) -> dict:
         url = (
             f"{self.base}/kit/v1/markets"
             f"?sport_id={sport_id}&event_type=live&when_stale=hide"
         )
         status, payload = self.transport(url, {"x-portal-apikey": self.key})
+        if log:
+            log_raw("markets", payload, url=url, status=status)
         if status == 429:
             raise RateLimit()
         if status != 200 or not isinstance(payload, dict):
@@ -898,10 +901,17 @@ class PinnacleApi:
 class PinnacleSource:
     book = "pinnacle"
 
-    def __init__(self, api: PinnacleApi, sports: tuple[str, ...] = ("Soccer", "Basketball", "Tennis"), rps: float = DEFAULT_RPS):
+    def __init__(
+        self,
+        api: PinnacleApi,
+        sports: tuple[str, ...] = ("Soccer", "Basketball", "Tennis"),
+        rps: float = DEFAULT_RPS,
+        refresh_interval: float = DEFAULT_REFRESH,
+    ):
         self.api = api
         self.sports = sports
         self.target_rps = _cap_rps(rps)
+        self.refresh_interval = _cap_refresh(refresh_interval)
         self.feed_stale = False
         self._events: dict[str, dict[str, dict]] = {sport: {} for sport in sports}
         self._lock = threading.Lock()
@@ -969,6 +979,33 @@ class PinnacleSource:
                 continue
             self._store_sport(sport, payload.get("events") or [])
             self._publish(sport, board, now)
+
+    def refresh(self, board: QuoteBoard, now: datetime) -> None:
+        """Re-reads the live markets over REST so quotes that did not change stop aging out.
+
+        The WebSocket only pushes markets that change, so an unchanged quote keeps its old
+        received_at and ages out. This merge keeps those quotes alive without dropping the
+        events the REST snapshot no longer lists. A failure here never fails the sport,
+        because the WebSocket status still decides whether the book is healthy.
+        """
+        if self.refresh_interval <= 0 or self.feed_stale:
+            return
+        for sport in self.sports:
+            try:
+                payload = self.api.markets(SPORT_IDS[sport], log=False)
+            except RateLimit:
+                logger.warning("pinnacle 429 refresh %s", sport)
+                continue
+            except (PinnacleError, OSError, TimeoutError):
+                logger.warning("pinnacle refresh failed %s", sport)
+                continue
+            if payload.get("stale") is True or payload.get("hidden") == "stale":
+                logger.warning("pinnacle stale refresh %s", sport)
+                continue
+            events = payload.get("events") or []
+            if not isinstance(events, list):
+                continue
+            self._publish_merge(sport, board, now, events)
 
     def _apply_snapshot(self, message: dict, board: QuoteBoard, now: datetime) -> None:
         sport = _sport_of(message)
@@ -1076,6 +1113,12 @@ class PinnacleSource:
             logger.info("pinnacle period dropped %s %s", sport, label)
         board.replace_sport(self.book, sport, parsed.quotes, now)
 
+    def _publish_merge(self, sport: str, board: QuoteBoard, now: datetime, events: list) -> None:
+        parsed = parse_pinnacle({"events": events}, sport, now)
+        for label in parsed.unknown_periods:
+            logger.info("pinnacle period dropped %s %s", sport, label)
+        board.merge_quotes(self.book, sport, parsed.quotes, now)
+
 
 class LiveFeed:
     def __init__(self, source: PinnacleSource):
@@ -1083,6 +1126,7 @@ class LiveFeed:
         self.reconnect = True
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._refresh: threading.Thread | None = None
         self._read = self._read_network
 
     def start(self, board: QuoteBoard) -> None:
@@ -1091,10 +1135,29 @@ class LiveFeed:
         self._board = board
         self._thread = threading.Thread(target=self._run, name="pinnacle-ws", daemon=True)
         self._thread.start()
+        interval = getattr(self.source, "refresh_interval", 0.0)
+        if interval > 0:
+            self._refresh = threading.Thread(
+                target=self._refresh_loop,
+                args=(board, interval),
+                name="pinnacle-refresh",
+                daemon=True,
+            )
+            self._refresh.start()
 
     def stop(self) -> None:
         self._stop.set()
         self.reconnect = False
+        thread = self._refresh
+        if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
+            thread.join(timeout=5)
+
+    def _refresh_loop(self, board: QuoteBoard, interval: float) -> None:
+        while not self._stop.wait(interval):
+            try:
+                self.source.refresh(board, datetime.now(timezone.utc))
+            except Exception:
+                logger.warning("pinnacle refresh failed")
 
     def _run(self) -> None:
         delay = 1.0
@@ -1157,6 +1220,16 @@ def _cap_rps(rps: float) -> float:
     if value <= 0:
         return float(DEFAULT_RPS)
     return min(value, float(SCALE_MAX_RPS))
+
+
+def _cap_refresh(seconds: float) -> float:
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        return float(DEFAULT_REFRESH)
+    if value != value or value < 0:
+        return 0.0
+    return min(value, float(MAX_REFRESH))
 
 
 class _FeedConn:

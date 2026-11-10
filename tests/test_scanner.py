@@ -73,8 +73,9 @@ class ScriptedApi:
         self.responses = list(responses)
         self.calls = 0
 
-    def markets(self, sport_id):
+    def markets(self, sport_id, *, log=True):
         self.calls += 1
+        self.logs = getattr(self, "logs", []) + [log]
         item = self.responses.pop(0)
         if item == "429":
             raise RateLimit()
@@ -168,6 +169,7 @@ class BoardAndSourceTests(unittest.TestCase):
         board = QuoteBoard()
         source.backfill(board, NOW)
         self.assertEqual(api.calls, 1)
+        self.assertEqual(api.logs, [True])
         self.assertEqual(board._snaps[("pinnacle", "Soccer")].status, "failed")
         source.poll(board, NOW + timedelta(seconds=1))
         self.assertEqual(api.calls, 1)
@@ -191,6 +193,150 @@ class BoardAndSourceTests(unittest.TestCase):
             self.assertIn("event_type=live", url)
             self.assertIn("when_stale=hide", url)
             self.assertEqual(key, "secret")
+
+    def test_refresh_restamps_quotes_the_websocket_did_not_change(self):
+        event = {
+            "event_id": 1,
+            "home": "Juventus",
+            "away": "Milan",
+            "is_have_odds": True,
+            "periods": {
+                "num_0": {
+                    "description": "Game",
+                    "money_line": {"home": 1.9, "away": 2.0},
+                }
+            },
+            "state": {"home": {"score": 1}, "away": {"score": 0}},
+        }
+        api = ScriptedApi([{"events": [event]}])
+        source = PinnacleSource(api, sports=("Soccer",), rps=20, refresh_interval=2.0)
+        board = QuoteBoard()
+        source.handle(_snapshot([event]), board, NOW)
+        self.assertEqual(len(board.active(NOW, timedelta(seconds=8))), 2)
+        source.refresh(board, NOW + timedelta(seconds=6))
+        self.assertEqual(api.calls, 1)
+        self.assertEqual(api.logs, [False])
+        quotes = board.active(NOW + timedelta(seconds=12), timedelta(seconds=8))
+        self.assertEqual(len(quotes), 2)
+        self.assertEqual({quote.received_at for quote in quotes}, {NOW + timedelta(seconds=6)})
+
+    def test_refresh_keeps_events_the_rest_snapshot_no_longer_lists(self):
+        first = {
+            "event_id": 1,
+            "home": "Juventus",
+            "away": "Milan",
+            "is_have_odds": True,
+            "periods": {"num_0": {"description": "Game", "money_line": {"home": 1.9, "away": 2.0}}},
+            "state": {"home": {"score": 1}, "away": {"score": 0}},
+        }
+        second = {
+            "event_id": 2,
+            "home": "Roma",
+            "away": "Lazio",
+            "is_have_odds": True,
+            "periods": {"num_0": {"description": "Game", "money_line": {"home": 1.7, "away": 2.2}}},
+            "state": {"home": {"score": 0}, "away": {"score": 0}},
+        }
+        api = ScriptedApi([{"events": [first]}])
+        source = PinnacleSource(api, sports=("Soccer",), rps=20, refresh_interval=2.0)
+        board = QuoteBoard()
+        source.handle(_snapshot([first, second]), board, NOW)
+        source.refresh(board, NOW + timedelta(seconds=3))
+        quotes = board.active(NOW + timedelta(seconds=3), timedelta(seconds=8))
+        self.assertEqual({quote.source_event_id for quote in quotes}, {"1", "2"})
+        self.assertEqual(len(quotes), 4)
+
+    def test_refresh_keeps_a_price_the_websocket_pushed_during_the_request(self):
+        event = {
+            "event_id": 1,
+            "home": "Juventus",
+            "away": "Milan",
+            "is_have_odds": True,
+            "periods": {"num_0": {"description": "Game", "money_line": {"home": 1.9, "away": 2.0}}},
+            "state": {"home": {"score": 1}, "away": {"score": 0}},
+        }
+        pushed = {
+            "type": "live",
+            "sport_id": 1,
+            "op": "upd",
+            "rec": {
+                "event_id": 1,
+                "periods": {"num_0": {"description": "Game", "money_line": {"home": 2.5}}},
+            },
+        }
+        api = ScriptedApi([{"events": [event]}])
+        source = PinnacleSource(api, sports=("Soccer",), rps=20, refresh_interval=2.0)
+        board = QuoteBoard()
+        source.handle(_snapshot([event]), board, NOW)
+        source.handle(pushed, board, NOW + timedelta(seconds=7))
+        source.refresh(board, NOW + timedelta(seconds=6))
+        quotes = board.active(NOW + timedelta(seconds=7), timedelta(seconds=8))
+        home = next(quote for quote in quotes if quote.side == "Home")
+        self.assertEqual(home.odds, Decimal("2.500"))
+        self.assertEqual(home.received_at, NOW + timedelta(seconds=7))
+        away = next(quote for quote in quotes if quote.side == "Away")
+        self.assertEqual(away.odds, Decimal("2.000"))
+        self.assertEqual(away.received_at, NOW + timedelta(seconds=7))
+
+    def test_refresh_failure_keeps_the_sport_healthy(self):
+        event = {
+            "event_id": 1,
+            "home": "Juventus",
+            "away": "Milan",
+            "is_have_odds": True,
+            "periods": {"num_0": {"description": "Game", "money_line": {"home": 1.9, "away": 2.0}}},
+            "state": {"home": {"score": 1}, "away": {"score": 0}},
+        }
+        api = ScriptedApi(["429"])
+        source = PinnacleSource(api, sports=("Soccer",), rps=20, refresh_interval=2.0)
+        board = QuoteBoard()
+        source.handle(_snapshot([event]), board, NOW)
+        source.refresh(board, NOW + timedelta(seconds=2))
+        self.assertEqual(api.calls, 1)
+        self.assertEqual(board._snaps[("pinnacle", "Soccer")].status, "ok")
+        self.assertTrue(board.active(NOW + timedelta(seconds=2), timedelta(seconds=8)))
+
+    def test_refresh_drops_a_quote_it_did_not_restamp_for_long(self):
+        event = {
+            "event_id": 1,
+            "home": "Juventus",
+            "away": "Milan",
+            "is_have_odds": True,
+            "periods": {"num_0": {"description": "Game", "money_line": {"home": 1.9, "away": 2.0}}},
+            "state": {"home": {"score": 1}, "away": {"score": 0}},
+        }
+        api = ScriptedApi([{"events": []}])
+        source = PinnacleSource(api, sports=("Soccer",), rps=20, refresh_interval=2.0)
+        board = QuoteBoard()
+        source.handle(_snapshot([event]), board, NOW)
+        source.refresh(board, NOW + timedelta(seconds=31))
+        self.assertEqual(board._snaps[("pinnacle", "Soccer")].quotes, [])
+
+    def test_refresh_is_off_when_the_interval_is_zero(self):
+        api = ScriptedApi([])
+        source = PinnacleSource(api, sports=("Soccer",), rps=20, refresh_interval=0)
+        source.refresh(QuoteBoard(), NOW)
+        self.assertEqual(api.calls, 0)
+
+    def test_refresh_skips_a_stale_feed(self):
+        api = ScriptedApi([])
+        source = PinnacleSource(api, sports=("Soccer",), rps=20, refresh_interval=2.0)
+        board = QuoteBoard()
+        source.handle({"type": "status", "feed": "live", "stale": True}, board, NOW)
+        source.refresh(board, NOW)
+        self.assertEqual(api.calls, 0)
+
+    def test_refresh_loop_calls_refresh_until_stopped(self):
+        source = PinnacleSource(ScriptedApi([]), sports=("Soccer",), rps=20, refresh_interval=2.0)
+        calls = []
+
+        def refresh(board, now):
+            calls.append(now)
+            source.feed._stop.set()
+
+        source.refresh = refresh
+        source.feed._refresh_loop(QuoteBoard(), 0.0)
+        self.assertEqual(len(calls), 1)
 
     def test_poll_does_not_rotate_markets(self):
         api = ScriptedApi([{"events": [], "stale": False}] * 5)
@@ -587,6 +733,27 @@ class ConfigTests(unittest.TestCase):
                 os.environ.pop("SUREBET_GOLDBET_INTERVAL", None)
             else:
                 os.environ["SUREBET_GOLDBET_INTERVAL"] = previous
+
+    def test_pinnacle_refresh_is_clamped_and_off_at_zero(self):
+        previous = os.environ.get("SUREBET_PINNACLE_REFRESH")
+        os.environ["SUREBET_PINNACLE_REFRESH"] = "90"
+        try:
+            self.assertEqual(Settings.from_env().pinnacle_refresh, 60)
+            os.environ["SUREBET_PINNACLE_REFRESH"] = "0"
+            self.assertEqual(Settings.from_env().pinnacle_refresh, 0)
+        finally:
+            if previous is None:
+                os.environ.pop("SUREBET_PINNACLE_REFRESH", None)
+            else:
+                os.environ["SUREBET_PINNACLE_REFRESH"] = previous
+
+    def test_pinnacle_refresh_defaults_to_two_seconds(self):
+        previous = os.environ.pop("SUREBET_PINNACLE_REFRESH", None)
+        try:
+            self.assertEqual(Settings.from_env().pinnacle_refresh, 2.0)
+        finally:
+            if previous is not None:
+                os.environ["SUREBET_PINNACLE_REFRESH"] = previous
 
     def test_matched_goldbet_ids_reach_the_live_source(self):
         class Source:

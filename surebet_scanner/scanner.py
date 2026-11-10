@@ -146,7 +146,13 @@ def build(settings: Settings) -> Scanner:
     if "pinnacle" in settings.books:
         if settings.pinnacle_key:
             api = PinnacleApi(settings.pinnacle_base, settings.pinnacle_key)
-            sources.append(PinnacleSource(api, rps=settings.pinnacle_rps))
+            sources.append(
+                PinnacleSource(
+                    api,
+                    rps=settings.pinnacle_rps,
+                    refresh_interval=settings.pinnacle_refresh,
+                )
+            )
         else:
             logger.warning("PINNAPI_KEY is missing so pinnacle will not start")
     matcher = EventMatcher(AliasBook.load(settings.alias_path))
