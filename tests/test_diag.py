@@ -13,6 +13,7 @@ from surebet_scanner.match import EventMatcher, MatchedEvent
 from surebet_scanner.models import OVER, UNDER, GoldbetPick, Leg, Quote, Surebet
 from surebet_scanner.page_filter import LiveFilter, TipGate
 from surebet_scanner.scanner import Scanner
+from surebet_scanner.sink import SurebetSink
 from surebet_scanner.web import tips
 
 
@@ -245,6 +246,52 @@ class GatedTipDropTests(DropBase):
         stats.flush()
         self.assertEqual(payload["surebets"], [])
         self.assertIn("reason=goldbet_pick_incomplete", self.text())
+
+
+class StageGaugeTests(DropBase):
+    """A cycle says where its time went, so the next speed change is measured."""
+
+    class QuietSource:
+        book = "goldbet"
+
+        def poll(self, board, now):
+            return None
+
+    def run_cycle(self):
+        scanner = Scanner(
+            Settings(),
+            [self.QuietSource()],
+            EventMatcher(),
+            SurebetEngine(Settings()),
+            SurebetSink(),
+        )
+        scanner.engine.stats = DropStats(window=0)
+        scanner.run_once()
+        scanner.engine.stats.flush()
+        return self.text()
+
+    def test_every_stage_is_measured(self):
+        text = self.run_cycle()
+        for name in ("stage_collect_s", "stage_match_s", "stage_compute_s", "stage_publish_s", "stage_cycle_s"):
+            self.assertIn(f"gauge name={name} n=1", text)
+
+    def test_the_whole_cycle_is_not_shorter_than_its_parts(self):
+        stats = DropStats(window=0)
+        scanner = Scanner(
+            Settings(),
+            [self.QuietSource()],
+            EventMatcher(),
+            SurebetEngine(Settings()),
+            SurebetSink(),
+        )
+        scanner.engine.stats = stats
+        scanner.run_once()
+        stats.flush()
+        text = self.text()
+        total = float(text.split("gauge name=stage_cycle_s n=1 avg=")[1].split(" ")[0])
+        for name in ("stage_collect_s", "stage_match_s", "stage_compute_s", "stage_publish_s"):
+            part = float(text.split(f"gauge name={name} n=1 avg=")[1].split(" ")[0])
+            self.assertLessEqual(part, total + 0.001)
 
 
 class BoardAndTipsDropTests(DropBase):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timezone
 
 from .board import QuoteBoard
@@ -33,6 +34,8 @@ class Scanner:
 
     def run_once(self) -> CycleResult:
         now = self.clock()
+        clock = time.monotonic
+        started = clock()
         for source in self.sources:
             book = getattr(source, "book", "")
             try:
@@ -43,18 +46,37 @@ class Scanner:
                     self.board.fail_book(book)
         self._count_protected()
         self.board.diagnose(now, self.settings.max_leg_age, self.engine.stats)
+        collected = clock()
         quotes = self.board.active(now, self.settings.max_leg_age)
         matches = self.matcher.match(quotes)
         self._count_unmatched(matches)
+        matched_at = clock()
         matched = matched_goldbet_ids(matches)
         for source in self.sources:
             mark = getattr(source, "set_matched_ids", None)
             if mark:
                 mark(matched)
         result = self.engine.update(matches, now, getattr(self.sink, "specs", ()))
+        computed = clock()
         self._log_quarter_moneyline(quotes, matches, result)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
+        self._count_stages(started, collected, matched_at, computed, clock())
         return result
+
+    def _count_stages(self, started, collected, matched_at, computed, finished) -> None:
+        """Where the cycle time goes, so the next speed change is chosen from data."""
+        stats = self.engine.stats
+        if not stats.enabled:
+            return
+        stages = (
+            ("stage_collect_s", collected - started),
+            ("stage_match_s", matched_at - collected),
+            ("stage_compute_s", computed - matched_at),
+            ("stage_publish_s", finished - computed),
+            ("stage_cycle_s", finished - started),
+        )
+        for name, seconds in stages:
+            stats.gauge(name, 1, seconds, seconds)
 
     def _count_protected(self) -> None:
         """How many prices the protection window kept from an older snapshot."""
