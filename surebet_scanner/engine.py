@@ -42,6 +42,26 @@ _SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
 _SOCCER_DC_PERIODS = _SOCCER_PERIODS
 _BASKET_TOTAL_PERIODS = frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"})
 _TENNIS_SET_PERIODS = SET_PERIODS
+_NONE: frozenset[str] = frozenset()
+# The markets the screenshots cover, and the periods each one runs in. This is the
+# whole contract with the client: a market outside it is out of scope, not a defect.
+_MARKET_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
+    "Soccer": {
+        TOTAL: _SOCCER_PERIODS,
+        DRAW_NO_BET: _SOCCER_PERIODS,
+        MONEYLINE: _SOCCER_PERIODS,
+        EUROPEAN_HANDICAP: _SOCCER_PERIODS,
+    },
+    "Basketball": {TOTAL: _BASKET_TOTAL_PERIODS},
+    "Tennis": {TOTAL: frozenset({"FT"}), SET_TOTAL: _TENNIS_SET_PERIODS},
+}
+_MARKET_SIDES: dict[str, tuple[str, ...]] = {
+    TOTAL: (OVER, UNDER),
+    SET_TOTAL: (OVER, UNDER),
+    DRAW_NO_BET: (HOME, AWAY),
+    MONEYLINE: (HOME, DRAW, AWAY),
+    EUROPEAN_HANDICAP: (HOME, DRAW, AWAY),
+}
 
 
 class SurebetEngine:
@@ -49,6 +69,8 @@ class SurebetEngine:
         self.settings = settings
         self.open: dict[str, Surebet] = {}
         self.stats = NULL_STATS
+        self._cycle_outside: set[tuple[str, str, str]] = set()
+        self._outside: frozenset[tuple[str, str, str]] = frozenset()
 
     def update(self, matches: list[MatchedEvent], now: datetime, specs=None) -> CycleResult:
         """Scan the matched events.
@@ -60,6 +82,8 @@ class SurebetEngine:
         """
         stats = self.stats
         stats.begin(now)
+        self._cycle_outside = set()
+
         if specs is None:
             stats.scope = "all"
             found, views, compared = self._scan(matches, now)
@@ -89,10 +113,30 @@ class SurebetEngine:
             view_list = list(merged.values())
         closed = tuple(item for key, item in self.open.items() if key not in found)
         self._log_closed(closed, matches, now)
+        self._note_outside()
         stats.scope = "all"
         stats.end_cycle()
         self.open = found
         return CycleResult(tuple(found.values()), closed, compared, tuple(view_list))
+
+    def _note_outside(self) -> None:
+        """Writes once which markets the board carries that the screenshots do not cover.
+
+        It is one line per change instead of one drop count per cycle, so the log
+        says what is missing without pretending it is a lost surebet.
+        """
+        stats = self.stats
+        if not stats.enabled:
+            return
+        current = frozenset(self._cycle_outside)
+        if current == self._outside:
+            return
+        self._outside = current
+        if not current:
+            stats.note("markets outside the contract: none")
+            return
+        listed = ", ".join(f"{sport} {market} {period}" for sport, market, period in sorted(current))
+        stats.note(f"markets outside the contract: {listed}")
 
     def _log_closed(self, closed, matches, now) -> None:
         """Says why each surebet that was open last cycle is gone."""
@@ -136,7 +180,8 @@ class SurebetEngine:
                 ]
                 sides = _required_sides(event.sport, key.market, key.period)
                 if sides is None:
-                    stats.drop("scan", "market_not_supported", event, key.period, key.market)
+                    # Out of scope rather than lost: the screenshots do not offer it.
+                    self._cycle_outside.add((event.sport, key.market, key.period))
                     continue
                 by_side: dict[str, list[Quote]] = {side: [] for side in sides}
                 for quote in fresh:
@@ -489,21 +534,20 @@ def _is_single_line(line: Decimal) -> bool:
 
 
 def _required_sides(sport: str, market: str, period: str) -> tuple[str, ...] | None:
-    if sport == "Soccer" and period in _SOCCER_PERIODS:
-        if market == TOTAL:
-            return (OVER, UNDER)
-        if market == DRAW_NO_BET:
-            return (HOME, AWAY)
-        if market in {MONEYLINE, EUROPEAN_HANDICAP}:
-            return (HOME, DRAW, AWAY)
+    """The sides a market needs on the same line, or None when it is out of scope."""
+    if not market_supported(sport, market, period):
         return None
-    if sport == "Basketball" and market == TOTAL and period in _BASKET_TOTAL_PERIODS:
-        return (OVER, UNDER)
-    if sport == "Tennis" and market == TOTAL and period == "FT":
-        return (OVER, UNDER)
-    if sport == "Tennis" and market == SET_TOTAL and period in _TENNIS_SET_PERIODS:
-        return (OVER, UNDER)
-    return None
+    return _MARKET_SIDES[market]
+
+
+def market_supported(sport: str, market: str, period: str) -> bool:
+    """Whether the approved markets cover this sport, market and period.
+
+    The table is the whole contract with the screenshots the client bets from.
+    Anything outside it is not a defect: it is simply not offered, so it is
+    skipped without a drop count.
+    """
+    return period in _MARKET_CONTRACT.get(sport, {}).get(market, _NONE)
 
 
 def _best(quotes: list[Quote]) -> list[Quote]:
