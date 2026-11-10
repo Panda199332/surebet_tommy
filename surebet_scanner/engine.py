@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from itertools import product
@@ -9,6 +10,7 @@ from itertools import product
 from .config import Settings
 from .expand import collect_cross_market, collect_handicap_middles
 from .match import MatchedEvent
+from .page_filter import keep
 from .models import (
     AWAY,
     DOUBLE_CHANCE,
@@ -45,7 +47,41 @@ class SurebetEngine:
         self.settings = settings
         self.open: dict[str, Surebet] = {}
 
-    def update(self, matches: list[MatchedEvent], now: datetime) -> CycleResult:
+    def update(self, matches: list[MatchedEvent], now: datetime, specs=None) -> CycleResult:
+        """Scan the matched events.
+
+        Without specs every quote is scanned. With specs, each filter is scanned on
+        its own: only the quotes that its sports, periods, books and odds range
+        allow are compared, so the best pair is the best pair inside that filter.
+        What a filter then keeps is merged, so filters never mix their choices.
+        """
+        if specs is None:
+            found, views, compared = self._scan(matches, now)
+            view_list = views
+        else:
+            found = {}
+            merged: dict[str, Surebet] = {}
+            compared = 0
+            for spec in specs:
+                part_found, part_views, part_compared = self._scan(_restrict(matches, spec), now)
+                compared = max(compared, part_compared)
+                # The age rule is judged when the page or tips show a row. Judging it
+                # here would drop a new row before it could ever grow old.
+                rule = replace(spec, min_age=None, max_age=None)
+                for item in part_found.values():
+                    if keep(item, rule, now):
+                        _take_best(found, item)
+                for item in part_views:
+                    if keep(item, rule, now):
+                        _take_best(merged, item)
+            view_list = list(merged.values())
+        closed = tuple(item for key, item in self.open.items() if key not in found)
+        self.open = found
+        return CycleResult(tuple(found.values()), closed, compared, tuple(view_list))
+
+    def _scan(
+        self, matches: list[MatchedEvent], now: datetime
+    ) -> tuple[dict[str, Surebet], list[Surebet], int]:
         found: dict[str, Surebet] = {}
         views: list[Surebet] = []
         compared = 0
@@ -145,9 +181,33 @@ class SurebetEngine:
             if event.sport == "Soccer":
                 for period in ("FT", "1H", "2H"):
                     _collect_double_chance(event, period, now, flags, self.settings, self.open, found, views)
-        closed = tuple(item for key, item in self.open.items() if key not in found)
-        self.open = found
-        return CycleResult(tuple(found.values()), closed, compared, tuple(views))
+        return found, views, compared
+
+
+def _restrict(matches: list[MatchedEvent], spec) -> list[MatchedEvent]:
+    """Keep only the quotes one filter can use; its other rules apply to the result."""
+    restricted: list[MatchedEvent] = []
+    for event in matches:
+        if event.sport not in spec.sports:
+            continue
+        quotes = [
+            quote
+            for quote in event.quotes
+            if quote.period in spec.periods
+            and quote.book in spec.books
+            and (spec.min_odds is None or quote.odds >= spec.min_odds)
+            and (spec.max_odds is None or quote.odds <= spec.max_odds)
+        ]
+        if quotes:
+            restricted.append(replace(event, quotes=quotes))
+    return restricted
+
+
+def _take_best(target: dict[str, Surebet], item: Surebet) -> None:
+    """Two filters can find the same id; the higher profit stays."""
+    current = target.get(item.id)
+    if current is None or item.profit > current.profit:
+        target[item.id] = item
 
 
 _DC_PAIRS = (

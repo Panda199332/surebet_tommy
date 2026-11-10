@@ -265,6 +265,8 @@ def _handler(sink):
                 with lock:
                     specs.clear()
                     specs.extend(parsed)
+                if isinstance(payload, list):
+                    sink.specs = tuple(parsed)
                 self._send(200, "text/plain; charset=utf-8", b"ok")
                 return
             if path == "/api/latency":

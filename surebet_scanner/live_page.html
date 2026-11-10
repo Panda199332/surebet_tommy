@@ -613,6 +613,11 @@ document.getElementById("savedFilters").addEventListener("change", event => {
   const filter = filters.find(item => item.id === row.dataset.id);
   if (!filter) return;
   filter.enabled = event.target.checked;
+  if (!filter.enabled) {
+    // A switched-off filter keeps no sports, markets or periods checked.
+    filter.spec = Object.assign({}, filter.spec, { sports: [], markets: [], periods: [] });
+    if (filter.id === activeId) applySpec(filter.spec);
+  }
   persist();
   render(latest);
 });

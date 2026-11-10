@@ -47,7 +47,7 @@ class Scanner:
             mark = getattr(source, "set_matched_ids", None)
             if mark:
                 mark(matched)
-        result = self.engine.update(matches, now)
+        result = self.engine.update(matches, now, getattr(self.sink, "specs", None))
         self._log_quarter_moneyline(quotes, matches, result)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
         return result
