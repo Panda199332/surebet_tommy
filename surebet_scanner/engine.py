@@ -76,15 +76,16 @@ class SurebetEngine:
                 chosen = _choose(sides, options)
                 if chosen is None:
                     continue
-                # A whole line pushes both legs and a quarter line splits both, so a
-                # two-way total needs a half line. Whole lines stay in _collect_middles.
+                # A quarter line splits both legs into halves, so it needs the half-win
+                # arithmetic and stays out. A whole line refunds both legs when the total
+                # lands on it: no loss, zero profit in that one case, so it is flagged.
                 # A three-way market like the European handicap never pushes.
-                if (
-                    sides == (OVER, UNDER)
-                    and chosen[0].line is not None
-                    and not _is_half_line(chosen[0].line)
-                ):
-                    continue
+                structure = ""
+                if sides == (OVER, UNDER) and chosen[0].line is not None:
+                    if not _is_single_line(chosen[0].line):
+                        continue
+                    if not _is_half_line(chosen[0].line):
+                        structure = "win+lose|push+push"
                 implied = sum((_ONE / quote.odds) for quote in chosen)
                 profit = _ONE / implied - 1
                 identity = f"{event.id}|{key.period}|{key.market}|{key.line}"
@@ -116,6 +117,7 @@ class SurebetEngine:
                         profit=profit,
                         detected_at=now,
                         flags=flags,
+                        structure=structure,
                     )
                 )
                 if implied >= 1 or profit < self.settings.min_profit:
@@ -135,6 +137,7 @@ class SurebetEngine:
                     profit=profit,
                     detected_at=detected,
                     flags=flags,
+                    structure=structure,
                 )
             _collect_middles(event, now, flags, self.settings, self.open, found, views)
             collect_handicap_middles(event, now, flags, self.settings, self.open, found, views)

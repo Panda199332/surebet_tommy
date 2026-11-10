@@ -896,8 +896,26 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(result.opened, (), msg=f"{lower} {upper}")
             self.assertEqual(result.compares, (), msg=f"{lower} {upper}")
 
-    def test_same_line_non_half_line_is_not_a_surebet(self):
-        for line in (Decimal("2"), Decimal("2.25")):
+    def test_same_whole_line_opens_with_push_structure(self):
+        rows = [
+            q(market="Total", line=Decimal("2"), side=OVER, odds=Decimal("2.10")),
+            q(
+                book="pinnacle",
+                market="Total",
+                line=Decimal("2"),
+                side=UNDER,
+                odds=Decimal("2.10"),
+                source_event_id="2",
+            ),
+        ]
+        result = SurebetEngine(Settings()).update([event(rows)], NOW)
+        self.assertEqual(len(result.opened), 1)
+        self.assertEqual(result.opened[0].line, "2")
+        self.assertEqual(result.opened[0].kind, "surebet")
+        self.assertEqual(result.opened[0].structure, "win+lose|push+push")
+
+    def test_same_line_quarter_line_is_not_a_surebet(self):
+        for line in (Decimal("2.25"),):
             rows = [
                 q(market="Total", line=line, side=OVER, odds=Decimal("2.10")),
                 q(
