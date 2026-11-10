@@ -63,7 +63,6 @@ def tips(
     return snapshot(kept, (), moment)
 
 
-
 def tip_status(
     surebets: tuple,
     tip_id: str,
