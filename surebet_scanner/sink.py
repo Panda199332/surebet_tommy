@@ -71,13 +71,15 @@ class SurebetSink:
                     f"{leg.book} {leg.side} {leg.odds} ({leg.stake:.4f})" for leg in item.legs
                 )
                 logger.info(
-                    "surebet %s %s vs %s %s profit=%.4f %s",
+                    "%s %s %s vs %s %s profit=%.4f %s%s",
+                    item.kind,
                     item.sport,
                     item.home,
                     item.away,
                     item.market if not item.line else f"{item.market} {item.line}",
                     float(item.profit),
                     legs,
+                    _extra_text(item),
                 )
         for item in result.closed:
             logger.info("surebet closed %s %s vs %s %s", item.sport, item.home, item.away, item.market)
@@ -147,6 +149,16 @@ def _compare_text(item) -> str:
         f"compare {item.sport} {item.home} vs {item.away} {item.period} {item.market} "
         f"{legs} = {percent:+.2f}%"
     )
+
+
+def _extra_text(item) -> str:
+    """Structure and middle details, empty for a plain same-line surebet."""
+    parts = []
+    if item.structure:
+        parts.append(f"structure={item.structure}")
+    if item.middle_size:
+        parts.append(f"middle={float(item.middle):.4f} size={item.middle_size}")
+    return (" " + " ".join(parts)) if parts else ""
 
 
 def _pending_key(row: Pending) -> tuple:

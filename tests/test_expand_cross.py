@@ -215,5 +215,20 @@ class DrawNoBetCrossTests(unittest.TestCase):
         self.assertEqual(len(views), 1)
         self.assertLess(views[0].profit, 0)
 
+class SinkLogTests(unittest.TestCase):
+    def test_opened_cross_market_logs_its_kind_and_structure(self):
+        import logging
+
+        from surebet_scanner.board import QuoteBoard
+        from surebet_scanner.sink import SurebetSink
+
+        result = run([away_win(), home_eh("1")])
+        with self.assertLogs("surebet", level=logging.INFO) as logs:
+            SurebetSink().publish(result, QuoteBoard(), [], [])
+        text = "\n".join(logs.output)
+        self.assertIn("surebet Soccer Juventus vs Milan CrossMarket", text)
+        self.assertIn("structure=win+lose", text)
+
+
 if __name__ == "__main__":
     unittest.main()
