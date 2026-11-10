@@ -31,8 +31,10 @@ import socket
 import ssl
 import struct
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from urllib import error, request
@@ -77,9 +79,12 @@ SPORT_IDS = {"Soccer": 1, "Tennis": 2, "Basketball": 3}
 SPORT_BY_ID = {sport_id: name for name, sport_id in SPORT_IDS.items()}
 SCALE_MAX_RPS = 30
 DEFAULT_RPS = 20
-DEFAULT_REFRESH = 2.0
+DEFAULT_REFRESH = 1.0
 MAX_REFRESH = 60.0
 FEED_URL = "wss://pinnapi.com/ws/feed"
+# The server pings every 30 seconds, so this much silence means the socket died.
+FEED_IDLE_LIMIT = 90.0
+FEED_READ_TIMEOUT = 1.0
 
 _SECT_BY_MARKET = {
     MONEYLINE: "Moneyline",
@@ -913,6 +918,8 @@ class PinnacleSource:
         self.target_rps = _cap_rps(rps)
         self.refresh_interval = _cap_refresh(refresh_interval)
         self.feed_stale = False
+        self._blocked_until: datetime | None = None
+        self._pool: ThreadPoolExecutor | None = None
         self._events: dict[str, dict[str, dict]] = {sport: {} for sport in sports}
         self._lock = threading.Lock()
         self.feed = LiveFeed(self)
@@ -926,6 +933,10 @@ class PinnacleSource:
 
     def stop(self) -> None:
         self.feed.stop()
+        pool = self._pool
+        self._pool = None
+        if pool is not None:
+            pool.shutdown(wait=False)
 
     def poll(self, board: QuoteBoard, now: datetime) -> None:
         return
@@ -990,22 +1001,47 @@ class PinnacleSource:
         """
         if self.refresh_interval <= 0 or self.feed_stale:
             return
-        for sport in self.sports:
-            try:
-                payload = self.api.markets(SPORT_IDS[sport], log=False)
-            except RateLimit:
-                logger.warning("pinnacle 429 refresh %s", sport)
+        if self._blocked_until is not None and now < self._blocked_until:
+            return
+        limited = False
+        for sport, status, events in self._fetch_all():
+            if status == "rate":
+                limited = True
                 continue
-            except (PinnacleError, OSError, TimeoutError):
-                logger.warning("pinnacle refresh failed %s", sport)
-                continue
-            if payload.get("stale") is True or payload.get("hidden") == "stale":
-                logger.warning("pinnacle stale refresh %s", sport)
-                continue
-            events = payload.get("events") or []
-            if not isinstance(events, list):
+            if status != "ok":
                 continue
             self._publish_merge(sport, board, now, events)
+        if limited:
+            self._blocked_until = now + timedelta(seconds=min(self.refresh_interval * 10, 60.0))
+
+    def _fetch_all(self) -> list[tuple[str, str, list]]:
+        """Reads every sport at once, so one slow request does not delay the others."""
+        sports = list(self.sports)
+        if len(sports) == 1:
+            return [(sports[0], *self._fetch(sports[0]))]
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(
+                max_workers=len(sports), thread_name_prefix="pinnacle-rest"
+            )
+        results = list(self._pool.map(self._fetch, sports))
+        return [(sport, *result) for sport, result in zip(sports, results)]
+
+    def _fetch(self, sport: str) -> tuple[str, list]:
+        try:
+            payload = self.api.markets(SPORT_IDS[sport], log=False)
+        except RateLimit:
+            logger.warning("pinnacle 429 refresh %s", sport)
+            return "rate", []
+        except (PinnacleError, OSError, TimeoutError):
+            logger.warning("pinnacle refresh failed %s", sport)
+            return "error", []
+        if payload.get("stale") is True or payload.get("hidden") == "stale":
+            logger.warning("pinnacle stale refresh %s", sport)
+            return "stale", []
+        events = payload.get("events") or []
+        if not isinstance(events, list):
+            return "error", []
+        return "ok", events
 
     def _apply_snapshot(self, message: dict, board: QuoteBoard, now: datetime) -> None:
         sport = _sport_of(message)
@@ -1153,11 +1189,20 @@ class LiveFeed:
             thread.join(timeout=5)
 
     def _refresh_loop(self, board: QuoteBoard, interval: float) -> None:
-        while not self._stop.wait(interval):
+        """Keeps the REST cadence at `interval` even when a request takes time."""
+        next_at = time.monotonic() + interval
+        while not self._stop.is_set():
+            delay = next_at - time.monotonic()
+            if delay > 0 and self._stop.wait(delay):
+                return
+            started = time.monotonic()
             try:
                 self.source.refresh(board, datetime.now(timezone.utc))
             except Exception:
                 logger.warning("pinnacle refresh failed")
+            next_at = started + interval
+            if next_at < time.monotonic():
+                next_at = time.monotonic()
 
     def _run(self) -> None:
         delay = 1.0
@@ -1238,6 +1283,7 @@ class _FeedConn:
         self.buf = buf
         self.denied: dict | None = None
         self.status: int | None = None
+        self.last_frame_at = time.monotonic()
 
     def close(self) -> None:
         try:
@@ -1275,7 +1321,7 @@ def _open_feed(host: str, key: str) -> _FeedConn:
     conn = _FeedConn(tls, rest)
     conn.status = status
     if status == 101:
-        tls.settimeout(None)
+        tls.settimeout(FEED_READ_TIMEOUT)
         return conn
     body = rest
     length = 0
@@ -1374,12 +1420,20 @@ def _read_frame(conn: _FeedConn) -> tuple[int, bytes] | None:
         return None
     if masked:
         payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    conn.last_frame_at = time.monotonic()
     return opcode, payload
 
 
 def _take(conn: _FeedConn, count: int) -> bytes | None:
     while len(conn.buf) < count:
-        chunk = conn.sock.recv(4096)
+        try:
+            chunk = conn.sock.recv(4096)
+        except socket.timeout:
+            # A quiet socket is normal between pushes, but a dead one never answers.
+            if time.monotonic() - conn.last_frame_at > FEED_IDLE_LIMIT:
+                logger.warning("pinnacle WebSocket idle for %.0fs", FEED_IDLE_LIMIT)
+                return None
+            continue
         if not chunk:
             return None
         conn.buf += chunk

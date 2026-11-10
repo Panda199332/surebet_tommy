@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -86,6 +87,22 @@ class ScriptedApi:
 
 def _snapshot(events, sport_id=1):
     return {"type": "snapshot", "stream": "live", "sport_id": sport_id, "events": events}
+
+
+class _IdleSocket:
+    """A socket that raises a timeout for each "timeout" marker and returns the rest."""
+
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+
+    def recv(self, size):
+        item = self.chunks.pop(0)
+        if item == "timeout":
+            raise socket.timeout()
+        return item
+
+    def close(self):
+        return None
 
 
 def scanner_with(gold, pinn, clock):
@@ -337,6 +354,47 @@ class BoardAndSourceTests(unittest.TestCase):
         source.refresh = refresh
         source.feed._refresh_loop(QuoteBoard(), 0.0)
         self.assertEqual(len(calls), 1)
+
+    def test_refresh_reads_every_sport_without_the_raw_log(self):
+        api = ScriptedApi([{"events": []}, {"events": []}, {"events": []}])
+        source = PinnacleSource(
+            api, sports=("Soccer", "Tennis", "Basketball"), rps=20, refresh_interval=1.0
+        )
+        source.refresh(QuoteBoard(), NOW)
+        self.assertEqual(api.calls, 3)
+        self.assertEqual(api.logs, [False, False, False])
+        source.stop()
+
+    def test_refresh_backs_off_after_a_rate_limit(self):
+        event = {
+            "event_id": 1,
+            "home": "Juventus",
+            "away": "Milan",
+            "is_have_odds": True,
+            "periods": {"num_0": {"description": "Game", "money_line": {"home": 1.9, "away": 2.0}}},
+            "state": {"home": {"score": 1}, "away": {"score": 0}},
+        }
+        api = ScriptedApi(["429", {"events": [event]}])
+        source = PinnacleSource(api, sports=("Soccer",), rps=20, refresh_interval=1.0)
+        board = QuoteBoard()
+        source.handle(_snapshot([event]), board, NOW)
+        source.refresh(board, NOW)
+        self.assertEqual(api.calls, 1)
+        self.assertEqual(source._blocked_until, NOW + timedelta(seconds=10))
+        source.refresh(board, NOW + timedelta(seconds=9))
+        self.assertEqual(api.calls, 1)
+        source.refresh(board, NOW + timedelta(seconds=11))
+        self.assertEqual(api.calls, 2)
+        self.assertTrue(board.active(NOW + timedelta(seconds=11), timedelta(seconds=12)))
+
+    def test_a_quiet_feed_reconnects_after_the_idle_limit(self):
+        conn = pinnacle_mod._FeedConn(_IdleSocket(["timeout"]))
+        conn.last_frame_at = time.monotonic() - pinnacle_mod.FEED_IDLE_LIMIT - 1
+        self.assertIsNone(pinnacle_mod._take(conn, 2))
+
+    def test_a_short_quiet_spell_keeps_waiting(self):
+        conn = pinnacle_mod._FeedConn(_IdleSocket(["timeout", b"\x81\x05"]))
+        self.assertEqual(pinnacle_mod._take(conn, 2), b"\x81\x05")
 
     def test_poll_does_not_rotate_markets(self):
         api = ScriptedApi([{"events": [], "stale": False}] * 5)
@@ -747,10 +805,10 @@ class ConfigTests(unittest.TestCase):
             else:
                 os.environ["SUREBET_PINNACLE_REFRESH"] = previous
 
-    def test_pinnacle_refresh_defaults_to_two_seconds(self):
+    def test_pinnacle_refresh_defaults_to_one_second(self):
         previous = os.environ.pop("SUREBET_PINNACLE_REFRESH", None)
         try:
-            self.assertEqual(Settings.from_env().pinnacle_refresh, 2.0)
+            self.assertEqual(Settings.from_env().pinnacle_refresh, 1.0)
         finally:
             if previous is not None:
                 os.environ["SUREBET_PINNACLE_REFRESH"] = previous

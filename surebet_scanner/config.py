@@ -22,7 +22,7 @@ class Settings:
     max_leg_age: timedelta = timedelta(seconds=8)
     require_score: bool = True
     pinnacle_rps: float = 20
-    pinnacle_refresh: float = 2.0
+    pinnacle_refresh: float = 1.0
     loop_interval: float = 0.05
     pinnacle_base: str = "https://pinnapi.com"
     pinnacle_key: str = ""
