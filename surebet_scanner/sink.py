@@ -54,8 +54,9 @@ class SurebetSink:
         self.open_ids: set[str] = set()
         self.surebets: tuple = ()
         self.compares: tuple = ()
-        # Enabled page filters. None until the page sends them, which scans everything.
-        self.specs: tuple | None = None
+        # Enabled page filters. Empty until the page sends them, so without a
+        # filter nothing is built and nothing is shown.
+        self.specs: tuple = ()
         self.stats = NULL_STATS
         self._match_ids: set[str] = set()
         self._pending_keys: set[tuple] = set()

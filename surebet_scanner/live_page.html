@@ -263,14 +263,16 @@ function syncAvailability() {
     .filter(node => node.checked).map(node => node.dataset.sport);
   const markets = new Set(sports.flatMap(sport => SPORT_MARKETS[sport] || []));
   const periods = new Set(sports.flatMap(sport => SPORT_PERIODS[sport] || []));
-  // A market or period the chosen sports do not offer is switched off but keeps
-  // its tick, so picking the sport again brings the same selection back.
+  // A market or period the chosen sports do not offer is unticked and switched
+  // off, so only what the chosen sports really offer stays selected.
   form.querySelectorAll("[data-market]").forEach(node => {
     node.disabled = !markets.has(node.dataset.market);
+    if (node.disabled) node.checked = false;
     node.closest("label").classList.toggle("off", node.disabled);
   });
   form.querySelectorAll("[data-period]").forEach(node => {
     node.disabled = !periods.has(node.dataset.period);
+    if (node.disabled) node.checked = false;
     node.closest("label").classList.toggle("off", node.disabled);
   });
 }

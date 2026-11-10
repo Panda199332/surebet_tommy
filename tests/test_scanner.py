@@ -19,6 +19,7 @@ from surebet_scanner.goldbet import GoldbetFileSource, parse_goldbet
 from surebet_scanner.goldbet_live import parse_leo
 from surebet_scanner.match import EventMatcher
 from surebet_scanner.models import OVER, UNDER, CycleResult, Quote
+from surebet_scanner.page_filter import LiveFilter
 from surebet_scanner import pinnacle as pinnacle_mod
 from surebet_scanner.pinnacle import PinnacleApi, PinnacleError, PinnacleSource, RateLimit
 from surebet_scanner.scanner import Scanner, matched_goldbet_ids
@@ -91,6 +92,8 @@ def scanner_with(gold, pinn, clock):
     matcher = EventMatcher()
     engine = SurebetEngine(settings)
     sink = SurebetSink()
+    # The page has to send a filter before anything is built.
+    sink.specs = (LiveFilter(),)
     scan = Scanner(
         settings,
         [MemorySource("goldbet", gold), MemorySource("pinnacle", pinn)],
@@ -675,6 +678,20 @@ class ConfigTests(unittest.TestCase):
 
 
 class LoopTests(unittest.TestCase):
+    def test_a_scanner_without_a_filter_never_opens_a_surebet(self):
+        def gold(_now):
+            return "ok", [q(side="Over", odds=Decimal("2.10"))]
+
+        def pinn(_now):
+            return "ok", [q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.10"))]
+
+        scan = scanner_with(gold, pinn, lambda: NOW)
+        scan.sink.specs = ()
+        result = scan.run_once()
+        self.assertEqual(result.opened, ())
+        self.assertEqual(result.compares, ())
+        self.assertEqual(scan.sink.surebets, ())
+
     def test_surebet_opens_and_closes(self):
         phase = {"n": 0}
         clock = {"now": NOW}
