@@ -1,0 +1,29 @@
+{
+  "sport_id": 1,
+  "sport_name": "Soccer",
+  "last": 100,
+  "stale": false,
+  "events": [
+    {
+      "event_id": 1629513760,
+      "sport_id": 1,
+      "league_name": "Italy - Serie A",
+      "home": "Juventus",
+      "away": "Milan",
+      "event_type": "live",
+      "is_have_odds": true,
+      "parent_id": null,
+      "last": 1111111112,
+      "periods": {
+        "num_0": {
+          "number": 0,
+          "description": "Game",
+          "totals": {
+            "2.5": {"points": 2.5, "over": 2.1, "under": 1.7}
+          }
+        }
+      },
+      "state": {"home": {"score": 0}, "away": {"score": 0}}
+    }
+  ]
+}
