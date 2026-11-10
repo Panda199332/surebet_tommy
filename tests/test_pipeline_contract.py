@@ -7,7 +7,8 @@ be complete and its odds have to keep the screen price at 2 decimals.
 """
 
 import unittest
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from surebet_scanner.config import Settings
@@ -15,9 +16,10 @@ from surebet_scanner.engine import SurebetEngine
 from surebet_scanner.goldbet_live import parse_goldbet, parse_leo
 from surebet_scanner.match import EventMatcher
 from surebet_scanner.models import OVER, UNDER
-from surebet_scanner.page_filter import LiveFilter
+from surebet_scanner.page_filter import LiveFilter, TipGate
 from surebet_scanner.pinnacle import parse_pinnacle
-from surebet_scanner.web import tips
+from surebet_scanner.web import tip_status, tips
+
 
 NOW = datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc)
 
@@ -150,6 +152,34 @@ class SoccerPipelineTests(unittest.TestCase):
         self.assertEqual(payload["surebets"][0]["id"], result.opened[0].id)
         empty = tips(result.opened, [LiveFilter(sports=frozenset({"Basketball"}))], NOW)
         self.assertEqual(empty["surebets"], [])
+
+    def check(self, result, odds, rows=None):
+        row = tip_of(result, "Soccer")["surebets"][0]
+        return tip_status(rows if rows is not None else result.opened, row["id"], odds, NOW, TipGate())
+
+    def test_the_tip_check_answers_the_client_with_the_same_id(self):
+        result = run_pipeline(self.goldbet, self.pinnacle, "Soccer")
+        gold = next(leg for leg in tip_of(result, "Soccer")["surebets"][0]["legs"] if leg["book"] == "goldbet")
+        self.assertEqual(self.check(result, gold["odds"]), {"valid": True, "reason": "open"})
+
+    def test_the_tip_check_refuses_a_moved_goldbet_price(self):
+        result = run_pipeline(self.goldbet, self.pinnacle, "Soccer")
+        self.assertEqual(self.check(result, "1.50")["reason"], "goldbet_moved")
+
+    def test_the_tip_check_refuses_a_surebet_the_engine_closed(self):
+        result = run_pipeline(self.goldbet, self.pinnacle, "Soccer")
+        self.assertEqual(self.check(result, "2.10", rows=())["reason"], "not_open")
+
+    def test_the_tip_check_refuses_a_stale_reference_leg(self):
+        result = run_pipeline(self.goldbet, self.pinnacle, "Soccer")
+        stale = replace(
+            result.opened[0],
+            legs=tuple(
+                replace(leg, received_at=NOW - timedelta(seconds=30)) if leg.book != "goldbet" else leg
+                for leg in result.opened[0].legs
+            ),
+        )
+        self.assertEqual(self.check(result, "2.10", rows=(stale,))["reason"], "pinnacle_stale")
 
 
 class BasketballPipelineTests(unittest.TestCase):

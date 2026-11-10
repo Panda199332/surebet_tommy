@@ -11,7 +11,7 @@ from surebet_scanner.page_filter import (
     keep_any,
     parse_filter_specs,
 )
-from surebet_scanner.web import latency_records, snapshot, tips
+from surebet_scanner.web import latency_records, snapshot, tip_status, tips
 
 
 NOW = datetime(2026, 10, 22, 8, 0, tzinfo=timezone.utc)
@@ -376,8 +376,43 @@ class GatedTipsTests(unittest.TestCase):
         self.assertEqual(len(tips((stale,), [LiveFilter()], NOW)["surebets"]), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TipStatusTests(unittest.TestCase):
+    """The last question the client asks: may this tip still be bet?"""
+
+    def answer(self, odds="2.10", rows=None, gate=None, tip_id="tennis|1"):
+        return tip_status(rows or (gated_tip(),), tip_id, odds, NOW, gate if gate is not None else TipGate())
+
+    def test_an_open_fresh_tip_is_valid(self):
+        self.assertEqual(self.answer(), {"valid": True, "reason": "open"})
+
+    def test_a_tip_the_engine_closed_is_not_open(self):
+        self.assertEqual(self.answer(tip_id="gone")["reason"], "not_open")
+
+    def test_a_stale_reference_closes_the_tip(self):
+        stale = gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle")))
+        self.assertEqual(self.answer(rows=(stale,)), {"valid": False, "reason": "pinnacle_stale"})
+
+    def test_a_moved_goldbet_price_closes_the_tip(self):
+        self.assertEqual(self.answer(odds="2.20")["reason"], "goldbet_moved")
+
+    def test_the_price_is_compared_the_way_the_client_compares_it(self):
+        for sent in ("2.1", "2.100", "2.104"):
+            with self.subTest(sent=sent):
+                self.assertTrue(self.answer(odds=sent)["valid"])
+        for sent in ("2.11", "2.094"):
+            with self.subTest(sent=sent):
+                self.assertEqual(self.answer(odds=sent)["reason"], "goldbet_moved")
+
+    def test_a_missing_price_still_answers(self):
+        self.assertTrue(self.answer(odds="")["valid"])
+
+    def test_a_broken_price_still_answers(self):
+        self.assertTrue(self.answer(odds="soon")["valid"])
+
+    def test_an_incomplete_pick_is_refused_even_with_the_switch_off(self):
+        empty = GoldbetPick(sel_id="", event_id="e1", discipline_id="d1")
+        gate = TipGate(max_age=None, ws_max_silence=None)
+        self.assertEqual(self.answer(rows=(gated_tip(pick=empty),), gate=gate)["reason"], "goldbet_pick_incomplete")
 
 
 if __name__ == "__main__":

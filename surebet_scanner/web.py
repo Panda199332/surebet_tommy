@@ -11,8 +11,10 @@ import logging
 import socket
 import threading
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from .models import AWAY, EUROPEAN_HANDICAP, GAME_SPREAD, SET_SPREAD, SPREAD, Surebet
 from .page_filter import TipGate, keep_any, parse_filter_specs, reject_reason
@@ -60,6 +62,50 @@ def tips(
         _count_tip_drops(surebets, allowed, specs, moment, stats)
     return snapshot(kept, (), moment)
 
+
+
+def tip_status(
+    surebets: tuple,
+    tip_id: str,
+    odds: str = "",
+    now: datetime | None = None,
+    gate: TipGate | None = None,
+) -> dict:
+    """Whether the client may still bet this tip, asked right before it bets.
+
+    The queue can be older than the feed, and the client re-reads only the goldbet
+    price, so this is the last chance to withdraw a surebet that has closed or
+    whose reference price has moved. The odds are compared the way the client
+    compares them: rounded to two decimals, ties to even.
+    """
+    moment = now or datetime.now(timezone.utc)
+    item = next((row for row in surebets if row.id == tip_id), None)
+    if item is None:
+        return {"valid": False, "reason": "not_open"}
+    if gate is not None:
+        reason = gate.reason(item, moment)
+        if reason is not None:
+            return {"valid": False, "reason": reason}
+    sent = _two_decimals(odds)
+    screen = _goldbet_odds(item)
+    if sent is not None and screen is not None and sent != screen:
+        return {"valid": False, "reason": "goldbet_moved"}
+    return {"valid": True, "reason": "open"}
+
+
+def _two_decimals(value: object) -> Decimal | None:
+    """A price rounded the way the client rounds it, or None when it is not a price."""
+    if value is None or value == "":
+        return None
+    try:
+        return Decimal(str(value)).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _goldbet_odds(item) -> Decimal | None:
+    gold = next((leg for leg in item.legs if leg.book == "goldbet"), None)
+    return _two_decimals(gold.odds) if gold is not None else None
 
 
 def _count_tip_drops(surebets: tuple, kept: tuple, specs: list, now: datetime, stats) -> None:
@@ -292,6 +338,20 @@ def _handler(sink):
                         current,
                         None,
                         getattr(sink, "stats", None),
+                        getattr(sink, "gate", None),
+                    ),
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self._send(200, "application/json; charset=utf-8", body)
+                return
+            if path == "/api/tip":
+                query = parse_qs(urlparse(self.path).query)
+                body = json.dumps(
+                    tip_status(
+                        tuple(sink.surebets),
+                        (query.get("id") or [""])[0],
+                        (query.get("odds") or [""])[0],
+                        None,
                         getattr(sink, "gate", None),
                     ),
                     ensure_ascii=False,
