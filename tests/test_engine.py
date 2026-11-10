@@ -376,7 +376,7 @@ class EngineTests(unittest.TestCase):
         )
         self.assertEqual(soccer.opened, ())
 
-    def test_basketball_spread_opens_on_the_same_home_line(self):
+    def test_basketball_spread_never_opens_a_same_line_surebet(self):
         opened = self.engine.update(
             [
                 event(
