@@ -265,10 +265,12 @@ function syncAvailability() {
   const periods = new Set(sports.flatMap(sport => SPORT_PERIODS[sport] || []));
   form.querySelectorAll("[data-market]").forEach(node => {
     node.disabled = !markets.has(node.dataset.market);
+    if (node.disabled) node.checked = false;
     node.closest("label").classList.toggle("off", node.disabled);
   });
   form.querySelectorAll("[data-period]").forEach(node => {
     node.disabled = !periods.has(node.dataset.period);
+    if (node.disabled) node.checked = false;
     node.closest("label").classList.toggle("off", node.disabled);
   });
 }
