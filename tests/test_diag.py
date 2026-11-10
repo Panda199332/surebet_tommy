@@ -9,10 +9,12 @@ from surebet_scanner.board import QuoteBoard
 from surebet_scanner.config import Settings
 from surebet_scanner.diag import DropStats
 from surebet_scanner.engine import SurebetEngine
-from surebet_scanner.match import MatchedEvent
+from surebet_scanner.match import EventMatcher, MatchedEvent
 from surebet_scanner.models import OVER, UNDER, Quote
 from surebet_scanner.page_filter import LiveFilter
+from surebet_scanner.scanner import Scanner
 from surebet_scanner.web import tips
+
 
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
 
@@ -142,6 +144,44 @@ class EngineDropTests(DropBase):
         _, logged = self.run_engine(rows)
         self.assertEqual([item.id for item in plain.opened], [item.id for item in logged.opened])
         self.assertEqual([item.profit for item in plain.opened], [item.profit for item in logged.opened])
+
+
+class UnmatchedDropTests(DropBase):
+    """A missing match is read from the log instead of guessed."""
+
+    def scanner_for(self, quotes):
+        matcher = EventMatcher()
+        matches = matcher.match(quotes)
+        scanner = Scanner(Settings(), [], matcher, SurebetEngine(Settings()), None)
+        scanner.engine.stats = DropStats(window=0)
+        scanner._count_unmatched(matches)
+        scanner.engine.stats.flush()
+        return self.text()
+
+    def test_the_closest_name_pair_and_the_reason_are_written(self):
+        text = self.scanner_for(
+            [
+                q(home="Sinner", away="Alcaraz", score="1-0"),
+                q(book="pinnacle", source_event_id="2", home="Sinner", away="Alcaraz", score="0-1"),
+            ]
+        )
+        self.assertIn("stage=match reason=event_unmatched_score_disagree", text)
+        self.assertIn('nearest=pinnacle:2 "Sinner - Alcaraz" name=1.000', text)
+
+    def test_each_side_of_the_missing_match_is_counted(self):
+        text = self.scanner_for([q(home="Sinner", away="Alcaraz")])
+        self.assertIn("stage=match reason=event_unmatched_goldbet", text)
+        self.assertIn("reason=event_unmatched_no_candidate", text)
+
+    def test_a_matched_event_is_not_described(self):
+        text = self.scanner_for(
+            [
+                q(home="Sinner", away="Alcaraz"),
+                q(book="pinnacle", source_event_id="2", home="Sinner", away="Alcaraz"),
+            ]
+        )
+        self.assertNotIn("event_unmatched", text)
+        self.assertIn("gauge name=matched_events", text)
 
 
 class BoardAndTipsDropTests(DropBase):

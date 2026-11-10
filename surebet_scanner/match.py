@@ -48,6 +48,40 @@ class Pending:
     score: float
 
 
+@dataclass(frozen=True)
+class Unmatched:
+    """An event no event of the other book took, and the closest one it could have taken.
+
+    The reason says which rule refused it, so a missing match is read from the log
+    instead of guessed: `no_candidate` (the other book has no event in the sport),
+    `score_disagree` (the names fit but the scores do not), `name_below_review`
+    (the names are too different to even ask), `pending_alias` (close enough to
+    ask an operator, not close enough to link) and `already_matched` (the
+    counterpart went to another event first).
+    """
+
+    event: RawEvent
+    reason: str
+    nearest: RawEvent | None = None
+    score: float = 0.0
+
+    def text(self) -> str:
+        """One log line: the event, why it is alone, and the closest name pair."""
+        event = self.event
+        head = (
+            f"{event.book} {event.sport} \"{event.home} - {event.away}\" "
+            f"league={event.league or '-'} score={event.score or '-'} "
+            f"#{event.source_event_id} reason={self.reason}"
+        )
+        if self.nearest is None:
+            return head + " nearest=-"
+        return (
+            head
+            + f" nearest={self.nearest.uid} \"{self.nearest.home} - {self.nearest.away}\""
+            + f" name={self.score:.3f}"
+        )
+
+
 @dataclass
 class MatchedEvent:
     id: str
@@ -155,9 +189,15 @@ class EventMatcher:
     def __init__(self, aliases: AliasBook | None = None):
         self.aliases = aliases or AliasBook()
         self.pending: list[Pending] = []
+        # Every event this cycle that no event of the other book took, with the
+        # closest candidate and the rule that refused it.
+        self.unmatched: list[Unmatched] = []
+        self._near: dict[str, tuple[RawEvent, float, bool]] = {}
 
     def match(self, quotes: list[Quote]) -> list[MatchedEvent]:
         events = _events(quotes)
+        self.unmatched = []
+        self._near = {}
         by_sport: dict[str, list[RawEvent]] = {}
         for event in events:
             by_sport.setdefault(event.sport, []).append(event)
@@ -173,6 +213,36 @@ class EventMatcher:
         self.aliases.save()
         return matched
 
+    def _note_near(self, left: RawEvent, right: RawEvent, value: float, agree: bool) -> None:
+        """Remembers the closest candidate of each side, preferring a score that agreed."""
+        for me, other in ((left, right), (right, left)):
+            current = self._near.get(me.uid)
+            if current is None or (agree, value) > (current[2], current[1]):
+                self._near[me.uid] = (other, value, agree)
+
+    def _explain(self, events: list[RawEvent], used: set[str]) -> list[Unmatched]:
+        """Why each event that no cluster took is alone."""
+        rows: list[Unmatched] = []
+        for event in events:
+            if event.uid in used:
+                continue
+            near = self._near.get(event.uid)
+            if near is None:
+                rows.append(Unmatched(event, "no_candidate"))
+                continue
+            other, value, agree = near
+            if not agree:
+                reason = "score_disagree"
+            elif value < REVIEW:
+                reason = "name_below_review"
+            elif value < AUTO:
+                reason = "pending_alias"
+            else:
+                reason = "already_matched"
+            rows.append(Unmatched(event, reason, other, value))
+        return rows
+
+
     def _cluster(self, sport: str, events: list[RawEvent]) -> tuple[list[MatchedEvent], list[Pending]]:
         pairs = []
         for i, left in enumerate(events):
@@ -182,11 +252,9 @@ class EventMatcher:
                 first, second = left, right
                 if first.book > second.book:
                     first, second = second, first
-                scored = _score_pair(first, second, self.aliases)
-                if scored is None:
-                    continue
-                value, flipped = scored
-                if value < REVIEW:
+                value, flipped, agree = explain_pair(first, second, self.aliases)
+                self._note_near(left, right, value, agree)
+                if not agree or value < REVIEW:
                     continue
                 pairs.append((value, first, second, flipped))
         pairs.sort(key=lambda item: (-item[0], item[1].uid, item[2].uid))
@@ -243,6 +311,7 @@ class EventMatcher:
             if len(cluster) < 2:
                 continue
             results.append(self._finish(sport, cluster))
+        self.unmatched.extend(self._explain(events, set(index)))
         return results, pending
 
     def _finish(self, sport: str, cluster: dict[str, _Member]) -> MatchedEvent:
@@ -325,7 +394,12 @@ def _name_score(book_a: str, raw_a: str, book_b: str, raw_b: str, aliases: Alias
     return player_score(left, right)
 
 
-def _score_pair(left: RawEvent, right: RawEvent, aliases: AliasBook) -> tuple[float, bool] | None:
+def explain_pair(left: RawEvent, right: RawEvent, aliases: AliasBook) -> tuple[float, bool, bool]:
+    """The name score of a pair, whether it is flipped, and whether the scores agree.
+
+    It keeps every pair, including the ones the matcher refuses, so the drop log can
+    name the closest candidate and its score instead of only saying "no match".
+    """
     direct = (
         _name_score(left.book, left.home, right.book, right.home, aliases)
         + _name_score(left.book, left.away, right.book, right.away, aliases)
@@ -336,10 +410,10 @@ def _score_pair(left: RawEvent, right: RawEvent, aliases: AliasBook) -> tuple[fl
     ) / 2
     flipped = swapped > direct
     best = swapped if flipped else direct
-    if not scores_agree(left.score, right.score, flipped):
-        return None
-    if best >= REVIEW:
+    agree = scores_agree(left.score, right.score, flipped)
+    if agree and best >= REVIEW:
         league = player_score(tokens(left.league), tokens(right.league))
         if league >= 0.5:
             best = min(1.0, best + LEAGUE_BONUS)
-    return best, flipped
+    return best, flipped, agree
+

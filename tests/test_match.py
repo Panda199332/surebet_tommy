@@ -289,6 +289,102 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(unchanged.side, ONE_X)
         self.assertEqual(unchanged.home, "Juventus")
 
+class UnmatchedReasonTests(unittest.TestCase):
+    """Every event no other book took says why, with its closest candidate."""
+
+    def explain(self, quotes):
+        matcher = EventMatcher()
+        matcher.match(quotes)
+        return {(row.event.book, row.event.source_event_id): row for row in matcher.unmatched}
+
+    def test_an_event_without_any_counterpart_says_no_candidate(self):
+        rows = self.explain([q(home="Juventus", away="Milan")])
+        self.assertEqual(rows[("goldbet", "1")].reason, "no_candidate")
+        self.assertIsNone(rows[("goldbet", "1")].nearest)
+
+    def test_a_name_that_fits_with_a_different_score_says_score_disagree(self):
+        rows = self.explain(
+            [
+                q(home="Juventus", away="Milan", score="1-0"),
+                q(book="pinnacle", source_event_id="9", home="Juventus", away="Milan", score="0-1"),
+            ]
+        )
+        row = rows[("goldbet", "1")]
+        self.assertEqual(row.reason, "score_disagree")
+        self.assertEqual(row.nearest.uid, "pinnacle:9")
+        self.assertAlmostEqual(row.score, 1.0)
+
+    def test_two_different_teams_say_name_below_review(self):
+        rows = self.explain(
+            [
+                q(home="Juventus", away="Milan"),
+                q(book="pinnacle", source_event_id="9", home="Barcelona", away="Sevilla"),
+            ]
+        )
+        row = rows[("goldbet", "1")]
+        self.assertEqual(row.reason, "name_below_review")
+        self.assertEqual(row.nearest.uid, "pinnacle:9")
+        self.assertLess(row.score, 0.45)
+
+    def test_a_partial_name_says_pending_alias(self):
+        rows = self.explain(
+            [
+                q(home="Inter", away="Milan"),
+                q(book="pinnacle", source_event_id="9", home="Internazionale", away="AC Milan"),
+            ]
+        )
+        row = rows[("goldbet", "1")]
+        self.assertEqual(row.reason, "pending_alias")
+        self.assertTrue(0.45 <= row.score < 0.82)
+
+    def test_a_counterpart_taken_by_another_event_says_already_matched(self):
+        rows = self.explain(
+            [
+                q(home="Juventus", away="Milan"),
+                q(home="Juventus", away="Milan", source_event_id="2"),
+                q(book="pinnacle", source_event_id="9", home="Juventus", away="Milan"),
+            ]
+        )
+        self.assertEqual(list(rows), [("goldbet", "2")])
+        self.assertEqual(rows[("goldbet", "2")].reason, "already_matched")
+
+    def test_a_matched_event_is_not_reported(self):
+        rows = self.explain(
+            [
+                q(home="Juventus", away="Milan"),
+                q(book="pinnacle", source_event_id="9", home="Juventus", away="Milan"),
+            ]
+        )
+        self.assertEqual(rows, {})
+
+    def test_the_line_names_the_event_the_closest_pair_and_the_reason(self):
+        matcher = EventMatcher()
+        matcher.match(
+            [
+                q(home="Juventus", away="Milan", score="1-0"),
+                q(book="pinnacle", source_event_id="9", home="Juventus", away="Milan", score="0-1"),
+            ]
+        )
+        text = matcher.unmatched[0].text()
+        self.assertIn('goldbet Soccer "Juventus - Milan"', text)
+        self.assertIn("league=Serie A score=1-0 #1", text)
+        self.assertIn("reason=score_disagree", text)
+        self.assertIn('nearest=pinnacle:9 "Juventus - Milan" name=1.000', text)
+
+    def test_the_list_is_rebuilt_on_every_cycle(self):
+        matcher = EventMatcher()
+        matcher.match([q(home="Juventus", away="Milan")])
+        self.assertEqual(len(matcher.unmatched), 1)
+        matcher.match(
+            [
+                q(home="Juventus", away="Milan"),
+                q(book="pinnacle", source_event_id="9", home="Juventus", away="Milan"),
+            ]
+        )
+        self.assertEqual(matcher.unmatched, [])
+
+
+
 
 if __name__ == "__main__":
     unittest.main()
