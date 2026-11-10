@@ -5,7 +5,15 @@ from decimal import Decimal
 from pathlib import Path
 
 from surebet_scanner.goldbet import parse_goldbet
-from surebet_scanner.models import GAME_SPREAD, HOME, AWAY, SET_SPREAD, SPREAD
+from surebet_scanner.models import (
+    GAME_SPREAD,
+    HOME,
+    AWAY,
+    SET_SPREAD,
+    SET_TOTAL,
+    SPREAD,
+    TOTAL,
+)
 from surebet_scanner.pinnacle import _matchup_period_name, parse_pinnacle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -732,6 +740,58 @@ class QuoteTests(unittest.TestCase):
         self.assertFalse(any(quote.market == SET_SPREAD for quote in tennis.quotes))
         set_totals = [quote for quote in tennis.quotes if quote.market == "SetTotal"]
         self.assertEqual({(quote.period, quote.key.line) for quote in set_totals}, {("Set1", "9.5")})
+
+    def test_tennis_match_snapshot_keeps_its_set_lines_out_of_the_game_markets(self):
+        parsed = parse_pinnacle(
+            {
+                "events": [
+                    {
+                        "event_id": 500,
+                        "parent_id": 499,
+                        "home": "Dalibor Svrcina",
+                        "away": "Vitaliy Sachko",
+                        "league_name": "ATP Challenger",
+                        "event_type": "live",
+                        "is_have_odds": True,
+                        "periods": {
+                            "num_0": {
+                                "number": 0,
+                                "description": "Match",
+                                "spreads": {"-1.5": {"hdp": -1.5, "home": 2.26, "away": 1.4}},
+                                "totals": {"2.5": {"points": 2.5, "over": 2.25, "under": 1.55}},
+                            }
+                        },
+                    },
+                    {
+                        "event_id": 501,
+                        "parent_id": 499,
+                        "home": "Dalibor Svrcina (Games)",
+                        "away": "Vitaliy Sachko (Games)",
+                        "league_name": "ATP Challenger",
+                        "event_type": "live",
+                        "is_have_odds": True,
+                        "periods": {
+                            "num_0": {
+                                "number": 0,
+                                "description": "Match",
+                                "totals": {"20.5": {"points": 20.5, "over": 1.95, "under": 1.75}},
+                            }
+                        },
+                    },
+                ]
+            },
+            "Tennis",
+            NOW,
+        )
+        totals = [quote for quote in parsed.quotes if quote.market == TOTAL]
+        self.assertEqual({(quote.period, quote.key.line) for quote in totals}, {("FT", "20.5")})
+        self.assertTrue(all(quote.source_event_id == "500" for quote in totals))
+        self.assertTrue(all(quote.home == "Dalibor Svrcina" for quote in parsed.quotes))
+        self.assertEqual(
+            {(quote.market, quote.period, quote.key.line) for quote in parsed.quotes if quote.market != TOTAL},
+            {(SET_SPREAD, "FT", "-1.5"), (SET_TOTAL, "FT", "2.5")},
+        )
+        self.assertFalse(any(quote.market == GAME_SPREAD for quote in parsed.quotes))
 
     def test_matchup_double_chance_becomes_full_time_quote(self):
         parsed = parse_pinnacle(

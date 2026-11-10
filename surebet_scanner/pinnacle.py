@@ -190,6 +190,11 @@ def parse_pinnacle(payload: object, sport: str, received_at: datetime) -> Pinnac
     if not isinstance(events, list):
         return PinnacleParse([])
 
+    listed = {
+        event.get("event_id")
+        for event in events
+        if isinstance(event, dict) and event.get("event_id") is not None
+    }
     parents: dict[object, dict] = {}
     children: list[dict] = []
     matchups: list[dict] = []
@@ -205,7 +210,11 @@ def parse_pinnacle(payload: object, sport: str, received_at: datetime) -> Pinnac
             continue
         if not event.get("periods"):
             continue
-        if event.get("parent_id"):
+        if (
+            _games_event(event)
+            or _derivative_event(event)
+            or event.get("parent_id") in listed
+        ):
             children.append(event)
         else:
             parents[event.get("event_id")] = event
@@ -233,8 +242,13 @@ def parse_pinnacle(payload: object, sport: str, received_at: datetime) -> Pinnac
         take(event, event, "match")
 
     if sport == "Tennis":
+        by_pair = {
+            pair: parent
+            for parent in parents.values()
+            if (pair := _name_pair(parent)) is not None
+        }
         for event in children:
-            parent = parents.get(event.get("parent_id"))
+            parent = parents.get(event.get("parent_id")) or by_pair.get(_name_pair(event))
             names_from = parent or event
             take(event, names_from, "games")
 
@@ -245,6 +259,34 @@ def _is_matchup(event: dict) -> bool:
     if event.get("type") == "matchup":
         return True
     return isinstance(event.get("participants"), list) and isinstance(event.get("markets"), list)
+
+
+def _games_event(event: dict) -> bool:
+    """True when both sides carry the ``(Games)`` suffix of Pinnacle's games feed.
+
+    The REST snapshot sets ``parent_id`` on the match event too, so its presence
+    cannot tell a match from its games derivative.
+    """
+    return bool(
+        _GAMES_SUFFIX.search(str(event.get("home") or ""))
+        and _GAMES_SUFFIX.search(str(event.get("away") or ""))
+    )
+
+
+def _derivative_event(event: dict) -> bool:
+    """True when the names end in a parenthesised derivative suffix such as ``(Corners)``."""
+    return bool(
+        _DERIVATIVE_NAME.search(str(event.get("home") or ""))
+        or _DERIVATIVE_NAME.search(str(event.get("away") or ""))
+    )
+
+
+def _name_pair(event: dict) -> tuple[str, str] | None:
+    home = _clean_name(event.get("home"))
+    away = _clean_name(event.get("away"))
+    if not home or not away:
+        return None
+    return _name_key(home), _name_key(away)
 
 
 def _tennis_parent_ids(matchups: list[dict]) -> dict[tuple[str, str], object]:
@@ -588,7 +630,9 @@ def _participant_score(home: dict, away: dict, sport: str) -> str:
 
 def _event_quotes(event, names_from, sport, kind, received_at, note) -> tuple[list[Quote], list[DropRef]]:
     if kind == "games":
-        source_id = event.get("parent_id") or names_from.get("event_id")
+        # A games derivative belongs to the match event, so its quotes share one board event.
+        matched_parent = None if names_from is event else names_from.get("event_id")
+        source_id = matched_parent or event.get("parent_id") or names_from.get("event_id")
     else:
         source_id = names_from.get("event_id")
     if source_id is None:
