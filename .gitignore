@@ -11,3 +11,4 @@ Chrome_data/
 data/edge-goldbet/
 auth/
 *.log
+_app.err

@@ -23,6 +23,7 @@ from .models import (
     ONE_TWO,
     ONE_X,
     OVER,
+    SET_PERIODS,
     SET_TOTAL,
     TOTAL,
     UNDER,
@@ -40,7 +41,7 @@ _TWO = Decimal(2)
 _SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
 _SOCCER_DC_PERIODS = _SOCCER_PERIODS
 _BASKET_TOTAL_PERIODS = frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"})
-_TENNIS_SET_PERIODS = frozenset({"Set1", "Set2", "Set3", "Set4", "Set5"})
+_TENNIS_SET_PERIODS = SET_PERIODS
 
 
 class SurebetEngine:

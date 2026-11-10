@@ -40,6 +40,8 @@ PERIODS = frozenset(
     {"FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4", "Set1", "Set2", "Set3", "Set4", "Set5"}
 )
 
+SET_PERIODS = frozenset({"Set1", "Set2", "Set3", "Set4", "Set5"})
+
 ODDS_QUANT = Decimal("0.001")
 LINE_QUANT = Decimal("0.01")
 

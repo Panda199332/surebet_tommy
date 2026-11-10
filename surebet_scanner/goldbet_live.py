@@ -145,6 +145,11 @@ _MONEY = re.compile(
 )
 _SET_WINNER = re.compile(r"vincente\s*\([^)]*ritiro[^)]*\)\s*set\b", re.IGNORECASE)
 _TOTAL = re.compile(r"under\s*/\s*over|over\s*/\s*under|\bu\s*/\s*o\b|\btotal(?:e|i)?\b", re.IGNORECASE)
+_TOTAL_SETS = re.compile(
+    r"set\s+totali|totale\s+set\b|total\s+sets?\b|sets?\s+total\b", re.IGNORECASE
+)
+_PLAYER_HOME = re.compile(r"giocat(?:ore)?\.?\s*1\b|\bplayer\s*\.?\s*1\b", re.IGNORECASE)
+_PLAYER_AWAY = re.compile(r"giocat(?:ore)?\.?\s*2\b|\bplayer\s*\.?\s*2\b", re.IGNORECASE)
 _SPREAD = re.compile(r"handicap|\bspread\b|\bhcp\b", re.IGNORECASE)
 _SKIP_PERIOD = re.compile(
     r"supplement|overtime|\bot\b|corner|d'angolo|cartell|ammoniz",
@@ -2198,10 +2203,13 @@ def _market_kind(name: str) -> str | None:
         return "double"
     if _DROP_MARKET.search(name):
         return "drop"
+    if _TOTAL_SETS.search(name):
+        # "U/O Set Totali" counts sets, not games, so it cannot share the Total key.
+        return None
     if _TOTAL.search(name):
-        if _HOME_TEAM.search(name):
+        if _HOME_TEAM.search(name) or _PLAYER_HOME.search(name):
             return "home_total"
-        if _AWAY_TEAM.search(name):
+        if _AWAY_TEAM.search(name) or _PLAYER_AWAY.search(name):
             return "away_total"
         return "total"
     if _TEAM_TOTAL.search(name):
@@ -2385,7 +2393,27 @@ def _spread_rows(selections, rows, line, push_unknown, market_name) -> list[tupl
 
 
 def _drop_tennis_collisions(items: list[dict], sport: str) -> list[dict]:
-    return [_public_item(item) for item in items]
+    """Collapse the tennis lines Goldbet serves twice onto one quote per key.
+
+    Goldbet repeats a set total as both ``U/O Game Set N`` and ``U/O Giochi
+    Set N``, and two prices on one key make the scan ambiguous. Identical
+    duplicates keep the first item, and a key whose prices disagree is dropped
+    because the parser cannot tell which one counts.
+    """
+    if sport != "Tennis":
+        return [_public_item(item) for item in items]
+    grouped: dict[tuple[str, str, str], list[dict]] = {}
+    for item in items:
+        scope = str(item.get("_scope") or (item.get("extra") or {}).get("lineScope") or "")
+        grouped.setdefault((str(item.get("period")), scope, str(item.get("outcome"))), []).append(item)
+    kept: list[dict] = []
+    for (period, scope, outcome), group in grouped.items():
+        prices = {str(item.get("odds")) for item in group}
+        if len(prices) > 1:
+            logger.info("goldbet tennis collision dropped %s %s %s", period, scope, outcome)
+            continue
+        kept.append(group[0])
+    return [_public_item(item) for item in kept]
 
 
 def _public_item(item: dict) -> dict:

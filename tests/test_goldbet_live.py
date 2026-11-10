@@ -42,7 +42,7 @@ from surebet_scanner.goldbet_live import (
     run_session,
     write_proxy_extension,
 )
-from surebet_scanner.models import AWAY, DRAW, HOME, OVER
+from surebet_scanner.models import AWAY, DRAW, HOME, OVER, UNDER
 from surebet_scanner.scanner import build
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,6 +84,43 @@ def _handicap_detail():
                     }
                 },
             }
+        },
+    }
+
+
+def _tennis_totals(markets: dict) -> dict:
+    return {"hs": 1, "as": 1, "mktWbD": markets}
+
+
+def _tennis_event():
+    return parse_leo(
+        {
+            "leo": [
+                {
+                    "enm": "Sinner - Alcaraz",
+                    "snm": "tennis",
+                    "sid": "5",
+                    "eid": "20",
+                    "tdsc": "ATP",
+                    "mktWbG": {},
+                }
+            ]
+        }
+    ).events[0]
+
+
+def _total_market(name: str, lines: dict) -> dict:
+    return {
+        "mn": name,
+        "ms": {
+            str(line): {
+                "sl": line,
+                "asl": [
+                    {"sn": "Over", "ov": over, "ms": 1, "sNL": ""},
+                    {"sn": "Under", "ov": under, "ms": 1, "sNL": ""},
+                ],
+            }
+            for line, (over, under) in lines.items()
         },
     }
 
@@ -435,6 +472,54 @@ class ParserTests(unittest.TestCase):
         sets = [quote for quote in quotes.quotes if quote.period == "Set1"]
         self.assertEqual({quote.side for quote in sets}, {HOME, AWAY})
         self.assertTrue(all(quote.score == "1-1" for quote in quotes.quotes))
+
+    def test_tennis_total_sets_and_player_games_stay_out_of_the_full_time_total(self):
+        applied = apply_detail(
+            _tennis_event(),
+            _tennis_totals(
+                {
+                    "match": _total_market("Numero Totale Giochi", {"20.5": (2.35, 1.55), "22.5": (1.90, 1.92)}),
+                    "sets": _total_market("U/O Set Totali", {"2.5": (2.15, 1.60)}),
+                    "one": _total_market("Giocat. 1 U/O Giochi", {"12.5": (2.10, 1.60)}),
+                    "two": _total_market("Giocat. 2 U/O Giochi", {"9.5": (1.80, 1.85)}),
+                }
+            ),
+        )
+        self.assertIsNotNone(applied)
+        quotes = parse_goldbet({"ok": True, "items": applied[1]}, NOW)
+        totals = [quote for quote in quotes.quotes if quote.period == "FT" and quote.market == "Total"]
+        self.assertEqual({quote.key.line for quote in totals}, {"20.5", "22.5"})
+        self.assertEqual({quote.side for quote in totals}, {OVER, UNDER})
+
+    def test_tennis_set_total_uses_the_set_total_market(self):
+        applied = apply_detail(
+            _tennis_event(),
+            _tennis_totals({"games": _total_market("U/O Giochi Set 1", {"9.5": (1.82, 1.86)})}),
+        )
+        self.assertIsNotNone(applied)
+        quotes = parse_goldbet({"ok": True, "items": applied[1]}, NOW)
+        self.assertEqual(
+            {(quote.period, quote.market, quote.side, quote.key.line) for quote in quotes.quotes},
+            {("Set1", "SetTotal", OVER, "9.5"), ("Set1", "SetTotal", UNDER, "9.5")},
+        )
+
+    def test_duplicate_tennis_set_totals_keep_one_price(self):
+        same = {
+            "a": _total_market("U/O Game Set 1", {"9.5": (1.82, 1.86)}),
+            "b": _total_market("U/O Giochi Set 1", {"9.5": (1.82, 1.86)}),
+        }
+        applied = apply_detail(_tennis_event(), _tennis_totals(same))
+        self.assertIsNotNone(applied)
+        quotes = parse_goldbet({"ok": True, "items": applied[1]}, NOW)
+        self.assertEqual(len(quotes.quotes), 2)
+
+        clash = {
+            "a": _total_market("U/O Game Set 1", {"9.5": (1.82, 1.86)}),
+            "b": _total_market("U/O Giochi Set 1", {"9.5": (1.50, 2.30)}),
+        }
+        applied = apply_detail(_tennis_event(), _tennis_totals(clash))
+        self.assertIsNotNone(applied)
+        self.assertEqual(parse_goldbet({"ok": True, "items": applied[1]}, NOW).quotes, [])
 
     def test_three_way_handicap_is_dropped_and_game_handicap_stays_separate(self):
         parsed = parse_leo(

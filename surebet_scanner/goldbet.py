@@ -33,7 +33,9 @@ from .models import (
     ONE_X,
     OVER,
     PERIODS,
+    SET_PERIODS,
     SET_SPREAD,
+    SET_TOTAL,
     SPORTS,
     SPREAD,
     TOTAL,
@@ -127,6 +129,8 @@ def parse_goldbet(items: object, received_at: datetime) -> GoldbetParse:
         market, line, side = parsed
         if market == SPREAD:
             market = _scoped_spread(sport, extra)
+        elif market == TOTAL and sport == "Tennis" and period in SET_PERIODS:
+            market = SET_TOTAL
         odds = parse_decimal(item.get("odds"))
         if odds is None:
             continue
