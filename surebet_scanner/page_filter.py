@@ -13,12 +13,10 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from .models import (
-    AWAY_TOTAL,
     DC_CODES,
     DRAW_NO_BET,
     EUROPEAN_HANDICAP,
     GAME_SPREAD,
-    HOME_TOTAL,
     MONEYLINE,
     SET_SPREAD,
     SET_TOTAL,
@@ -50,10 +48,22 @@ MARKET_GROUPS = {
     "draw_no_bet": frozenset({DRAW_NO_BET}),
     "handicap": frozenset({SPREAD, SET_SPREAD, GAME_SPREAD}),
     "total": frozenset({TOTAL, SET_TOTAL}),
-    "team_total": frozenset({HOME_TOTAL, AWAY_TOTAL}),
     "cross_market": frozenset({"CrossMarket"}),
 }
-_LINE_GROUPS = frozenset({"handicap", "total", "team_total"})
+# What each sport offers on the page. A market or period outside its sport is
+# never shown. A cross market item follows the handicap and draw no bet choices.
+SPORT_MARKETS = {
+    "Soccer": frozenset({"1x2", "double_chance", "european_handicap", "draw_no_bet", "total"}),
+    "Basketball": frozenset({"total"}),
+    "Tennis": frozenset({"total"}),
+}
+SPORT_PERIODS = {
+    "Soccer": frozenset({"FT", "1H", "2H"}),
+    "Basketball": frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"}),
+    "Tennis": frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"}),
+}
+CROSS_LINKS = frozenset({"european_handicap", "draw_no_bet"})
+_LINE_GROUPS = frozenset({"handicap", "total"})
 _LINE_MARKETS = frozenset().union(*(MARKET_GROUPS[name] for name in _LINE_GROUPS))
 _HUNDRED = Decimal(100)
 
@@ -79,7 +89,9 @@ def keep(surebet: Surebet, spec: LiveFilter, now: datetime) -> bool:
     if surebet.sport not in spec.sports or surebet.period not in spec.periods:
         return False
     group = _market_group(surebet.market)
-    if group is None or group not in spec.markets:
+    if group is None or not _chosen(group, spec.markets):
+        return False
+    if not _sport_allows(surebet.sport, group, surebet.period):
         return False
     percent = surebet.profit * _HUNDRED
     if spec.min_profit is not None and percent < spec.min_profit:
@@ -175,6 +187,18 @@ def fraction_digits(line: str) -> str | None:
         return "0"
     digits = text.split(".", 1)[1].rstrip("0")
     return digits or "0"
+
+
+def _chosen(group: str, markets: frozenset[str]) -> bool:
+    if group == "cross_market":
+        return bool(markets & CROSS_LINKS)
+    return group in markets
+
+
+def _sport_allows(sport: str, group: str, period: str) -> bool:
+    offered = SPORT_MARKETS.get(sport, frozenset())
+    fits = bool(offered & CROSS_LINKS) if group == "cross_market" else group in offered
+    return fits and period in SPORT_PERIODS.get(sport, frozenset())
 
 
 def _market_group(market: str) -> str | None:

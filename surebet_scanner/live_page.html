@@ -66,6 +66,7 @@
   fieldset { border: 0; margin: 0 0 14px; padding: 0; }
   legend { font-weight: 650; margin-bottom: 6px; }
   label { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
+label.off { opacity: .4; }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   input[type="number"] {
     width: 100%;
@@ -193,8 +194,6 @@
       <label><input type="checkbox" data-market="draw_no_bet" checked> Draw no bet</label>
       <label><input type="checkbox" data-market="handicap" checked> Handicap</label>
       <label><input type="checkbox" data-market="total" checked> Total</label>
-      <label><input type="checkbox" data-market="team_total" checked> Team total</label>
-      <label><input type="checkbox" data-market="cross_market" checked> Cross market</label>
     </fieldset>
     <fieldset>
       <legend>Lines</legend>
@@ -215,13 +214,13 @@ const GROUPS = {
   draw_no_bet: ["DrawNoBet"],
   handicap: ["Spread", "SetSpread", "GameSpread"],
   total: ["Total", "SetTotal"],
-  team_total: ["HomeTotal", "AwayTotal"],
   cross_market: ["CrossMarket"]
 };
 const MARKET_LABELS = {
   Moneyline: "1X2",
   DrawNoBet: "Draw no bet",
   EuropeanHandicap: "European handicap",
+  CrossMarket: "Cross market",
   "DC-01": "Double chance",
   "DC-02": "Double chance",
   "DC-03": "Double chance",
@@ -230,9 +229,49 @@ const MARKET_LABELS = {
   "DC-06": "Double chance"
 };
 const STORAGE = "surebet-live-filter";
+const SPORT_MARKETS = {
+  Soccer: ["1x2", "double_chance", "european_handicap", "draw_no_bet", "total"],
+  Basketball: ["total"],
+  Tennis: ["total"]
+};
+const SPORT_PERIODS = {
+  Soccer: ["FT", "1H", "2H"],
+  Basketball: ["1H", "2H", "Q1", "Q2", "Q3", "Q4"],
+  Tennis: ["FT", "Set1", "Set2", "Set3", "Set4", "Set5"]
+};
+const CROSS_LINKS = ["european_handicap", "draw_no_bet"];
 const form = document.getElementById("filters");
 const list = document.getElementById("list");
 const status = document.getElementById("status");
+
+function groupChosen(group, markets) {
+  if (group === "cross_market") return CROSS_LINKS.some(name => markets.includes(name));
+  return markets.includes(group);
+}
+
+function sportAllows(sport, group, period) {
+  const markets = SPORT_MARKETS[sport] || [];
+  const periods = SPORT_PERIODS[sport] || [];
+  const fits = group === "cross_market"
+    ? CROSS_LINKS.some(name => markets.includes(name))
+    : markets.includes(group);
+  return fits && periods.includes(period);
+}
+
+function syncAvailability() {
+  const sports = [...form.querySelectorAll("[data-sport]")]
+    .filter(node => node.checked).map(node => node.dataset.sport);
+  const markets = new Set(sports.flatMap(sport => SPORT_MARKETS[sport] || []));
+  const periods = new Set(sports.flatMap(sport => SPORT_PERIODS[sport] || []));
+  form.querySelectorAll("[data-market]").forEach(node => {
+    node.disabled = !markets.has(node.dataset.market);
+    node.closest("label").classList.toggle("off", node.disabled);
+  });
+  form.querySelectorAll("[data-period]").forEach(node => {
+    node.disabled = !periods.has(node.dataset.period);
+    node.closest("label").classList.toggle("off", node.disabled);
+  });
+}
 
 function fractionDigits(line) {
   let text = String(line || "").trim();
@@ -257,7 +296,7 @@ function blank(value) {
 function keep(item, spec, now) {
   if (!spec.sports.includes(item.sport) || !spec.periods.includes(item.period)) return false;
   const group = groupOf(item.market);
-  if (!group || !spec.markets.includes(group)) return false;
+  if (!group || !groupChosen(group, spec.markets) || !sportAllows(item.sport, group, item.period)) return false;
   const percent = Number(item.profit) * 100;
   if (!blank(spec.minProfit) && percent < Number(spec.minProfit)) return false;
   if (!blank(spec.maxProfit) && percent > Number(spec.maxProfit)) return false;
@@ -272,7 +311,7 @@ function keep(item, spec, now) {
     if (!blank(spec.minOdds) && odds < Number(spec.minOdds)) return false;
     if (!blank(spec.maxOdds) && odds > Number(spec.maxOdds)) return false;
   }
-  if (group === "handicap" || group === "total" || group === "team_total") {
+  if (group === "handicap" || group === "total") {
     const digits = fractionDigits(item.line);
     if (spec.hideInteger && digits === "0") return false;
     if (spec.hideQuarter && (digits === "25" || digits === "75")) return false;
@@ -299,7 +338,7 @@ function specFromForm() {
     markets: checked("[data-market]"),
     hideInteger: document.getElementById("hideInteger").checked,
     hideQuarter: document.getElementById("hideQuarter").checked,
-    teamTotalSplit: true
+    euroSplit: true
   };
 }
 
@@ -323,6 +362,7 @@ function applySpec(spec) {
   setChecked("[data-market]", spec.markets);
   document.getElementById("hideInteger").checked = Boolean(spec.hideInteger);
   document.getElementById("hideQuarter").checked = Boolean(spec.hideQuarter);
+  syncAvailability();
 }
 
 function cloneSpec(spec) {
@@ -361,10 +401,6 @@ function legacySpec(state) {
     if (node.type === "checkbox") node.checked = Boolean(value);
     else node.value = value;
   });
-  if (state["market:team_total"] == null && state["market:total"] === false) {
-    const box = form.querySelector('[data-market="team_total"]');
-    if (box) box.checked = false;
-  }
   return specFromForm();
 }
 
@@ -376,17 +412,9 @@ function migrateMarkets(spec, stored) {
     chosen.add("double_chance");
     chosen.add("draw_no_bet");
   }
-  if (chosen.has("handicap")) chosen.add("european_handicap");
-  if (chosen.has("european_handicap") || chosen.has("draw_no_bet")) chosen.add("cross_market");
+  if (!stored.euroSplit && chosen.has("handicap")) chosen.add("european_handicap");
   spec.markets = [...chosen];
-}
-
-function keepSavedTeamTotal(spec, stored) {
-  const split = Boolean(stored && stored.teamTotalSplit);
-  if (!split && spec.markets.includes("total") && !spec.markets.includes("team_total")) {
-    spec.markets.push("team_total");
-  }
-  spec.teamTotalSplit = true;
+  spec.euroSplit = true;
 }
 
 function normalize(row) {
@@ -396,7 +424,6 @@ function normalize(row) {
     spec[key] = Array.isArray(spec[key]) ? spec[key].slice() : DEFAULT_SPEC[key].slice();
   }
   migrateMarkets(spec, stored);
-  keepSavedTeamTotal(spec, stored);
   return {
     id: String(row && row.id || newId()),
     name: row && row.name ? String(row.name) : "Filter",
@@ -554,6 +581,7 @@ let latest = { now: new Date().toISOString(), surebets: [] };
 let filters = [];
 let activeId = null;
 const DEFAULT_SPEC = specFromForm();
+syncAvailability();
 
 form.addEventListener("change", event => {
   const required = event.target.dataset.required;
@@ -566,6 +594,7 @@ form.addEventListener("change", event => {
     const mark = form.querySelector('[data-required="' + book + '"]');
     if (mark) mark.checked = false;
   }
+  syncAvailability();
   rememberForm();
   persist();
   render(latest);
