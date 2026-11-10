@@ -280,3 +280,42 @@ curl "http://127.0.0.1:8765/api/tip?id=<arbId>&odds=1.95"
 - Shrinking `MERGE_KEEP` on its own: `board.active()` already cuts at
   `max_leg_age`, so the retention value alone changes nothing.
 - Widening the market list beyond the approved screenshots.
+
+---
+
+## Delivered
+
+| Commit | What landed |
+|---|---|
+| `f7d220c` | This plan |
+| `67d4552` | The market contract table and the silent skip of out-of-scope markets (`engine.market_supported`) |
+| `58d8862` | `EventMatcher.unmatched` with the nearest name pair and the reason, written as `drop detail` |
+| `ecca749` | Soccer and basketball end to end from the wire to a tip, and the renamed basketball spread test |
+| `0dd1370` | The protection window, the tip gate (reference age, socket silence, complete goldbet pick) and the settings |
+| `1263c19` | `GET /api/tip` and the two-decimal odds comparison the client uses |
+| `6080e6f` | Stage gauges for collect, match, compute and publish |
+
+Verification without a browser:
+
+```powershell
+python -m unittest discover -s tests          # 285 tests
+python -m surebet_scanner --once --goldbet samples/goldbet_live.json
+```
+
+The second command runs one real cycle with a recorded goldbet list and no
+Pinnacle key, so it proves the scanner still starts, parses and reports.
+
+## Client guide checklist (for the C# side)
+
+1. Add `ConfirmUrl` next to `FeedUrl`.
+2. Add `StillOpen(info)` and call it where the queue is drained, before
+   `PlaceBet`. Keep the strict default: no bet when the check fails.
+3. Drop a tip from `_sent` when the server stops sending it, and when the check
+   refuses it, so a reopened surebet is sent again.
+4. Nothing else changes: `ToTip`, `Link`, `BetFromTip`, `kind = Type_9`,
+   `percent = profit * 100`, `direct_link` with `aamsId=` are already what the
+   server sends.
+
+Order to roll out: server first (it keeps every tip safer on its own), then the
+client check, then measure `drop count scope=tips stage=tips reason=*` for a day
+before touching `SUREBET_PINNACLE_LEG_MAX_AGE`.
