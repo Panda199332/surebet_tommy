@@ -999,8 +999,8 @@ class LoopTests(unittest.TestCase):
         review = EventMatcher()
         waiting = review.match(
             [
-                q(home="Inter", away="Milan"),
-                q(book="pinnacle", source_event_id="9", home="Internazionale", away="AC Milan"),
+                q(home="New York Yankees", away="New York Mets"),
+                q(book="pinnacle", source_event_id="9", home="New York Islanders", away="New York Rangers"),
             ]
         )
         self.assertEqual(waiting, [])
@@ -1008,7 +1008,7 @@ class LoopTests(unittest.TestCase):
             SurebetSink().publish(empty, QuoteBoard(), waiting, review.pending)
         held_text = "\n".join(held.output)
         self.assertIn("match pending Soccer", held_text)
-        self.assertIn("Internazionale", held_text)
+        self.assertIn("Islanders", held_text)
 
     def test_matched_prices_log_the_surebet_percent(self):
         matcher = EventMatcher()
@@ -1450,7 +1450,7 @@ class TipGateSettingTests(unittest.TestCase):
     def test_the_gate_settings_default_to_the_plan(self):
         settings = self.from_env()
         self.assertTrue(settings.pinnacle_confirm)
-        self.assertEqual(settings.pinnacle_leg_max_age, timedelta(seconds=4))
+        self.assertEqual(settings.pinnacle_leg_max_age, timedelta(seconds=6))
         self.assertEqual(settings.pinnacle_ws_max_silence, timedelta(seconds=20))
         self.assertEqual(settings.pinnacle_protect, timedelta(seconds=3))
 
@@ -1461,7 +1461,7 @@ class TipGateSettingTests(unittest.TestCase):
         self.assertIsNone(off.max_age)
         self.assertIsNone(off.ws_max_silence)
         on = tip_gate(Settings(), None)
-        self.assertEqual(on.max_age, timedelta(seconds=4))
+        self.assertEqual(on.max_age, timedelta(seconds=6))
         self.assertEqual(on.ws_max_silence, 20.0)
 
 

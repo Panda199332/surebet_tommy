@@ -108,10 +108,14 @@ class EngineDropTests(DropBase):
         self.assertIn(f"reason=missing_side_{UNDER}_stale_quotes", text)
 
     def test_score_mismatch_and_missing_are_told_apart(self):
-        self.run_engine([event(pair(), {"goldbet": "1-0", "pinnacle": "2-0"})])
+        self.run_engine([event(pair(), {"goldbet": "1-0", "pinnacle": "0-1"})])
         self.assertIn("reason=score_mismatch", self.text())
         self.run_engine([event(pair(), {"goldbet": "1-0"})])
         self.assertIn("reason=score_missing", self.text())
+
+    def test_a_period_without_a_double_chance_is_not_asked_for_one(self):
+        self.run_engine([event(pair(), {"goldbet": "1-0", "pinnacle": "1-0"})])
+        self.assertNotIn("dc_missing_leg", self.text())
 
     def test_filter_rejection_names_the_rule_and_the_filter(self):
         specs = [LiveFilter(min_profit=Decimal("50"))]

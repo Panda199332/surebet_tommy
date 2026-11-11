@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from surebet_scanner.match import AliasBook, EventMatcher, orient
+from surebet_scanner.names import player_score, scores_compatible, tokens
 from surebet_scanner.models import (
     AWAY_TOTAL,
     DOUBLE_CHANCE,
@@ -58,8 +59,8 @@ class MatchTests(unittest.TestCase):
                 q(book="pinnacle", source_event_id="9", home="Internazionale", away="AC Milan"),
             ]
         )
-        self.assertEqual(waiting, [])
-        self.assertTrue(plain.pending)
+        self.assertEqual(len(waiting), 1)
+        self.assertEqual(plain.pending, [])
 
         linked = EventMatcher(aliases).match(
             [
@@ -100,10 +101,18 @@ class MatchTests(unittest.TestCase):
         blocked = matcher.match(
             [
                 q(score="1-0"),
-                q(book="pinnacle", source_event_id="8", score="2-0"),
+                q(book="pinnacle", source_event_id="8", score="0-1"),
             ]
         )
         self.assertEqual(blocked, [])
+
+        lagging = matcher.match(
+            [
+                q(score="1-0"),
+                q(book="pinnacle", source_event_id="8", score="2-0"),
+            ]
+        )
+        self.assertEqual(len(lagging), 1)
 
     def test_one_goldbet_event_links_one_pinnacle_family(self):
         linked = EventMatcher().match(
@@ -329,8 +338,8 @@ class UnmatchedReasonTests(unittest.TestCase):
     def test_a_partial_name_says_pending_alias(self):
         rows = self.explain(
             [
-                q(home="Inter", away="Milan"),
-                q(book="pinnacle", source_event_id="9", home="Internazionale", away="AC Milan"),
+                q(home="New York Yankees", away="New York Mets"),
+                q(book="pinnacle", source_event_id="9", home="New York Islanders", away="New York Rangers"),
             ]
         )
         row = rows[("goldbet", "1")]
@@ -384,6 +393,21 @@ class UnmatchedReasonTests(unittest.TestCase):
         self.assertEqual(matcher.unmatched, [])
 
 
+class LooseNameTests(unittest.TestCase):
+    """The forms the two books use for the same club."""
+
+    def test_a_club_word_spelled_out_links(self):
+        self.assertGreaterEqual(player_score(tokens("Kepez Belediyespor"), tokens("Kepezspor")), 0.82)
+        self.assertGreaterEqual(player_score(tokens("Rayong FC U21"), tokens("Rayong FC")), 0.82)
+
+    def test_two_mascots_of_one_place_never_link(self):
+        self.assertLess(player_score(tokens("Real Madrid"), tokens("Real Sociedad")), 0.82)
+        self.assertLess(player_score(tokens("Los Angeles Lakers"), tokens("Los Angeles Clippers")), 0.82)
+
+    def test_one_side_behind_links_and_a_swapped_score_does_not(self):
+        self.assertTrue(scores_compatible("20-18", "22-18", False))
+        self.assertTrue(scores_compatible("1-0", "1-0", False))
+        self.assertFalse(scores_compatible("1-0", "0-1", False))
 
 
 if __name__ == "__main__":

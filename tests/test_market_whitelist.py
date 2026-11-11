@@ -100,10 +100,12 @@ class AllowedMarketsTests(unittest.TestCase):
         self.assertTrue(markets.allowed("Soccer", markets.DOUBLE_CHANCE, "2H"))
         self.assertTrue(markets.allowed("Soccer", markets.DRAW_NO_BET, "FT"))
         self.assertTrue(markets.allowed("Basketball", TOTAL, "Q3"))
+        self.assertTrue(markets.allowed("Basketball", MONEYLINE, "Q1"))
+        self.assertTrue(markets.allowed("Basketball", SPREAD, "2H"))
+        self.assertTrue(markets.allowed("Basketball", TOTAL, "FT"))
         self.assertTrue(markets.allowed("Tennis", SET_TOTAL, "Set2"))
         self.assertFalse(markets.allowed("Soccer", SPREAD, "FT"))
         self.assertFalse(markets.allowed("Soccer", TOTAL, "Q1"))
-        self.assertFalse(markets.allowed("Basketball", MONEYLINE, "Q2"))
         self.assertFalse(markets.allowed("Tennis", MONEYLINE, "Set1"))
         self.assertFalse(markets.allowed("Hockey", TOTAL, "FT"))
 
@@ -112,10 +114,12 @@ class AllowedMarketsTests(unittest.TestCase):
             SPORT_MARKETS["Soccer"],
             frozenset({"1x2", "double_chance", "european_handicap", "draw_no_bet", "total"}),
         )
-        self.assertEqual(SPORT_MARKETS["Basketball"], frozenset({"total"}))
+        self.assertEqual(SPORT_MARKETS["Basketball"], frozenset({"1x2", "handicap", "total"}))
         self.assertEqual(SPORT_MARKETS["Tennis"], frozenset({"total"}))
         self.assertEqual(SPORT_PERIODS["Soccer"], frozenset({"FT", "1H", "2H"}))
-        self.assertEqual(SPORT_PERIODS["Basketball"], frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"}))
+        self.assertEqual(
+            SPORT_PERIODS["Basketball"], frozenset({"FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4"})
+        )
         self.assertEqual(
             SPORT_PERIODS["Tennis"], frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"})
         )
@@ -217,7 +221,7 @@ class ScannerGateTests(unittest.TestCase):
             [
                 self._event(
                     _quote(SPREAD, "FT"),
-                    _quote(MONEYLINE, "Q2", sport="Basketball"),
+                    _quote(MONEYLINE, "Set1", sport="Tennis"),
                 )
             ]
         )

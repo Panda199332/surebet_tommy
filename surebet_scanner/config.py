@@ -54,7 +54,7 @@ def _seconds(settings: "Settings", env: str, field: str, low: float, high: float
 class Settings:
     books: tuple[str, ...] = ("goldbet", "pinnacle")
     min_profit: Decimal = Decimal("0.005")
-    max_leg_age: timedelta = timedelta(seconds=8)
+    max_leg_age: timedelta = timedelta(seconds=10)
     require_score: bool = True
     pinnacle_rps: float = 20
     pinnacle_refresh: float = 1.0
@@ -71,7 +71,7 @@ class Settings:
     # reference leg it never sees: how old it may be, how quiet the socket may get,
     # and how long a snapshot may not overwrite a fresher push.
     pinnacle_confirm: bool = True
-    pinnacle_leg_max_age: timedelta = timedelta(seconds=4)
+    pinnacle_leg_max_age: timedelta = timedelta(seconds=6)
     pinnacle_ws_max_silence: timedelta = timedelta(seconds=20)
     pinnacle_protect: timedelta = timedelta(seconds=3)
 

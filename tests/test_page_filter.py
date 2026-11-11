@@ -119,7 +119,7 @@ class PageFilterTests(unittest.TestCase):
         self.assertTrue(keep(surebet(period="Q1", **ball), every, NOW))
         self.assertTrue(keep(surebet(period="1H", **ball), every, NOW))
         self.assertFalse(keep(surebet(period="Set1", **ball), every, NOW))
-        self.assertFalse(keep(surebet(market="Moneyline", line="", period="Q1", **ball), every, NOW))
+        self.assertTrue(keep(surebet(market="Moneyline", line="", period="Q1", **ball), every, NOW))
         tennis = dict(sport="Tennis", home="A", away="B")
         self.assertTrue(keep(surebet(period="FT", **tennis), every, NOW))
         self.assertTrue(keep(surebet(period="Set2", **tennis), every, NOW))

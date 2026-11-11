@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
+from bisect import bisect_right
 from itertools import product
 
 from .config import Settings
@@ -34,9 +35,11 @@ from .models import (
     Surebet,
     line_token,
 )
-from .names import parse_score
+from .names import parse_score, score_gap
 
 _ONE = Decimal(1)
+# How far a score may be behind on one feed while the names already agree.
+SCORE_LAG = 2
 _TWO = Decimal(2)
 _SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
 _SOCCER_DC_PERIODS = _SOCCER_PERIODS
@@ -324,7 +327,17 @@ _DC_PAIRS = (
 def _collect_double_chance(event, period, now, flags, settings, opened, found, views, stats=NULL_STATS) -> None:
     if period not in _SOCCER_DC_PERIODS:
         return
+    # Only the books that really quote a double chance here can carry one leg. Asking
+    # for the rest of the pairs only fills the drop log with impossible combinations.
+    offered = {
+        quote.book
+        for quote in event.quotes
+        if quote.market == DOUBLE_CHANCE and quote.period == period
+    }
     for code, book_a, market_a, side_a, book_b, market_b, side_b in _DC_PAIRS:
+        dc_book = book_b if market_b == DOUBLE_CHANCE else book_a
+        if dc_book not in offered:
+            continue
         left = _priced(event, book_a, market_a, side_a, period, now, settings.max_leg_age)
         right = _priced(event, book_b, market_b, side_b, period, now, settings.max_leg_age)
         if left is None or right is None:
@@ -419,12 +432,10 @@ def _collect_middles(event, now, flags, settings, opened, found, views, stats=NU
         if not over or not under:
             stats.count("scan", "middle_one_side_only", event.sport, period, market, event.id)
             continue
+        unders = sorted(under)
         for lower in sorted(over):
-            for upper in sorted(under):
-                if upper <= lower:
-                    if upper < lower:
-                        stats.count("scan", "middle_wrong_orientation", event.sport, period, market, event.id)
-                    continue
+            # Only the under lines above this over line can form a middle.
+            for upper in unders[bisect_right(unders, lower):]:
                 chosen = _middle_choice(_best(over[lower]), _best(under[upper]))
                 if chosen is None:
                     stats.count("scan", "middle_single_book", event.sport, period, market, event.id)
@@ -574,11 +585,20 @@ def _choose(sides: tuple[str, ...], options: dict[str, list[Quote]]) -> tuple[Qu
     return winner
 
 
+def _scores_close(left: tuple[int, int], right: tuple[int, int]) -> bool:
+    """One side level and the other a moment behind, or exactly equal."""
+    if left == right:
+        return True
+    if left[0] != right[0] and left[1] != right[1]:
+        return False
+    return score_gap(left, right) <= SCORE_LAG
+
+
 def _score_reason(event: MatchedEvent) -> str:
     """Why the score gate refused the event, for the drop log."""
     parsed = [parse_score(score) for score in event.scores.values()]
     present = [item for item in parsed if item is not None]
-    if len(present) >= 2 and any(item != present[0] for item in present[1:]):
+    if len(present) >= 2 and any(not _scores_close(present[0], item) for item in present[1:]):
         return "score_mismatch"
     return "score_missing"
 
@@ -592,10 +612,14 @@ def _score_gate(event: MatchedEvent, require_score: bool) -> tuple[bool, tuple[s
             missing = True
             continue
         present.append(parsed)
-    if len(present) >= 2 and any(item != present[0] for item in present[1:]):
+    if len(present) >= 2 and any(not _scores_close(present[0], item) for item in present[1:]):
         return False, ()
     if missing or len(event.scores) < 2:
         if require_score:
             return False, ()
         return True, ("scoreUnknown",)
+    if any(present[0] != item for item in present[1:]):
+        # The names fit and only the score is a moment behind, so it is compared.
+        return True, ("scoreLag",)
     return True, ()
+

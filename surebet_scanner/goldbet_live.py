@@ -63,7 +63,7 @@ OTHER_OVERVIEW_IDS = (1, 5)
 BASKETBALL_OVERVIEW_PAUSE = 0.4
 OVERVIEW_PAUSE = 2.5
 INTERVAL_MAX = 8.0
-DETAIL_BATCH = 20
+DETAIL_BATCH = 30
 DETAIL_REFRESH = timedelta(seconds=4)
 FRESH_HOLD = timedelta(seconds=8)
 REOPEN_PAUSE = 2
@@ -733,11 +733,11 @@ _TLS_POOL_LOCK = threading.Lock()
 _TLS_POOLS: dict[tuple[str, str], queue.LifoQueue] = {}
 # How many connections one proxy and fingerprint keep warm at the same time. It has
 # to cover the detail workers, or a busy round pays a handshake again.
-TLS_POOL_SIZE = 8
+TLS_POOL_SIZE = 10
 # The browser asks for compressed answers, so the direct client does too.
 TLS_ACCEPT_ENCODING = "gzip, deflate, br"
 # How many detail requests one round sends at the same time.
-DETAIL_WORKERS = 6
+DETAIL_WORKERS = 8
 # How long a looked-up address is reused before the name is resolved again.
 DNS_TTL = 300.0
 _DNS_LOCK = threading.Lock()

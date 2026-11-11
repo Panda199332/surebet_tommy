@@ -22,17 +22,18 @@ from .models import (
     EUROPEAN_HANDICAP,
     MONEYLINE,
     SET_TOTAL,
+    SPREAD,
     TOTAL,
 )
 
 SOCCER_MARKETS = frozenset(
     {MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET, TOTAL, *DC_CODES}
 )
-BASKETBALL_MARKETS = frozenset({TOTAL})
+BASKETBALL_MARKETS = frozenset({MONEYLINE, SPREAD, TOTAL})
 TENNIS_MARKETS = frozenset({TOTAL, SET_TOTAL})
 
 SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
-BASKETBALL_PERIODS = frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"})
+BASKETBALL_PERIODS = frozenset({"FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4"})
 TENNIS_PERIODS = frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"})
 
 # (market, period) pairs the boards may ever hold, per sport.
