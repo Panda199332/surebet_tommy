@@ -430,6 +430,7 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
             log_timing(
                 {
                     "loop": "detail",
+                    "mode": getattr(source, "fetch_mode", ""),
                     "detail_s": round(time.monotonic() - started, 3),
                     "detail_jobs": jobs,
                     "detail_ok": detail_ok,
@@ -454,6 +455,7 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
             log_timing(
                 {
                     "loop": "overview",
+                    "mode": getattr(source, "fetch_mode", ""),
                     "sports": list(sport_ids),
                     "overview_s": round(overview_s, 3),
                     "elapsed_s": round(overview_s, 3),
