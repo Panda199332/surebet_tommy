@@ -35,11 +35,9 @@ from .models import (
     Surebet,
     line_token,
 )
-from .names import parse_score, score_gap
+from .names import parse_score
 
 _ONE = Decimal(1)
-# How far a score may be behind on one feed while the names already agree.
-SCORE_LAG = 2
 _TWO = Decimal(2)
 _SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
 _SOCCER_DC_PERIODS = _SOCCER_PERIODS
@@ -585,20 +583,11 @@ def _choose(sides: tuple[str, ...], options: dict[str, list[Quote]]) -> tuple[Qu
     return winner
 
 
-def _scores_close(left: tuple[int, int], right: tuple[int, int]) -> bool:
-    """One side level and the other a moment behind, or exactly equal."""
-    if left == right:
-        return True
-    if left[0] != right[0] and left[1] != right[1]:
-        return False
-    return score_gap(left, right) <= SCORE_LAG
-
-
 def _score_reason(event: MatchedEvent) -> str:
     """Why the score gate refused the event, for the drop log."""
     parsed = [parse_score(score) for score in event.scores.values()]
     present = [item for item in parsed if item is not None]
-    if len(present) >= 2 and any(not _scores_close(present[0], item) for item in present[1:]):
+    if len(present) >= 2 and any(item != present[0] for item in present[1:]):
         return "score_mismatch"
     return "score_missing"
 
@@ -612,14 +601,11 @@ def _score_gate(event: MatchedEvent, require_score: bool) -> tuple[bool, tuple[s
             missing = True
             continue
         present.append(parsed)
-    if len(present) >= 2 and any(not _scores_close(present[0], item) for item in present[1:]):
+    if len(present) >= 2 and any(item != present[0] for item in present[1:]):
         return False, ()
     if missing or len(event.scores) < 2:
         if require_score:
             return False, ()
         return True, ("scoreUnknown",)
-    if any(present[0] != item for item in present[1:]):
-        # The names fit and only the score is a moment behind, so it is compared.
-        return True, ("scoreLag",)
     return True, ()
 

@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from surebet_scanner.match import AliasBook, EventMatcher, orient
-from surebet_scanner.names import player_score, scores_compatible, tokens
+from surebet_scanner.names import player_score, tokens
 from surebet_scanner.models import (
     AWAY_TOTAL,
     DOUBLE_CHANCE,
@@ -101,18 +101,10 @@ class MatchTests(unittest.TestCase):
         blocked = matcher.match(
             [
                 q(score="1-0"),
-                q(book="pinnacle", source_event_id="8", score="0-1"),
-            ]
-        )
-        self.assertEqual(blocked, [])
-
-        lagging = matcher.match(
-            [
-                q(score="1-0"),
                 q(book="pinnacle", source_event_id="8", score="2-0"),
             ]
         )
-        self.assertEqual(len(lagging), 1)
+        self.assertEqual(blocked, [])
 
     def test_one_goldbet_event_links_one_pinnacle_family(self):
         linked = EventMatcher().match(
@@ -404,10 +396,15 @@ class LooseNameTests(unittest.TestCase):
         self.assertLess(player_score(tokens("Real Madrid"), tokens("Real Sociedad")), 0.82)
         self.assertLess(player_score(tokens("Los Angeles Lakers"), tokens("Los Angeles Clippers")), 0.82)
 
-    def test_one_side_behind_links_and_a_swapped_score_does_not(self):
-        self.assertTrue(scores_compatible("20-18", "22-18", False))
-        self.assertTrue(scores_compatible("1-0", "1-0", False))
-        self.assertFalse(scores_compatible("1-0", "0-1", False))
+    def test_a_score_that_differs_blocks_the_pair(self):
+        matcher = EventMatcher()
+        linked = matcher.match(
+            [
+                q(score="20-18"),
+                q(book="pinnacle", source_event_id="8", score="22-18"),
+            ]
+        )
+        self.assertEqual(linked, [])
 
 
 if __name__ == "__main__":

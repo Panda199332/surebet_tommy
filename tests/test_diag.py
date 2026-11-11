@@ -108,7 +108,7 @@ class EngineDropTests(DropBase):
         self.assertIn(f"reason=missing_side_{UNDER}_stale_quotes", text)
 
     def test_score_mismatch_and_missing_are_told_apart(self):
-        self.run_engine([event(pair(), {"goldbet": "1-0", "pinnacle": "0-1"})])
+        self.run_engine([event(pair(), {"goldbet": "1-0", "pinnacle": "2-0"})])
         self.assertIn("reason=score_mismatch", self.text())
         self.run_engine([event(pair(), {"goldbet": "1-0"})])
         self.assertIn("reason=score_missing", self.text())

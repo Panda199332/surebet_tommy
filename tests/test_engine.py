@@ -1084,7 +1084,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(unknown.opened, ())
 
         mismatch = self.engine.update(
-            [event([q(), q(book="pinnacle", side=AWAY, odds=Decimal("2.15"))], scores={"goldbet": "1-0", "pinnacle": "0-1"})],
+            [event([q(), q(book="pinnacle", side=AWAY, odds=Decimal("2.15"))], scores={"goldbet": "1-0", "pinnacle": "0-0"})],
             NOW,
         )
         self.assertEqual(mismatch.opened, ())
