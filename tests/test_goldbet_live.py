@@ -347,6 +347,9 @@ class ParserTests(unittest.TestCase):
         self.assertIn(("1H", "Total", "Over", "1.5"), found)
         self.assertIn(("FT", "HomeTotal", "Over", "0.5"), found)
         self.assertIn(("1H", "AwayTotal", "Under", "0.5"), found)
+        # The book sends the full time three way handicap as "1X2 Hand"; the positive
+        # line arrives with a plus sign and is kept as a plain number.
+        self.assertIn(("FT", "EuropeanHandicap", "Home", "1"), found)
         self.assertFalse(any(quote.market == "Moneyline" and quote.period == "FT" for quote in quotes.quotes))
 
     def test_tennis_match_winner_is_full_time_moneyline(self):
