@@ -1,0 +1,191 @@
+"""Tests for the background alias resolver.
+
+The network is replaced by a fake `ask`, so every rule of the queue, the cache and
+the tiers is checked without a single request.
+"""
+
+import tempfile
+import time
+import unittest
+from decimal import Decimal
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+from surebet_scanner.alias_ai import AliasResolver
+from surebet_scanner.match import AliasBook, EventMatcher, RawEvent
+from surebet_scanner.models import Quote
+
+NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
+
+
+def event(book, home, away="Rival", sport="Basketball", league="UAAP", score=""):
+    return RawEvent(book, sport, book + "-1", league, home, away, score, [])
+
+
+def candidate(left, right, score=0.5):
+    return SimpleNamespace(left=left, right=right, score=score, sport=left.sport)
+
+
+def drain_until(resolver, expected=1, timeout=3.0):
+    """Waits for the worker, then applies what it decided."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if resolver.drain() >= expected:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class ResolverTests(unittest.TestCase):
+    def test_a_same_answer_learns_both_names_and_never_asks_again(self):
+        book = AliasBook()
+        asked = []
+
+        def ask(job):
+            asked.append((job["left_name"], job["right_name"]))
+            return {"same": True, "confidence": 0.93}
+
+        resolver = AliasResolver(book, ask=ask)
+        pair = candidate(event("goldbet", "Ateneo", "La Salle"), event("pinnacle", "ADMU", "DLSU"))
+        self.assertEqual(resolver.submit([pair]), 2)
+        resolver.start()
+        try:
+            self.assertTrue(drain_until(resolver, 2))
+        finally:
+            resolver.stop()
+        self.assertEqual(book.lookup("goldbet", "Ateneo"), "ateneo")
+        self.assertEqual(book.lookup("pinnacle", "ADMU"), "ateneo")
+        self.assertEqual(len(asked), 2)
+        # A learned name is not asked again, and a name already in the book is skipped.
+        again = candidate(event("goldbet", "Ateneo", "La Salle"), event("pinnacle", "ADMU", "DLSU"))
+        self.assertEqual(resolver.submit([again]), 0)
+        self.assertEqual(book.lookup("pinnacle", "DLSU"), "la salle")
+
+    def test_a_learned_pair_links_on_the_next_cycle(self):
+        book = AliasBook()
+        for raw_book, raw, canonical in (
+            ("goldbet", "Ateneo", "ateneo"),
+            ("pinnacle", "ADMU", "ateneo"),
+            ("goldbet", "La Salle", "la salle"),
+            ("pinnacle", "DLSU", "la salle"),
+        ):
+            book.learn_llm(raw_book, raw, canonical)
+        quotes = []
+        for book_name, event_id, home, away in (
+            ("goldbet", "1", "Ateneo", "La Salle"),
+            ("pinnacle", "9", "ADMU", "DLSU"),
+        ):
+            for side, price in (("Home", "2.00"), ("Away", "2.00")):
+                quotes.append(
+                    Quote(
+                        book=book_name,
+                        sport="Basketball",
+                        source_event_id=event_id,
+                        league="UAAP",
+                        home=home,
+                        away=away,
+                        period="FT",
+                        market="Moneyline",
+                        line=None,
+                        side=side,
+                        odds=Decimal(price),
+                        score="",
+                        received_at=NOW,
+                    )
+                )
+        matched = EventMatcher(book).match(quotes)
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0].home.casefold(), "ateneo")
+
+    def test_a_different_answer_is_kept_and_not_asked_again(self):
+        book = AliasBook()
+
+        def ask(job):
+            return {"same": False, "confidence": 0.8}
+
+        resolver = AliasResolver(book, ask=ask)
+        pair = candidate(event("goldbet", "Ateneo", "La Salle"), event("pinnacle", "ADMU", "DLSU"))
+        resolver.submit([pair])
+        resolver.start()
+        try:
+            self.assertTrue(drain_until(resolver, 2))
+        finally:
+            resolver.stop()
+        self.assertEqual(book.llm, {})
+        self.assertTrue(
+            book.is_rejected(("goldbet", "Ateneo"), ("pinnacle", "ADMU"), time.time(), 3600)
+        )
+        self.assertEqual(resolver.submit([pair]), 0)
+        self.assertEqual(resolver.stats()["different"], 2)
+
+    def test_a_dry_run_learns_nothing(self):
+        book = AliasBook()
+        resolver = AliasResolver(book, ask=lambda job: {"same": True}, dry_run=True)
+        resolver.submit([candidate(event("goldbet", "A"), event("pinnacle", "B"))])
+        resolver.start()
+        try:
+            drain_until(resolver, 1)
+        finally:
+            resolver.stop()
+        self.assertEqual(book.llm, {})
+        self.assertEqual(resolver.stats()["same"], 2)
+
+    def test_no_key_and_no_ask_leaves_the_resolver_idle(self):
+        resolver = AliasResolver(AliasBook())
+        resolver.start()
+        self.assertIsNone(resolver._thread)
+
+    def test_a_disabled_resolver_queues_nothing(self):
+        resolver = AliasResolver(AliasBook(), enabled=False, ask=lambda job: None)
+        pair = candidate(event("goldbet", "A"), event("pinnacle", "B"))
+        self.assertEqual(resolver.submit([pair]), 0)
+
+    def test_a_failed_request_is_counted_and_learns_nothing(self):
+        book = AliasBook()
+
+        def ask(job):
+            raise OSError("network down")
+
+        resolver = AliasResolver(book, ask=ask)
+        resolver.submit([candidate(event("goldbet", "Ateneo"), event("pinnacle", "ADMU"))])
+        resolver.start()
+        try:
+            drain_until(resolver, 1)
+        finally:
+            resolver.stop()
+        self.assertEqual(book.llm, {})
+        self.assertEqual(resolver.stats()["failed"], 2)
+
+    def test_the_budget_stops_asking(self):
+        resolver = AliasResolver(AliasBook(), ask=lambda job: {"same": True}, max_per_hour=0)
+        resolver.submit([candidate(event("goldbet", "A"), event("pinnacle", "B"))])
+        resolver.start()
+        try:
+            self.assertFalse(drain_until(resolver, 1, timeout=0.5))
+        finally:
+            resolver.stop()
+        self.assertEqual(resolver.stats()["skipped"], 2)
+
+
+class AliasFileTests(unittest.TestCase):
+    def test_the_llm_tier_and_the_rejections_survive_a_save(self):
+        folder = tempfile.mkdtemp()
+        path = Path(folder) / "aliases.json"
+        book = AliasBook.load(path)
+        book.learn_llm("goldbet", "Ateneo", "ateneo")
+        book.reject(("goldbet", "A"), ("pinnacle", "B"), 100.0)
+        book.save()
+        loaded = AliasBook.load(path)
+        self.assertEqual(loaded.lookup("goldbet", "Ateneo"), "ateneo")
+        self.assertTrue(loaded.is_rejected(("pinnacle", "B"), ("goldbet", "A"), 200.0, 3600))
+
+    def test_an_operator_alias_is_never_replaced_by_a_learned_one(self):
+        book = AliasBook()
+        book.manual[("goldbet", "Ateneo")] = "operator"
+        self.assertFalse(book.learn_llm("goldbet", "Ateneo", "ateneo"))
+        self.assertEqual(book.lookup("goldbet", "Ateneo"), "operator")
+
+
+if __name__ == "__main__":
+    unittest.main()

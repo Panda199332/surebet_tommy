@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 
 logger = logging.getLogger("surebet")
 
@@ -35,6 +36,42 @@ def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
         return raw
     logger.warning("%s=%r is not one of %s so %s is used", name, raw, ", ".join(allowed), default)
     return default
+
+
+def _number(name: str, default: float, low: float, high: float) -> float:
+    """A number read from the environment and kept inside a sane range."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return min(high, max(low, float(raw)))
+    except ValueError:
+        return default
+
+
+def load_env_file(path: str | Path = ".env") -> None:
+    """Reads `KEY=VALUE` lines into the environment, never overriding a real value.
+
+    The keys live in `.env`, which git ignores, so a checkout has no key at all and a
+    run gets one only from the machine it is on.
+    """
+    target = Path(path)
+    if not target.exists():
+        return
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        logger.warning("could not read %s", target)
+        return
+    for line in lines:
+        text = line.strip()
+        if not text or text.startswith("#") or "=" not in text:
+            continue
+        key, _, value = text.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
 
 
 def _seconds(settings: "Settings", env: str, field: str, low: float, high: float) -> "Settings":
@@ -67,6 +104,15 @@ class Settings:
     goldbet_fetch: str = DEFAULT_GOLDBET_FETCH
     goldbet_tls_impersonate: str = DEFAULT_GOLDBET_IMPERSONATE
     alias_path: str = "data/aliases.json"
+    # The background resolver learns the team names the score cannot link. It only
+    # reads the key from the environment, never asks twice about one pair, and stays
+    # in a dry run until it is switched on, so an unset key changes nothing.
+    llm_enabled: bool = True
+    llm_dry_run: bool = True
+    llm_key: str = ""
+    llm_model: str = "gpt-4o-mini"
+    llm_timeout: float = 15.0
+    llm_max_per_hour: int = 120
     # The client bets the goldbet leg only, so the server has to vouch for the
     # reference leg it never sees: how old it may be, how quiet the socket may get,
     # and how long a snapshot may not overwrite a fresher push.
@@ -89,6 +135,14 @@ class Settings:
                 or DEFAULT_GOLDBET_IMPERSONATE
             ),
             alias_path=os.environ.get("SUREBET_ALIASES", "data/aliases.json"),
+            llm_enabled=_flag("SUREBET_LLM_RESOLVE", True),
+            llm_dry_run=_flag("SUREBET_LLM_DRYRUN", True),
+            llm_key=(
+                os.environ.get("OPENAI_API_KEY") or os.environ.get("SUREBET_OPENAI_KEY") or ""
+            ).strip(),
+            llm_model=(os.environ.get("SUREBET_LLM_MODEL") or "gpt-4o-mini").strip(),
+            llm_timeout=_number("SUREBET_LLM_TIMEOUT", 15.0, 1.0, 120.0),
+            llm_max_per_hour=int(_number("SUREBET_LLM_MAX_PER_HOUR", 120.0, 0.0, 100000.0)),
             require_score=_flag("SUREBET_REQUIRE_SCORE", True),
             pinnacle_confirm=_flag("SUREBET_PINNACLE_CONFIRM", True),
         )

@@ -4,8 +4,17 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from difflib import SequenceMatcher
 
 _SPACE = re.compile(r"[^a-z0-9\s]+")
+# Words that carry the age or the gender of a side, never its identity. A pair whose
+# markers disagree is refused before any name score is compared, so a women's fixture
+# can never be taken for the senior one of the same club.
+AGE_MARKERS = frozenset({"u15", "u16", "u17", "u18", "u19", "u20", "u21", "u22", "u23"})
+GENDER_MARKERS = frozenset(
+    {"women", "womens", "woman", "femminile", "feminine", "ladies", "girls", "donna", "donne"}
+)
+RESERVE_MARKERS = frozenset({"reserve", "reserves", "reservas", "primavera", "youth", "berretti", "ii"})
 _SCORE = re.compile(r"^\s*(\d+)\s*[-:]\s*(\d+)\s*$")
 # Club words that carry no identity. Age and gender markers stay: they keep a
 # youth or a women's fixture from being taken for the senior one.
@@ -75,6 +84,45 @@ def jaccard(left: tuple[str, ...], right: tuple[str, ...]) -> float:
     return len(shared) / (len(a) + len(b) - len(shared))
 
 
+def markers(word_tokens: tuple[str, ...]) -> frozenset[str]:
+    """The age, gender and reserve words of a name."""
+    found = set()
+    for word in word_tokens:
+        if word in AGE_MARKERS or word in GENDER_MARKERS or word in RESERVE_MARKERS:
+            found.add(word)
+    return frozenset(found)
+
+
+def gender(word_tokens: tuple[str, ...]) -> str:
+    """Which side of the draw the name belongs to: `women` or `men`."""
+    return "women" if any(word in GENDER_MARKERS for word in word_tokens) else "men"
+
+
+def clash(left: tuple[str, ...], right: tuple[str, ...]) -> str:
+    """Why two names can never be the same team, or an empty text when they may.
+
+    Only a disagreement that can be read from the names is refused: a women's fixture
+    against a men's one, or two different age groups of the same club. A marker on one
+    side alone is not a refusal, because a book often leaves it out.
+    """
+    if gender(left) != gender(right):
+        return "gender"
+    ages_left = {word for word in left if word in AGE_MARKERS}
+    ages_right = {word for word in right if word in AGE_MARKERS}
+    if ages_left and ages_right and not (ages_left & ages_right):
+        return "age"
+    return ""
+
+
+def similarity(left: tuple[str, ...], right: tuple[str, ...]) -> float:
+    """How close two names are letter by letter, whatever the word order."""
+    a = " ".join(sorted(left))
+    b = " ".join(sorted(right))
+    if not a or not b:
+        return 0.0
+    return SequenceMatcher(None, a, b).ratio()
+
+
 def player_score(left_tokens: tuple[str, ...], right_tokens: tuple[str, ...]) -> float:
     score = jaccard(left_tokens, right_tokens)
     shared = _shared(left_tokens, right_tokens)
@@ -93,6 +141,18 @@ def player_score(left_tokens: tuple[str, ...], right_tokens: tuple[str, ...]) ->
         and any(len(tok) >= 4 for tok in shared)
     ):
         score = max(score, 0.85)
+    if score < 0.82:
+        # Letters that differ by a few characters, an abbreviation or a translated
+        # word: close enough to ask an operator or a resolver about, never close
+        # enough to link on its own, so the cap stays below the auto threshold.
+        # A name whose mascot differs is two teams of one place, not a spelling
+        # variant, so only names that end on the same word are read this way.
+        same_mascot = left_tokens[-1:] and right_tokens[-1:] and _tokens_match(
+            left_tokens[-1], right_tokens[-1]
+        )
+        ratio = similarity(left_tokens, right_tokens) if same_mascot else 0.0
+        if ratio >= 0.82 and min(len(" ".join(left_tokens)), len(" ".join(right_tokens))) >= 8:
+            score = max(score, min(0.78, ratio))
     return score
 
 

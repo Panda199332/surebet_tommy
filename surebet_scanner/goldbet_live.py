@@ -40,6 +40,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from .board import QuoteBoard
+from . import markets
 from .config import DEFAULT_GOLDBET_FETCH, DEFAULT_GOLDBET_IMPERSONATE, FETCH_TLS, GOLDBET_FETCH_MODES
 from .diag import log_drop
 from .goldbet import parse_goldbet
@@ -64,11 +65,24 @@ OTHER_OVERVIEW_IDS = (1, 5)
 BASKETBALL_OVERVIEW_PAUSE = 0.4
 OVERVIEW_PAUSE = 2.5
 INTERVAL_MAX = 8.0
-DETAIL_BATCH = 30
+# A detail round is paced by the time it takes, not by a fixed hour budget: the
+# boards need every wanted market, so the batch is as large as the last round allows
+# and shrinks on its own when a round is slow.
+DETAIL_BATCH = 48
+DETAIL_BATCH_MIN = 12
+DETAIL_BATCH_STEP = 8
+DETAIL_TARGET = 5.0
+DETAIL_FAST = 1.0
+DETAIL_SLOW = 2.5
 # Which sports say where their payload went, and how often at most.
 FUNNEL_SPORTS = frozenset({"Basketball"})
 FUNNEL_SECONDS = 10.0
-DETAIL_REFRESH = timedelta(seconds=4)
+# How often an event is asked again: sooner while a market the boards may hold is
+# still missing, later once every one of them arrived.
+DETAIL_OPEN = 3.0
+DETAIL_DONE = 6.0
+DETAIL_MISS_CAP = 30.0
+DETAIL_REFRESH = timedelta(seconds=6)
 FRESH_HOLD = timedelta(seconds=8)
 REOPEN_PAUSE = 2
 
@@ -226,6 +240,12 @@ class LiveEvent:
     list_items: list[dict] = field(default_factory=list)
     detail_items: list[dict] | None = None
     detail_at: datetime | None = None
+    # What the loaded table wants and what this event still lacks, so the detail
+    # loop reads the same markets the boards read.
+    keys_stamp: tuple = ()
+    keys_present: frozenset = frozenset()
+    missing: frozenset = frozenset()
+    detail_misses: int = 0
     aams_id: str = ""
     tournament_id: str = ""
     event_name: str = ""
@@ -425,22 +445,32 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
                 jobs = source.refresh_missing_spreads(session, detail_sports)
             except GoldbetBlocked:
                 detail_ok = False
+                # A block is answered with a long pause and the smallest batch, so the
+                # page is not hammered while it is refusing.
+                source.block_detail()
                 source.reopen_live(session)
             except Exception:
                 detail_ok = False
                 logger.warning("goldbet detail loop failed")
+            spent = time.monotonic() - started
+            pause = source.note_detail_round(spent, jobs)
+            state = source.detail_state()
             if source.stopped() or done.is_set():
                 return
             log_timing(
                 {
                     "loop": "detail",
                     "mode": getattr(source, "fetch_mode", ""),
-                    "detail_s": round(time.monotonic() - started, 3),
+                    "detail_s": round(spent, 3),
                     "detail_jobs": jobs,
                     "detail_ok": detail_ok,
+                    "detail_pause_s": round(pause, 3),
+                    "detail_batch": state["batch"],
+                    "detail_pending": state["pending"],
+                    "detail_blocked": state["blocked"],
                 }
             )
-            if done.wait(DETAIL_REFRESH.total_seconds()):
+            if done.wait(pause):
                 return
 
     def overview_loop(sport_ids: tuple[int, ...], loop_floor: float) -> None:
@@ -737,11 +767,11 @@ _TLS_POOL_LOCK = threading.Lock()
 _TLS_POOLS: dict[tuple[str, str], queue.LifoQueue] = {}
 # How many connections one proxy and fingerprint keep warm at the same time. It has
 # to cover the detail workers, or a busy round pays a handshake again.
-TLS_POOL_SIZE = 10
+TLS_POOL_SIZE = 16
 # The browser asks for compressed answers, so the direct client does too.
 TLS_ACCEPT_ENCODING = "gzip, deflate, br"
 # How many detail requests one round sends at the same time.
-DETAIL_WORKERS = 8
+DETAIL_WORKERS = 12
 # How long a looked-up address is reused before the name is resolved again.
 DNS_TTL = 300.0
 _DNS_LOCK = threading.Lock()
@@ -1834,18 +1864,53 @@ def _has_money_pair(items: list[dict], period: str) -> bool:
     return sides == {"1", "2"}
 
 
+def _needed_keys(sport: str) -> frozenset[tuple[str, str]]:
+    """The markets and periods the boards may hold for a sport, read from one table."""
+    return markets.ALLOWED.get(sport, frozenset())
+
+
+def _present_keys(event, now: datetime) -> frozenset[tuple[str, str]]:
+    """The markets and periods this event already carries, read once per payload."""
+    stamp = (id(event.list_items), len(event.detail_items or ()))
+    if event.keys_stamp == stamp:
+        return event.keys_present
+    items = _merge_quote_items(event.list_items, event.detail_items)
+    parsed = parse_goldbet({"ok": True, "items": items}, now)
+    keys = frozenset((quote.market, quote.period) for quote in parsed.quotes)
+    event.keys_stamp = stamp
+    event.keys_present = keys
+    return keys
+
+
+def _missing_keys(event, now: datetime) -> frozenset[tuple[str, str]]:
+    """Which market the boards want this event still lacks."""
+    present = _present_keys(event, now)
+    return frozenset(key for key in _needed_keys(event.sport) if key not in present)
+
+
+def _detail_age(event) -> float:
+    """How long to wait before asking this event again."""
+    if event.detail_at is None:
+        return 0.0
+    if not event.missing:
+        return DETAIL_DONE
+    return min(DETAIL_MISS_CAP, DETAIL_OPEN * (2 ** min(event.detail_misses, 3)))
+
+
 def _needs_detail(event, now: datetime) -> bool:
-    if event.detail_at is not None and now - event.detail_at < DETAIL_REFRESH:
-        return False
-    if not _has_spread(event.list_items):
-        return True
-    if event.sport == "Basketball":
-        return not _has_money_pair(event.list_items, "FT")
-    if event.sport != "Tennis":
-        return False
-    if not _has_money_pair(event.list_items, "FT"):
-        return True
-    return not any(_has_money_pair(event.list_items, f"Set{number}") for number in range(1, 6))
+    """Whether a detail request can still add a market the boards may hold.
+
+    The old rule asked only when a spread was missing, which left every soccer event
+    that carried a spread without details for a whole cycle. The rule now reads the
+    same table the boards read, so a market that is missing is always asked for, and
+    an event whose markets all arrived is not asked again for six seconds.
+    """
+    missing = _missing_keys(event, now)
+    event.missing = missing
+    if event.detail_at is not None:
+        if (now - event.detail_at).total_seconds() < _detail_age(event):
+            return False
+    return bool(missing)
 
 
 def _quote_key(item: dict) -> tuple:
@@ -1951,6 +2016,10 @@ class GoldbetLiveSource:
         self.fetch_mode = normalize_fetch_mode(fetch_mode)
         self.impersonate = impersonate or DEFAULT_GOLDBET_IMPERSONATE
         self._matched_ids: set[str] = set()
+        self._wanted_ids: set[str] = set()
+        self._detail_batch = DETAIL_BATCH
+        self._detail_blocked_until: datetime | None = None
+        self._detail_pending = 0
         self._reopen_lock = threading.Lock()
         self._runner = runner or run_browser
         self._now = now or (lambda: datetime.now(timezone.utc))
@@ -1997,8 +2066,14 @@ class GoldbetLiveSource:
         return self._stop.is_set()
 
     def set_matched_ids(self, ids) -> None:
+        """Every matched event is wanted: a detail can still add a compared market."""
+        self.set_wanted_ids(ids)
+
+    def set_wanted_ids(self, ids) -> None:
+        """The events whose details are worth a request: matched and nearly matched."""
         with self._lock:
-            self._matched_ids = {str(item) for item in ids}
+            self._wanted_ids = {str(item) for item in ids}
+            self._matched_ids = set(self._wanted_ids)
 
     def reopen_live(self, session) -> None:
         with self._reopen_lock:
@@ -2101,12 +2176,26 @@ class GoldbetLiveSource:
                 for event in self._events.values()
                 if event.sport == sport and event.detail_items is not None
             )
+            wanted = len(self._wanted_ids)
+            need = 0
+            lack: Counter = Counter()
+            for event in self._events.values():
+                if event.sport != sport or event.event_id not in self._wanted_ids:
+                    continue
+                if _needs_detail(event, now):
+                    need += 1
+                for market, period in sorted(event.missing):
+                    lack[f"{period}:{market}"] += 1
         logger.info(
-            "goldbet funnel sport=%s events=%s with_detail=%s board_quotes=%s",
+            "goldbet funnel sport=%s events=%s with_detail=%s wanted=%s need_detail=%s "
+            "board_quotes=%s lacking=%s",
             sport,
             events,
             details,
+            wanted,
+            need,
             quotes,
+            dict(lack.most_common(6)),
         )
 
     def _funnel(self, sport: str, items: list[dict], parsed) -> None:
@@ -2252,22 +2341,37 @@ class GoldbetLiveSource:
         return False
 
     def refresh_missing_spreads(self, session, sports: set[str] | None = None) -> int:
+        """Reads the details of the wanted events whose compared markets are missing.
+
+        The batch is chosen by time, not by an hour budget: the events are ordered by
+        the markets they still lack, a cursor rotates through them so no sport starves,
+        and the round is sized by how long the last one took.
+        """
         now = self._now()
         with self._lock:
-            matched = set(self._matched_ids)
-            missing = [
-                event
-                for event in self._events.values()
-                if event.event_id in matched
-                and _needs_detail(event, now)
-                and (sports is None or event.sport in sports)
-            ]
+            blocked = self._detail_blocked_until
+            if blocked is not None and now < blocked:
+                return 0
+            wanted = set(self._wanted_ids)
+            missing = []
+            for event in self._events.values():
+                if event.event_id not in wanted:
+                    continue
+                if sports is not None and event.sport not in sports:
+                    continue
+                if not _needs_detail(event, now):
+                    continue
+                missing.append(event)
+            self._detail_pending = len(missing)
             if not missing:
                 return 0
+            missing.sort(key=lambda event: (-len(event.missing), event.sport, event.event_id))
             cursor_key = "*" if sports is None else ",".join(sorted(sports))
             start = self._spread_cursor.get(cursor_key, 0) % len(missing)
-            batch = [missing[(start + offset) % len(missing)] for offset in range(min(DETAIL_BATCH, len(missing)))]
-            self._spread_cursor[cursor_key] = start + len(batch)
+            size = min(self._detail_batch, len(missing))
+            batch = [missing[(start + offset) % len(missing)] for offset in range(size)]
+            self._spread_cursor[cursor_key] = start + size
+            before = {event.event_id: len(event.missing) for event in batch}
             seqs: dict[str, int] = {}
             for event in batch:
                 issued = self._detail_issued.get(event.event_id, 0) + 1
@@ -2321,12 +2425,55 @@ class GoldbetLiveSource:
                 current.list_items = _retarget_score(current.list_items, current.score)
                 current.detail_items = items
                 current.detail_at = self._now()
+                # A round that added nothing makes the next wait longer, so a market
+                # the book never sends is not asked for at the same pace forever.
+                left = len(_missing_keys(current, current.detail_at))
+                if left and left >= before.get(event.event_id, 0):
+                    current.detail_misses = min(3, current.detail_misses + 1)
+                else:
+                    current.detail_misses = 0
                 sport = current.sport
                 self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
                 gen = self._sport_gen[sport]
                 sport_items = self._sport_items_locked(sport)
             self._remember_quotes(sport, sport_items, self._now(), gen)
         return len(jobs)
+
+    def note_detail_round(self, seconds: float, jobs: int) -> float:
+        """Chooses the next batch and pause from how long this round took.
+
+        A round slower than `DETAIL_SLOW` shrinks the batch, a fast one grows it back,
+        and the pause keeps a round plus its pause near `DETAIL_TARGET`, so the wanted
+        events are covered in seconds instead of being rationed per hour.
+        """
+        with self._lock:
+            if seconds > DETAIL_SLOW:
+                self._detail_batch = max(DETAIL_BATCH_MIN, int(self._detail_batch * 0.75))
+            elif seconds < DETAIL_FAST and jobs >= self._detail_batch:
+                self._detail_batch = min(DETAIL_BATCH, self._detail_batch + DETAIL_BATCH_STEP)
+            batch = self._detail_batch
+            pending = self._detail_pending
+        pause = max(1.0, DETAIL_TARGET - seconds)
+        if pending > batch * 2:
+            pause = min(pause, 2.0)
+        return pause
+
+    def block_detail(self, seconds: float = 600.0) -> None:
+        """Stops asking for details after a block, at the smallest pace, then resumes."""
+        now = self._now()
+        with self._lock:
+            self._detail_blocked_until = now + timedelta(seconds=seconds)
+            self._detail_batch = DETAIL_BATCH_MIN
+
+    def detail_state(self) -> dict:
+        """What the detail loop is doing, so the funnel line can show it."""
+        with self._lock:
+            blocked = self._detail_blocked_until
+            return {
+                "batch": self._detail_batch,
+                "pending": self._detail_pending,
+                "blocked": bool(blocked is not None and self._now() < blocked),
+            }
 
     def publish(self, when: datetime) -> None:
         with self._lock:

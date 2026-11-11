@@ -13,8 +13,9 @@ from .config import Settings
 from .engine import SurebetEngine
 from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
+from .alias_ai import AliasResolver
 from .match import AliasBook, EventMatcher
-from .models import MONEYLINE, CycleResult
+from .models import MONEYLINE, OVER, TOTAL, UNDER, CycleResult
 from .page_filter import TipGate
 from .pinnacle import PinnacleApi, PinnacleSource
 from .sink import SurebetSink
@@ -27,12 +28,13 @@ FUNNEL_SECONDS = 10.0
 
 
 class Scanner:
-    def __init__(self, settings, sources, matcher, engine, sink, clock=None):
+    def __init__(self, settings, sources, matcher, engine, sink, clock=None, resolver=None):
         self.settings = settings
         self.sources = sources
         self.matcher = matcher
         self.engine = engine
         self.sink = sink
+        self.resolver = resolver
         self.board = QuoteBoard()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._quarter_seen: dict[tuple, str] = {}
@@ -58,16 +60,19 @@ class Scanner:
         matches = self.matcher.match(quotes)
         self._count_unmatched(matches)
         self._log_match_funnel(quotes, matches)
+        self._warn_duplicate_matches(matches)
+        self._drain_aliases()
         matched_at = clock()
-        matched = matched_goldbet_ids(matches)
+        wanted = wanted_goldbet_ids(matches, self.matcher.unmatched)
         for source in self.sources:
-            mark = getattr(source, "set_matched_ids", None)
+            mark = getattr(source, "set_wanted_ids", None) or getattr(source, "set_matched_ids", None)
             if mark:
-                mark(matched)
+                mark(wanted)
         listed = self._allowed_matches(matches)
         result = self.engine.update(listed, now, getattr(self.sink, "specs", ()))
         computed = clock()
         self._log_quarter_moneyline(quotes, matches, result)
+        self._log_line_ladder(listed)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
         self._count_stages(started, collected, matched_at, computed, clock())
         return result
@@ -183,6 +188,75 @@ class Scanner:
         stats.gauge("matched_events", len(matches), float(len(matches)), float(len(matches)))
 
 
+    def _warn_duplicate_matches(self, matches) -> None:
+        """One goldbet event that reached two families is a wrong name link.
+
+        The matcher gives every event one family per book, so a duplicate can only come
+        from a name that was learned twice under two canonicals. It is said loudly
+        because a wrong link turns into a wrong surebet.
+        """
+        seen: dict[str, str] = {}
+        for event in matches:
+            for quote in event.quotes:
+                if quote.book != "goldbet":
+                    continue
+                other = seen.get(quote.source_event_id)
+                if other is not None and other != event.id:
+                    logger.warning(
+                        "goldbet event %s is in two families %s and %s, check the aliases",
+                        quote.source_event_id,
+                        other,
+                        event.id,
+                    )
+                else:
+                    seen[quote.source_event_id] = event.id
+
+    def _drain_aliases(self) -> None:
+        """Applies what the resolver learned, then hands it this cycle's undecided pairs."""
+        resolver = self.resolver
+        if resolver is None:
+            return
+        learned = resolver.drain()
+        queued = resolver.submit(self.matcher.candidates)
+        stats = self.engine.stats
+        if stats.enabled and (learned or queued):
+            stats.gauge("alias_learned", learned, float(learned), float(learned))
+            stats.gauge("alias_queued", queued, float(queued), float(queued))
+
+    def _log_line_ladder(self, matches) -> None:
+        """Counts whether the two sides of a Total sit on the same line.
+
+        A side that is entirely absent is already a `missing_side` drop. This says the
+        other case, where both sides exist but on different lines, and writes the
+        lines once per event, so the next step is chosen from data.
+        """
+        stats = self.engine.stats
+        if not stats.enabled:
+            return
+        for event in matches:
+            lines: dict[tuple[str, str], set] = {}
+            for quote in event.quotes:
+                if quote.market != TOTAL:
+                    continue
+                lines.setdefault((quote.period, quote.side), set()).add(quote.line)
+            for period in sorted({period for period, _side in lines}):
+                over = lines.get((period, OVER), set())
+                under = lines.get((period, UNDER), set())
+                if not over or not under:
+                    continue
+                if over & under:
+                    stats.count("line", "line_pair", event.sport, period, TOTAL)
+                    continue
+                stats.count("line", "line_split", event.sport, period, TOTAL)
+                stats.detail(
+                    ("line", event.id, period),
+                    lambda event=event, period=period, over=over, under=under: (
+                        f"stage=line {event.id} {period} {event.sport} "
+                        f"over={sorted(str(line) for line in over)} "
+                        f"under={sorted(str(line) for line in under)}"
+                    ),
+                )
+
     def sleep_seconds(self) -> float:
         return self.settings.loop_interval
     def _log_quarter_moneyline(self, quotes, matches, result) -> None:
@@ -229,6 +303,8 @@ class Scanner:
 
 
     def close(self) -> None:
+        if self.resolver is not None:
+            self.resolver.stop()
         for source in self.sources:
             stop = getattr(source, "stop", None)
             if stop:
@@ -241,6 +317,24 @@ def matched_goldbet_ids(matches) -> set[str]:
         for quote in event.quotes:
             if quote.book == "goldbet":
                 found.add(quote.source_event_id)
+    return found
+
+
+def wanted_goldbet_ids(matches, unmatched=()) -> set[str]:
+    """The goldbet events worth a detail request: matched, and nearly matched.
+
+    A pair the score refused for the names alone may still be one fixture, and the
+    detail payload carries the live score, so reading it is how such a pair becomes
+    linkable on the next cycle.
+    """
+    found = matched_goldbet_ids(matches)
+    for row in unmatched or ():
+        if row.reason not in {"name_below_review", "pending_alias"}:
+            continue
+        if row.event.book == "goldbet":
+            found.add(row.event.source_event_id)
+        if row.nearest is not None and row.nearest.book == "goldbet":
+            found.add(row.nearest.source_event_id)
     return found
 
 
@@ -276,13 +370,24 @@ def build(settings: Settings) -> Scanner:
         else:
             logger.warning("PINNAPI_KEY is missing so pinnacle will not start")
     matcher = EventMatcher(AliasBook.load(settings.alias_path))
+    resolver = AliasResolver(
+        matcher.aliases,
+        enabled=settings.llm_enabled,
+        api_key=settings.llm_key,
+        model=settings.llm_model,
+        timeout=settings.llm_timeout,
+        max_per_hour=settings.llm_max_per_hour,
+        dry_run=settings.llm_dry_run,
+    )
     sink = SurebetSink()
     sink.gate = tip_gate(settings, pinnacle_source)
-    scanner = Scanner(settings, sources, matcher, SurebetEngine(settings), sink)
+    sink.aliases = matcher.aliases
+    scanner = Scanner(settings, sources, matcher, SurebetEngine(settings), sink, resolver=resolver)
     for source in sources:
         start = getattr(source, "start", None)
         if start:
             start(scanner.board)
+    resolver.start()
     return scanner
 
 

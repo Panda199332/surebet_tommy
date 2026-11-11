@@ -6,7 +6,7 @@ import argparse
 import logging
 import time
 
-from .config import Settings
+from .config import Settings, load_env_file
 from .diag import DropStats, attach_drop_log, attach_funnel_log
 from .scanner import build
 from .sink import attach_match_log
@@ -21,6 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    load_env_file()
     attach_match_log()
     attach_drop_log()
     attach_funnel_log()

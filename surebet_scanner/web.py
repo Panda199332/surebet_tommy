@@ -309,6 +309,54 @@ def _listen_urls() -> list[str]:
     return urls
 
 
+def alias_snapshot(book) -> dict:
+    """The alias tiers and the pairs waiting for an operator, for the page."""
+    if book is None:
+        return {"pending": [], "manual": [], "llm": [], "leagues": []}
+
+    def rows(table):
+        return [
+            {"book": book_name, "raw": raw, "canonical": canonical}
+            for (book_name, raw), canonical in sorted(table.items())
+        ]
+
+    return {
+        "pending": list(book.pending),
+        "manual": rows(book.manual),
+        "llm": rows(book.llm),
+        "leagues": rows(book.leagues),
+    }
+
+
+def approve_aliases(book, payload) -> int:
+    """Stores the aliases an operator approved, above everything a score or a resolver said."""
+    if book is None or not isinstance(payload, list):
+        return 0
+    approved = 0
+    names: set[str] = set()
+    for row in payload:
+        if not isinstance(row, dict):
+            continue
+        book_name = str(row.get("book") or "").strip()
+        raw = str(row.get("raw") or "").strip()
+        canonical = str(row.get("canonical") or "").strip()
+        if not (book_name and raw and canonical):
+            continue
+        book.manual[(book_name, raw)] = canonical
+        book.llm.pop((book_name, raw), None)
+        book.dirty = True
+        names.add(raw)
+        approved += 1
+    if approved:
+        book.pending = [
+            row
+            for row in book.pending
+            if not any(str(row.get(key) or "").endswith(name) for key in ("left", "right") for name in names)
+        ]
+        book.save()
+    return approved
+
+
 def _handler(sink):
     page = _PAGE.read_text(encoding="utf-8")
     specs: list = []
@@ -357,6 +405,13 @@ def _handler(sink):
                 ).encode("utf-8")
                 self._send(200, "application/json; charset=utf-8", body)
                 return
+            if path == "/api/aliases":
+                body = json.dumps(
+                    alias_snapshot(getattr(sink, "aliases", None)),
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self._send(200, "application/json; charset=utf-8", body)
+                return
             self._send(404, "text/plain; charset=utf-8", b"not found")
 
         def do_POST(self) -> None:
@@ -380,6 +435,10 @@ def _handler(sink):
                 for record in latency_records(payload):
                     _latency_file().info(json.dumps(record, ensure_ascii=False))
                 self._send(200, "text/plain; charset=utf-8", b"ok")
+                return
+            if path == "/api/aliases":
+                approved = approve_aliases(getattr(sink, "aliases", None), payload)
+                self._send(200, "text/plain; charset=utf-8", ("ok %d" % approved).encode("utf-8"))
                 return
             self._send(404, "text/plain; charset=utf-8", b"not found")
 

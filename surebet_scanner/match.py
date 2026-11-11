@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .models import AWAY_TOTAL, EUROPEAN_HANDICAP, GAME_SPREAD, HOME_TOTAL, SET_SPREAD, SPREAD, Quote
-from .names import player_score, scores_agree, swap_score_text, tokens
+from .names import clash, player_score, scores_agree, swap_score_text, tokens
 
 logger = logging.getLogger("surebet")
 
@@ -82,6 +82,20 @@ class Unmatched:
         )
 
 
+@dataclass(frozen=True)
+class Candidate:
+    """A pair of events of two books that only a name resolver can decide.
+
+    The score already agrees, the sport is the same and no marker contradicts the
+    pair, so the only thing left is the name, which is what a resolver reads.
+    """
+
+    sport: str
+    left: RawEvent
+    right: RawEvent
+    score: float
+
+
 @dataclass
 class MatchedEvent:
     id: str
@@ -101,9 +115,21 @@ class _Member:
 
 @dataclass
 class AliasBook:
+    """The alias tiers, strongest first: `manual`, `llm`, `auto`.
+
+    `manual` is what an operator typed and always wins. `llm` is what the background
+    resolver learned and is never overwritten by a score-based learning. `auto` is the
+    weakest tier and only keeps names the matcher linked with a high score. `leagues`
+    holds the same three tiers for competition names, and `rejects` keeps the pairs a
+    resolver said are not the same team, so they are not asked again.
+    """
+
     path: Path | None = None
     manual: dict[tuple[str, str], str] = field(default_factory=dict)
+    llm: dict[tuple[str, str], str] = field(default_factory=dict)
     auto: dict[tuple[str, str], str] = field(default_factory=dict)
+    leagues: dict[tuple[str, str], str] = field(default_factory=dict)
+    rejects: dict[tuple[str, str, str, str], float] = field(default_factory=dict)
     pending: list[dict] = field(default_factory=list)
     dirty: bool = False
 
@@ -120,7 +146,10 @@ class AliasBook:
         if not isinstance(payload, dict):
             return book
         book.manual = _rows(payload.get("manual"))
+        book.llm = _rows(payload.get("llm"))
         book.auto = _rows(payload.get("auto"))
+        book.leagues = _rows(payload.get("leagues"))
+        book.rejects = _reject_rows(payload.get("rejects"))
         pending = payload.get("pending")
         if isinstance(pending, list):
             book.pending = [row for row in pending if isinstance(row, dict)]
@@ -129,15 +158,58 @@ class AliasBook:
     def lookup(self, book: str, raw: str) -> str | None:
         if (book, raw) in self.manual:
             return self.manual[(book, raw)]
+        if (book, raw) in self.llm:
+            return self.llm[(book, raw)]
         return self.auto.get((book, raw))
+
+    def league_lookup(self, book: str, raw: str) -> str | None:
+        return self.leagues.get((book, raw))
 
     def learn(self, book: str, raw: str, canonical: str) -> None:
         if not raw or not canonical:
             return
-        if (book, raw) in self.manual or (book, raw) in self.auto:
+        if (book, raw) in self.manual or (book, raw) in self.llm or (book, raw) in self.auto:
             return
         self.auto[(book, raw)] = canonical
         self.dirty = True
+
+    def learn_llm(self, book: str, raw: str, canonical: str) -> bool:
+        """Stores what the resolver learned, below an operator and above a score.
+
+        Nothing an operator typed is ever replaced, and a name already resolved is not
+        learned again, so the same pair is asked at most once.
+        """
+        if not raw or not canonical:
+            return False
+        if (book, raw) in self.manual or (book, raw) in self.llm:
+            return False
+        self.llm[(book, raw)] = canonical
+        self.auto.pop((book, raw), None)
+        self.dirty = True
+        return True
+
+    def learn_league(self, book: str, raw: str, canonical: str) -> bool:
+        if not raw or not canonical or (book, raw) in self.leagues:
+            return False
+        self.leagues[(book, raw)] = canonical
+        self.dirty = True
+        return True
+
+    def reject(self, left: tuple[str, str], right: tuple[str, str], at: float) -> None:
+        """Keeps a pair the resolver refused, so it is not asked again within the TTL."""
+        key = _pair_key(left, right)
+        if key in self.rejects:
+            return
+        self.rejects[key] = float(at)
+        self.dirty = True
+
+    def is_rejected(self, left: tuple[str, str], right: tuple[str, str], now: float, ttl: float) -> bool:
+        key = _pair_key(left, right)
+        at = self.rejects.get(key)
+        return at is not None and now - at < ttl
+
+    def known(self, book: str, raw: str) -> bool:
+        return (book, raw) in self.manual or (book, raw) in self.llm or (book, raw) in self.auto
 
     def set_pending(self, rows: list[Pending]) -> None:
         payload = [
@@ -154,7 +226,10 @@ class AliasBook:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         body = {
             "manual": _dump(self.manual),
+            "llm": _dump(self.llm),
             "auto": _dump(self.auto),
+            "leagues": _dump(self.leagues),
+            "rejects": _dump_rejects(self.rejects),
             "pending": self.pending,
         }
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
@@ -185,6 +260,34 @@ def _dump(table: dict[tuple[str, str], str]) -> list[dict]:
     ]
 
 
+def _pair_key(left: tuple[str, str], right: tuple[str, str]) -> tuple[str, str, str, str]:
+    """The two names of a pair in one order, so a rejection is found either way round."""
+    first, second = (left, right) if left <= right else (right, left)
+    return (first[0], first[1], second[0], second[1])
+
+
+def _reject_rows(value: object) -> dict[tuple[str, str, str, str], float]:
+    out: dict[tuple[str, str, str, str], float] = {}
+    if not isinstance(value, list):
+        return out
+    for row in value:
+        if not isinstance(row, dict):
+            continue
+        try:
+            key = (str(row["left_book"]), str(row["left_name"]), str(row["right_book"]), str(row["right_name"]))
+            out[key] = float(row.get("at") or 0.0)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _dump_rejects(table: dict[tuple[str, str, str, str], float]) -> list[dict]:
+    return [
+        {"left_book": key[0], "left_name": key[1], "right_book": key[2], "right_name": key[3], "at": at}
+        for key, at in sorted(table.items())
+    ]
+
+
 class EventMatcher:
     def __init__(self, aliases: AliasBook | None = None):
         self.aliases = aliases or AliasBook()
@@ -192,11 +295,15 @@ class EventMatcher:
         # Every event this cycle that no event of the other book took, with the
         # closest candidate and the rule that refused it.
         self.unmatched: list[Unmatched] = []
-        self._near: dict[str, tuple[RawEvent, float, bool]] = {}
+        # The pairs a resolver may be asked about: the name is too far for the score,
+        # the score agrees, and no marker rules the pair out.
+        self.candidates: list[Candidate] = []
+        self._near: dict[str, tuple[RawEvent, float, bool, bool]] = {}
 
     def match(self, quotes: list[Quote]) -> list[MatchedEvent]:
         events = _events(quotes)
         self.unmatched = []
+        self.candidates = []
         self._near = {}
         by_sport: dict[str, list[RawEvent]] = {}
         for event in events:
@@ -213,12 +320,12 @@ class EventMatcher:
         self.aliases.save()
         return matched
 
-    def _note_near(self, left: RawEvent, right: RawEvent, value: float, agree: bool) -> None:
+    def _note_near(self, left: RawEvent, right: RawEvent, value: float, agree: bool, flipped: bool) -> None:
         """Remembers the closest candidate of each side, preferring a score that agreed."""
         for me, other in ((left, right), (right, left)):
             current = self._near.get(me.uid)
             if current is None or (agree, value) > (current[2], current[1]):
-                self._near[me.uid] = (other, value, agree)
+                self._near[me.uid] = (other, value, agree, flipped)
 
     def _explain(self, events: list[RawEvent], used: set[str]) -> list[Unmatched]:
         """Why each event that no cluster took is alone."""
@@ -230,8 +337,12 @@ class EventMatcher:
             if near is None:
                 rows.append(Unmatched(event, "no_candidate"))
                 continue
-            other, value, agree = near
-            if not agree:
+            other, value, agree, flipped = near
+            flip = flipped if event.book < other.book else not flipped
+            marker = marker_clash(event, other, flip, self.aliases)
+            if marker:
+                reason = "marker_mismatch"
+            elif not agree:
                 reason = "score_disagree"
             elif value < REVIEW:
                 reason = "name_below_review"
@@ -240,6 +351,8 @@ class EventMatcher:
             else:
                 reason = "already_matched"
             rows.append(Unmatched(event, reason, other, value))
+            if agree and reason in {"name_below_review", "pending_alias"}:
+                self.candidates.append(Candidate(event.sport, event, other, value))
         return rows
 
 
@@ -253,7 +366,7 @@ class EventMatcher:
                 if first.book > second.book:
                     first, second = second, first
                 value, flipped, agree = explain_pair(first, second, self.aliases)
-                self._note_near(left, right, value, agree)
+                self._note_near(first, second, value, agree, flipped)
                 if not agree or value < REVIEW:
                     continue
                 pairs.append((value, first, second, flipped))
@@ -394,26 +507,61 @@ def _name_score(book_a: str, raw_a: str, book_b: str, raw_b: str, aliases: Alias
     return player_score(left, right)
 
 
+def _combine(home: float, away: float) -> float:
+    """The score of a fixture from the score of its two sides.
+
+    The average alone is too kind: one side that matches perfectly would carry a pair
+    whose other side is a different club. A very low side therefore caps the fixture,
+    which keeps the pair out of the auto tier and leaves it for review.
+    """
+    best = (home + away) / 2
+    low = min(home, away)
+    if low < 0.4:
+        best = min(best, low + 0.15)
+    return best
+
+
+def marker_clash(left: RawEvent, right: RawEvent, flipped: bool, aliases: AliasBook) -> str:
+    """Whether the two events differ in a word that decides the fixture, and which one.
+
+    A women's match never becomes the men's one of the same club and two age groups of
+    one club never become each other, however close the rest of the name reads.
+    """
+    left_home = tokens(aliases.lookup(left.book, left.home) or left.home)
+    left_away = tokens(aliases.lookup(left.book, left.away) or left.away)
+    right_home = tokens(aliases.lookup(right.book, right.away if flipped else right.home) or right.home)
+    right_away = tokens(aliases.lookup(right.book, right.home if flipped else right.away) or right.away)
+    found = {clash(left_home, right_home), clash(left_away, right_away)}
+    found.discard("")
+    return "+".join(sorted(found))
+
+
+def _league_score(left: RawEvent, right: RawEvent, aliases: AliasBook) -> float:
+    a = aliases.league_lookup(left.book, left.league) or left.league
+    b = aliases.league_lookup(right.book, right.league) or right.league
+    return player_score(tokens(a), tokens(b))
+
+
 def explain_pair(left: RawEvent, right: RawEvent, aliases: AliasBook) -> tuple[float, bool, bool]:
     """The name score of a pair, whether it is flipped, and whether the scores agree.
 
     It keeps every pair, including the ones the matcher refuses, so the drop log can
     name the closest candidate and its score instead of only saying "no match".
     """
-    direct = (
-        _name_score(left.book, left.home, right.book, right.home, aliases)
-        + _name_score(left.book, left.away, right.book, right.away, aliases)
-    ) / 2
-    swapped = (
-        _name_score(left.book, left.home, right.book, right.away, aliases)
-        + _name_score(left.book, left.away, right.book, right.home, aliases)
-    ) / 2
+    direct_home = _name_score(left.book, left.home, right.book, right.home, aliases)
+    direct_away = _name_score(left.book, left.away, right.book, right.away, aliases)
+    swapped_home = _name_score(left.book, left.home, right.book, right.away, aliases)
+    swapped_away = _name_score(left.book, left.away, right.book, right.home, aliases)
+    direct = (direct_home + direct_away) / 2
+    swapped = (swapped_home + swapped_away) / 2
     flipped = swapped > direct
-    best = swapped if flipped else direct
+    home, away = (swapped_home, swapped_away) if flipped else (direct_home, direct_away)
+    best = _combine(home, away)
     agree = scores_agree(left.score, right.score, flipped)
+    if marker_clash(left, right, flipped, aliases):
+        return 0.0, flipped, agree
     if agree and best >= REVIEW:
-        league = player_score(tokens(left.league), tokens(right.league))
-        if league >= 0.5:
+        if _league_score(left, right, aliases) >= 0.5:
             best = min(1.0, best + LEAGUE_BONUS)
     return best, flipped, agree
 
