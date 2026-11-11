@@ -70,6 +70,38 @@ A name is asked at most once: an answer goes to `llm`, `lookup` returns it befor
 score is computed, and a rejected pair is not asked again inside the TTL. Nothing is
 asked about a name already in the book.
 
+## Phase 2.5 — the market name allowlist (a corner was a full time Total)
+
+The parser guessed a market from its name and then vetoed the derivatives it remembered.
+`Under/Over Angoli` was missing from that veto list, so a corner total arrived at the board
+as a full time `Total`; `1X2 + U/O`, `DC + Under/Over` and `1X2 + GG/NG` arrived as a
+`Total` or a `Moneyline`. A default-allow parser is one new label away from a false
+surebet, so the guess is gone.
+
+- `markets.GOLDBET_LABELS` writes down, per sport, every name the book may send and what it
+  is: `(kind, period, scope)`. Periods the name does not carry are read from the selection
+  labels (`sNL: "1st Quarter"`), and a set winner takes its number from the group key.
+- `markets.goldbet_label()` is an exact lookup on a folded key: case, accents, `°`/`º` and
+  the spaces around `/` are folded, so `Under/Over`, `UNDER/OVER` and `under / over` are one
+  row, while `Under/Over Angoli` matches no row and is refused.
+- Two gates read the same table: `goldbet_live.markets_to_items` on the live payloads and
+  `goldbet.parse_goldbet` on the quote step, so an item cannot be built and then re-read as
+  another market. `pinnacle` refuses an event whose league names a derivative.
+- A refused name is reported once per name (`goldbet label dropped <name>` in `drop.log`),
+  which is how the next market the book adds becomes visible instead of misread.
+- Adding a market is one line in `markets.py`: no parser, filter or scanner changes.
+
+Measured by replaying 7064 logged Goldbet payloads through the new table:
+
+| | before | after |
+|---|---|---|
+| `Under/Over Angoli` items | 322, all `Total` `FT` | 0 (refused) |
+| combined names (`+`, `DC +`, `GG/NG`) | `Total` / `Moneyline` | 0 (refused) |
+| `U/O Set Totali`, team totals of a player | `Total` keys | 0 (refused) |
+| `Under/Over`, `1X2`, `Doppia Chance`, `1X2 Handicap`, `Draw No Bet` | kept | kept, same periods |
+| tennis `Numero Totale Giochi`, `U/O Giochi Set N` | kept | kept, same sets |
+| names refused | — | 354 distinct, all of them off the screenshots |
+
 ## Phase 3 — lines and market structure
 
 `line_split` counts a Total whose Over and Under sit on different lines and writes both

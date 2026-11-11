@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .board import QuoteBoard
 from .diag import log_drop
-from .markets import derivative
+from .markets import derivative, goldbet_label
 from .models import (
     AWAY,
     AWAY_TOTAL,
@@ -124,6 +124,12 @@ def parse_goldbet(items: object, received_at: datetime) -> GoldbetParse:
         if home is None or away is None or raw_id is None:
             continue
         outcome = str(item.get("outcome") or "").strip()
+        mark_name = _mark_name(extra)
+        if mark_name and goldbet_label(sport, mark_name) is None:
+            # The book named a market the allowlist does not hold. It never becomes a
+            # quote, whatever its outcome text would have made of it.
+            push_unknown(mark_name)
+            continue
         parsed = _parse_outcome(outcome)
         if parsed is None:
             push_unknown(outcome or "(empty)")
@@ -166,6 +172,14 @@ def parse_goldbet(items: object, received_at: datetime) -> GoldbetParse:
             )
         )
     return GoldbetParse(quotes, unknown)
+
+
+def _mark_name(extra: dict) -> str:
+    """The market name the book sent, if it sent one."""
+    raw = extra.get("goldbet")
+    if not isinstance(raw, dict):
+        return ""
+    return _text(raw.get("markName"))
 
 
 def _market_label(extra: dict, outcome: str) -> str:

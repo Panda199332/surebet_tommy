@@ -44,7 +44,7 @@ from . import markets
 from .config import DEFAULT_GOLDBET_FETCH, DEFAULT_GOLDBET_IMPERSONATE, FETCH_TLS, GOLDBET_FETCH_MODES
 from .diag import log_drop
 from .goldbet import parse_goldbet
-from .models import LINE_QUANT, ODDS_QUANT, PERIODS, SPORTS, parse_decimal
+from .models import LINE_QUANT, ODDS_QUANT, SPORTS, parse_decimal
 
 logger = logging.getLogger("surebet")
 RAW_LOG_PATH = Path("logs") / "goldbet.log"
@@ -148,39 +148,6 @@ async (jobs) => {
 _SPORT_BY_NAME = {"calcio": "Soccer", "basket": "Basketball", "tennis": "Tennis"}
 _SPORT_BY_SID = {"1": "Soccer", "2": "Basketball", "5": "Tennis"}
 _NAME_SPLIT = re.compile(r"\s+(?:-|–|—|vs\.?|v)\s+", re.IGNORECASE)
-_DROP_MARKET = re.compile(
-    r"entrambe|both\s+teams|\bbtts\b|"
-    r"goal\s*/\s*no\s*goal|gol\s*/\s*no\s*gol|corner|calci\s+d.angolo|"
-    r"cartell|ammoniz|marcatore|player|assist",
-    re.IGNORECASE,
-)
-_DOUBLE = re.compile(r"doppia\s+chance|double\s+chance", re.IGNORECASE)
-_TEAM_TOTAL = re.compile(r"squadra|team\s+total|home\s+total|away\s+total", re.IGNORECASE)
-_HOME_TEAM = re.compile(r"\bcasa\b|\bhome\b", re.IGNORECASE)
-_AWAY_TEAM = re.compile(r"\bospite\b|\baway\b", re.IGNORECASE)
-_HAND = re.compile(r"\bhand\b", re.IGNORECASE)
-_THREE_WAY = re.compile(r"1\s*x\s*2", re.IGNORECASE)
-_EUROPEAN = re.compile(r"europeo|european", re.IGNORECASE)
-_DNB = re.compile(r"\bdnb\b|draw\s+no\s+bet", re.IGNORECASE)
-_MONEY = re.compile(
-    r"1\s*x\s*2|esito\s+finale|money\s*line|match\s+winner|"
-    r"vincitore(?:\s+incontro)?|vincente\s+incontro|"
-    r"vincente\s*\([^)]*ritiro[^)]*\)\s*set\b|"
-    r"testa\s+a\s+testa|head\s+to\s+head",
-    re.IGNORECASE,
-)
-_SET_WINNER = re.compile(r"vincente\s*\([^)]*ritiro[^)]*\)\s*set\b", re.IGNORECASE)
-_TOTAL = re.compile(r"under\s*/\s*over|over\s*/\s*under|\bu\s*/\s*o\b|\btotal(?:e|i)?\b", re.IGNORECASE)
-_TOTAL_SETS = re.compile(
-    r"set\s+totali|totale\s+set\b|total\s+sets?\b|sets?\s+total\b", re.IGNORECASE
-)
-_PLAYER_HOME = re.compile(r"giocat(?:ore)?\.?\s*1\b|\bplayer\s*\.?\s*1\b", re.IGNORECASE)
-_PLAYER_AWAY = re.compile(r"giocat(?:ore)?\.?\s*2\b|\bplayer\s*\.?\s*2\b", re.IGNORECASE)
-_SPREAD = re.compile(r"handicap|\bspread\b|\bhcp\b", re.IGNORECASE)
-_SKIP_PERIOD = re.compile(
-    r"supplement|overtime|\bot\b|corner|d'angolo|cartell|ammoniz",
-    re.IGNORECASE,
-)
 _PERIOD_RULES = tuple(
     (name, re.compile(pattern, re.IGNORECASE))
     for name, pattern in (
@@ -334,60 +301,50 @@ def apply_detail(event: LiveEvent, payload: object) -> tuple[str, list[dict], li
 
 
 def markets_to_items(container: object, event: LiveEvent) -> tuple[list[dict], list[str]]:
+    """The items this payload may add, and the names the allowlist refused.
+
+    The name table decides everything: a name that is not written down there is
+    refused and reported, whatever the selections look like. That is why a corner
+    market or a combined market can never be read as a full time Total.
+    """
     found: list[dict] = []
-    unknown: list[str] = []
+    refused: list[str] = []
     seen: set[str] = set()
 
     def push_unknown(label: str) -> None:
         if label and label not in seen:
             seen.add(label)
-            unknown.append(label)
+            refused.append(label)
 
     for market in _market_nodes(container):
         name = str(market.get("mn") or "").strip()
-        kind = _market_kind(name)
-        if kind == "dnb" and event.sport == "Basketball":
-            kind = "money"
-        if kind is None:
+        rules = markets.goldbet_label(event.sport, name)
+        if rules is None:
             push_unknown(name or "(empty)")
             continue
-        if kind == "drop":
-            continue
-        if kind == "money" and event.sport == "Basketball" and _THREE_WAY.search(name):
-            continue
+        kind, hint, scope = rules
         for line, selections, group_key in _selection_groups(market):
-            period = _period_of(name, selections, group_key)
+            period = _period_of(hint, selections, group_key)
             if period is None:
                 push_unknown(name)
                 continue
             group_kind = kind
-            if kind == "spread" and event.sport == "Soccer" and (
-                _THREE_WAY.search(name) or _EUROPEAN.search(name) or _has_draw_selection(selections)
-            ):
+            if kind == "spread" and event.sport == "Soccer" and _has_draw_selection(selections):
+                # A handicap that prices the draw is a European handicap, not a spread.
                 group_kind = "european"
             if group_kind == "double":
-                if event.sport != "Soccer" or period not in {"FT", "1H", "2H"}:
-                    continue
                 rows = _double_rows(selections, push_unknown, name)
             elif group_kind == "dnb":
-                if event.sport != "Soccer" or period not in {"FT", "1H", "2H"}:
-                    continue
                 rows = _dnb_rows(selections, push_unknown, name)
             elif group_kind == "european":
-                if event.sport != "Soccer" or period not in {"FT", "1H", "2H"}:
-                    continue
                 rows = _european_rows(line, selections, push_unknown, name)
             elif group_kind in {"home_total", "away_total"}:
-                soccer_team = event.sport == "Soccer" and period in {"FT", "1H"}
-                basketball_team = event.sport == "Basketball" and period == "FT"
-                if not soccer_team and not basketball_team:
-                    continue
                 rows = _team_total_rows(group_kind, line, selections, push_unknown, name)
             else:
                 rows = _rows_for_group(group_kind, line, selections, push_unknown, name)
             for outcome, odds, pick in rows:
-                found.append(_item(event, period, outcome, odds, _line_scope(name), name, pick))
-    return _drop_tennis_collisions(found, event.sport), unknown
+                found.append(_item(event, period, outcome, odds, scope, name, pick))
+    return _drop_tennis_collisions(found, event.sport), refused
 
 
 def _sports_for_ids(sport_ids: tuple[int, ...]) -> set[str]:
@@ -2660,61 +2617,25 @@ def _object_values(node: object) -> list[dict]:
     return []
 
 
-def _market_kind(name: str) -> str | None:
-    if _DNB.search(name):
-        return "dnb"
-    if _DOUBLE.search(name):
-        return "double"
-    if _DROP_MARKET.search(name):
-        return "drop"
-    if _TOTAL_SETS.search(name):
-        # "U/O Set Totali" counts sets, not games, so it cannot share the Total key.
-        return None
-    if _TOTAL.search(name):
-        if _HOME_TEAM.search(name) or _PLAYER_HOME.search(name):
-            return "home_total"
-        if _AWAY_TEAM.search(name) or _PLAYER_AWAY.search(name):
-            return "away_total"
-        return "total"
-    if _TEAM_TOTAL.search(name):
-        return "drop"
-    if _SPREAD.search(name):
-        return "spread"
-    if _MONEY.search(name) and not _HAND.search(name):
-        return "money"
-    return None
+def _period_of(hint: str, selections: list[dict], group_key: str = "") -> str | None:
+    """The period this name and these selections stand for.
 
-
-def _line_scope(name: str) -> str:
-    folded = name.casefold()
-    game = "gioch" in folded or "game" in folded
-    sett = "set" in folded
-    if game:
-        return "game"
-    if sett:
-        return "set"
-    return "match"
-
-
-def _period_of(name: str, selections: list[dict], group_key: str = "") -> str | None:
+    The name table already says the period when the name carries it ("Under/Over 1°
+    Tempo" is the first half). When it does not, the selection labels do the talking
+    ("1st Quarter"), and a set winner takes its number from the group key.
+    """
+    if hint == markets.GROUP_SET:
+        return _set_winner_period(group_key)
+    if hint != markets.ANY_PERIOD:
+        return hint
     labels = " ".join(str(row.get("sNL") or "") for row in selections)
-    text = f"{name} {labels}"
-    if _SKIP_PERIOD.search(text):
-        return None
     for period, pattern in _PERIOD_RULES:
-        if pattern.search(text):
-            return period if period in PERIODS else None
-    set_period = _set_winner_period(name, group_key)
-    if set_period is not None:
-        return set_period
-    if _SET_WINNER.search(name):
-        return None
+        if pattern.search(labels):
+            return period
     return "FT"
 
 
-def _set_winner_period(name: str, group_key: str) -> str | None:
-    if not _SET_WINNER.search(name):
-        return None
+def _set_winner_period(group_key: str) -> str | None:
     try:
         number = int(str(group_key).strip())
     except ValueError:

@@ -269,7 +269,9 @@ class ParserTests(unittest.TestCase):
                 ]
             }
         )
-        self.assertEqual(parsed.unknown_labels, [])
+        # Both teams to score is not on any board, and the allowlist says so out loud
+        # instead of reading the name as a Double Chance.
+        self.assertEqual(parsed.unknown_labels, ["Gol/No Gol"])
         quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
         self.assertEqual(
             {(quote.market, quote.side, quote.period) for quote in quotes.quotes},

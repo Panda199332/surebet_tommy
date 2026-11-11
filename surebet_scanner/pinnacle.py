@@ -388,6 +388,10 @@ def _matchup_quotes(
         league = event.get("league")
     if isinstance(league, dict):
         league = league.get("name") or ""
+    if derivative(str(league or "")):
+        # A league that names a derivative market ("... Corners", "... Bookings") is
+        # never compared, even when the participants look like a normal match.
+        return []
     markets = event.get("markets")
     if not isinstance(markets, list):
         return []
