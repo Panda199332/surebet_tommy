@@ -78,6 +78,9 @@ _raw_thread_lock = threading.Lock()
 _raw_dropped = 0
 
 SPORT_IDS = {"Soccer": 1, "Tennis": 2, "Basketball": 3}
+# Which sports say where their payload went, and how often at most.
+FUNNEL_SPORTS = frozenset({"Basketball"})
+FUNNEL_SECONDS = 10.0
 SPORT_BY_ID = {sport_id: name for name, sport_id in SPORT_IDS.items()}
 SCALE_MAX_RPS = 30
 DEFAULT_RPS = 20
@@ -180,18 +183,29 @@ class PinnacleParse:
     refs: list[DropRef] = field(default_factory=list)
     stale: bool = False
     unknown_periods: list[str] = field(default_factory=list)
+    # Where the events of this payload went, so a sport that brings nothing says why.
+    counts: dict[str, int] = field(default_factory=dict)
 
 
 def parse_pinnacle(payload: object, sport: str, received_at: datetime) -> PinnacleParse:
     if not isinstance(payload, dict):
-        return PinnacleParse([])
+        return PinnacleParse([], counts={"payload": 0})
     if payload.get("hidden") == "stale" or payload.get("stale") is True:
-        return PinnacleParse([], stale=True)
+        return PinnacleParse([], stale=True, counts={"stale": 1})
 
     events = payload.get("events") or []
     if not isinstance(events, list):
-        return PinnacleParse([])
+        return PinnacleParse([], counts={"payload": 0})
 
+    counts = {
+        "events": len(events),
+        "not_live": 0,
+        "no_odds": 0,
+        "no_periods": 0,
+        "matchups": 0,
+        "parents": 0,
+        "children": 0,
+    }
     listed = {
         event.get("event_id")
         for event in events
@@ -204,13 +218,17 @@ def parse_pinnacle(payload: object, sport: str, received_at: datetime) -> Pinnac
         if not isinstance(event, dict):
             continue
         if event.get("event_type") not in (None, "live"):
+            counts["not_live"] += 1
             continue
         if not event.get("is_have_odds", True):
+            counts["no_odds"] += 1
             continue
         if _is_matchup(event):
             matchups.append(event)
+            counts["matchups"] += 1
             continue
         if not event.get("periods"):
+            counts["no_periods"] += 1
             continue
         if (
             _games_event(event)
@@ -218,8 +236,10 @@ def parse_pinnacle(payload: object, sport: str, received_at: datetime) -> Pinnac
             or event.get("parent_id") in listed
         ):
             children.append(event)
+            counts["children"] += 1
         else:
             parents[event.get("event_id")] = event
+            counts["parents"] += 1
 
     quotes: list[Quote] = []
     refs: list[DropRef] = []
@@ -254,7 +274,13 @@ def parse_pinnacle(payload: object, sport: str, received_at: datetime) -> Pinnac
             names_from = parent or event
             take(event, names_from, "games")
 
-    return PinnacleParse(quotes, refs, stale=False, unknown_periods=unknown)
+    return PinnacleParse(
+        quotes,
+        refs,
+        stale=False,
+        unknown_periods=unknown,
+        counts={**counts, "quotes": len(quotes)},
+    )
 
 
 def _is_matchup(event: dict) -> bool:
@@ -981,7 +1007,36 @@ class PinnacleSource:
         self._pool: ThreadPoolExecutor | None = None
         self._events: dict[str, dict[str, dict]] = {sport: {} for sport in sports}
         self._lock = threading.Lock()
+        self._funnel_at: dict[str, datetime] = {}
         self.feed = LiveFeed(self)
+
+    def _funnel(self, sport: str, via: str, parsed: PinnacleParse) -> None:
+        """Says, at most every ten seconds, what a payload brought and where it went."""
+        if sport not in FUNNEL_SPORTS:
+            return
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            last = self._funnel_at.get(sport)
+            if last is not None and (now - last).total_seconds() < FUNNEL_SECONDS:
+                return
+            self._funnel_at[sport] = now
+            stored = len(self._events.get(sport, {}))
+        counts = parsed.counts
+        logger.info(
+            "pinnacle funnel sport=%s via=%s stored=%s events=%s not_live=%s no_odds=%s "
+            "no_periods=%s matchups=%s parents=%s children=%s quotes=%s",
+            sport,
+            via,
+            stored,
+            counts.get("events"),
+            counts.get("not_live"),
+            counts.get("no_odds"),
+            counts.get("no_periods"),
+            counts.get("matchups"),
+            counts.get("parents"),
+            counts.get("children"),
+            counts.get("quotes"),
+        )
 
     def silent_seconds(self, now: datetime) -> float | None:
         """How long the socket has been quiet, or None before the first frame."""
@@ -1200,6 +1255,7 @@ class PinnacleSource:
         parsed = parse_pinnacle({"events": cluster}, sport, now)
         for label in parsed.unknown_periods:
             log_drop(logger, f"{sport}:{label}", "pinnacle period dropped %s %s", sport, label)
+        self._funnel(sport, "ws", parsed)
         ids = {str(quote.source_event_id) for quote in parsed.quotes}
         ids.add(event_id)
         board.replace_event(self.book, sport, ids, parsed.quotes, now)
@@ -1224,12 +1280,14 @@ class PinnacleSource:
         parsed = parse_pinnacle({"events": events}, sport, now)
         for label in parsed.unknown_periods:
             log_drop(logger, f"{sport}:{label}", "pinnacle period dropped %s %s", sport, label)
+        self._funnel(sport, "rest", parsed)
         board.replace_sport(self.book, sport, parsed.quotes, now)
 
     def _publish_merge(self, sport: str, board: QuoteBoard, now: datetime, events: list) -> None:
         parsed = parse_pinnacle({"events": events}, sport, now)
         for label in parsed.unknown_periods:
             log_drop(logger, f"{sport}:{label}", "pinnacle period dropped %s %s", sport, label)
+        self._funnel(sport, "refresh", parsed)
         protected = board.merge_quotes(self.book, sport, parsed.quotes, now, self.protect)
         with self._lock:
             self._protected += protected
@@ -1311,7 +1369,13 @@ class LiveFeed:
                 log_raw("ws", conn.denied, url=FEED_URL, status=conn.status)
                 self.source.handle(conn.denied, self._board, datetime.now(timezone.utc))
                 return
-            _send_text(conn, json.dumps(self.source.subscribe_message()))
+            message = self.source.subscribe_message()
+            _send_text(conn, json.dumps(message))
+            logger.info(
+                "pinnacle ws subscribe ids=%s sports=%s",
+                message.get("sport_ids"),
+                ",".join(sport for sport, sid in SPORT_IDS.items() if sid in (message.get("sport_ids") or [])),
+            )
             if reconnect:
                 self.source.backfill(self._board, datetime.now(timezone.utc))
             while not self._stop.is_set() and self.reconnect:

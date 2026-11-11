@@ -30,6 +30,7 @@ import time
 import uuid
 import urllib.error
 import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -64,6 +65,9 @@ BASKETBALL_OVERVIEW_PAUSE = 0.4
 OVERVIEW_PAUSE = 2.5
 INTERVAL_MAX = 8.0
 DETAIL_BATCH = 30
+# Which sports say where their payload went, and how often at most.
+FUNNEL_SPORTS = frozenset({"Basketball"})
+FUNNEL_SECONDS = 10.0
 DETAIL_REFRESH = timedelta(seconds=4)
 FRESH_HOLD = timedelta(seconds=8)
 REOPEN_PAUSE = 2
@@ -1964,6 +1968,7 @@ class GoldbetLiveSource:
         self._board: QuoteBoard | None = None
         self._quotes: dict[str, list] = {}
         self._quote_at: dict[str, datetime] = {}
+        self._funnel_at: dict[str, datetime] = {}
         self._dirty: set[str] = set()
         self._sport_gen: dict[str, int] = {}
         self._overview_issued: dict[str, int] = {}
@@ -2006,6 +2011,8 @@ class GoldbetLiveSource:
 
     def poll(self, board: QuoteBoard, now: datetime) -> None:
         self._board = board
+        for sport in sorted(FUNNEL_SPORTS & set(self.sports)):
+            self._funnel_board(sport)
         with self._lock:
             dirty = list(self._dirty)
             pending = [
@@ -2074,10 +2081,65 @@ class GoldbetLiveSource:
                 items.extend(_merge_quote_items(event.list_items, event.detail_items))
         return items
 
+    def _funnel_board(self, sport: str) -> None:
+        """Says, at most every ten seconds, what the board holds for a sport.
+
+        This runs even while the page is failing, so a dead Edge or a closed proxy is
+        never read as "the other book had nothing".
+        """
+        now = self._now()
+        key = f"board:{sport}"
+        with self._lock:
+            last = self._funnel_at.get(key)
+            if last is not None and (now - last).total_seconds() < FUNNEL_SECONDS:
+                return
+            self._funnel_at[key] = now
+            events = sum(1 for event in self._events.values() if event.sport == sport)
+            quotes = len(self._quotes.get(sport, []))
+            details = sum(
+                1
+                for event in self._events.values()
+                if event.sport == sport and event.detail_items is not None
+            )
+        logger.info(
+            "goldbet funnel sport=%s events=%s with_detail=%s board_quotes=%s",
+            sport,
+            events,
+            details,
+            quotes,
+        )
+
+    def _funnel(self, sport: str, items: list[dict], parsed) -> None:
+        """Says, at most every ten seconds, how many events and markets goldbet gave."""
+        now = self._now()
+        with self._lock:
+            last = self._funnel_at.get(sport)
+            if last is not None and (now - last).total_seconds() < FUNNEL_SECONDS:
+                return
+            self._funnel_at[sport] = now
+            events = sum(1 for event in self._events.values() if event.sport == sport)
+            details = sum(
+                1
+                for event in self._events.values()
+                if event.sport == sport and event.detail_items is not None
+            )
+        keys = Counter((quote.market, quote.period) for quote in parsed.quotes)
+        logger.info(
+            "goldbet funnel sport=%s events=%s with_detail=%s items=%s quotes=%s keys=%s",
+            sport,
+            events,
+            details,
+            len(items),
+            len(parsed.quotes),
+            dict(sorted(keys.items())),
+        )
+
     def _remember_quotes(self, sport: str, items: list[dict], when: datetime, gen: int) -> None:
         parsed = parse_goldbet({"ok": True, "items": items}, when)
         for label in parsed.unknown_labels:
             log_drop(logger, label, "goldbet label dropped %s", label)
+        if sport in FUNNEL_SPORTS:
+            self._funnel(sport, items, parsed)
         with self._lock:
             if self._sport_gen.get(sport) != gen:
                 return

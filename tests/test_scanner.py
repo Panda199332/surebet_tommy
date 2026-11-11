@@ -1409,6 +1409,44 @@ class QuarterMoneylinePipelineTests(unittest.TestCase):
         self.assertEqual(result.compares, ())
 
 
+class FunnelLogTests(unittest.TestCase):
+    """A sport that brings nothing says which book was silent."""
+
+    def _scanner(self):
+        class Stats:
+            enabled = False
+
+        class Engine:
+            stats = Stats()
+
+        return Scanner(Settings(), [], None, Engine(), None)
+
+    def test_the_funnel_names_both_books(self):
+        scanner = self._scanner()
+        quotes = [
+            q(sport="Basketball", source_event_id="1", home="Lakers", away="Celtics"),
+            q(sport="Basketball", source_event_id="2", home="Heat", away="Bulls"),
+            q(sport="Basketball", book="pinnacle", source_event_id="9", home="Lakers", away="Celtics"),
+        ]
+        with self.assertLogs("surebet", level="INFO") as logs:
+            scanner._log_match_funnel(quotes, [])
+        self.assertTrue(
+            any(
+                "match funnel sport=Basketball goldbet_events=2 pinnacle_events=1 matched=0" in line
+                for line in logs.output
+            ),
+            logs.output,
+        )
+
+    def test_the_funnel_says_it_once(self):
+        scanner = self._scanner()
+        quotes = [q(sport="Basketball")]
+        with self.assertLogs("surebet", level="INFO") as logs:
+            scanner._log_match_funnel(quotes, [])
+            scanner._log_match_funnel(quotes, [])
+        self.assertEqual(sum("match funnel" in line for line in logs.output), 1)
+
+
 class TipGateSettingTests(unittest.TestCase):
     """The reference checks are settings, so a bad value can be walked back."""
 

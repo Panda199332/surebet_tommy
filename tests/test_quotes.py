@@ -928,5 +928,45 @@ class QuoteTests(unittest.TestCase):
         )
 
 
+class ParseCountTests(unittest.TestCase):
+    """A payload that brings nothing says where its events went."""
+
+    def test_the_counts_name_every_filter(self):
+        payload = {
+            "events": [
+                {
+                    "event_id": 1,
+                    "home": "Lakers",
+                    "away": "Celtics",
+                    "event_type": "live",
+                    "is_have_odds": True,
+                    "periods": {
+                        "num_0": {
+                            "number": 0,
+                            "description": "Match",
+                            "money_line": {"home": 1.5, "away": 2.5},
+                        }
+                    },
+                },
+                {"event_id": 2, "home": "A", "away": "B", "event_type": "live", "is_have_odds": False},
+                {"event_id": 3, "home": "C", "away": "D", "event_type": "live", "is_have_odds": True},
+                {"event_id": 4, "home": "E", "away": "F", "event_type": "prematch", "is_have_odds": True},
+            ]
+        }
+        parsed = parse_pinnacle(payload, "Basketball", NOW)
+        self.assertEqual(parsed.counts["events"], 4)
+        self.assertEqual(parsed.counts["no_odds"], 1)
+        self.assertEqual(parsed.counts["no_periods"], 1)
+        self.assertEqual(parsed.counts["not_live"], 1)
+        self.assertEqual(parsed.counts["parents"], 1)
+        self.assertEqual(parsed.counts["quotes"], 2)
+
+    def test_a_missing_payload_is_counted_too(self):
+        self.assertEqual(parse_pinnacle(None, "Basketball", NOW).counts, {"payload": 0})
+        self.assertEqual(
+            parse_pinnacle({"stale": True}, "Basketball", NOW).counts, {"stale": 1}
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

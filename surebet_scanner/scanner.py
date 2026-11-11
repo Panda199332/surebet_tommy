@@ -21,6 +21,9 @@ from .sink import SurebetSink
 
 logger = logging.getLogger("surebet")
 _QUARTER_PERIODS = frozenset({"Q1", "Q2", "Q3", "Q4"})
+# Which sports say where their events went, and how often at most.
+FUNNEL_SPORTS = frozenset({"Basketball"})
+FUNNEL_SECONDS = 10.0
 
 
 class Scanner:
@@ -34,6 +37,7 @@ class Scanner:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._quarter_seen: dict[tuple, str] = {}
         self._refused: set[tuple[str, str, str]] = set()
+        self._funnel_at: dict[str, object] = {}
 
     def run_once(self) -> CycleResult:
         now = self.clock()
@@ -53,6 +57,7 @@ class Scanner:
         quotes = self.board.active(now, self.settings.max_leg_age)
         matches = self.matcher.match(quotes)
         self._count_unmatched(matches)
+        self._log_match_funnel(quotes, matches)
         matched_at = clock()
         matched = matched_goldbet_ids(matches)
         for source in self.sources:
@@ -129,6 +134,36 @@ class Scanner:
             count = take()
             if count and stats.enabled:
                 stats.gauge("pinnacle_rest_protected", count, float(count), float(count))
+
+    def _log_match_funnel(self, quotes, matches) -> None:
+        """Says, at most every ten seconds, how many events each book offered a sport.
+
+        A sport that brings nothing on one book is read straight from this line, so a
+        silent sport is not confused with a broken parser.
+        """
+        if not FUNNEL_SPORTS:
+            return
+        now = self.clock()
+        events: dict[tuple[str, str], set[str]] = {}
+        for quote in quotes:
+            if quote.sport in FUNNEL_SPORTS:
+                events.setdefault((quote.sport, quote.book), set()).add(quote.source_event_id)
+        matched: dict[str, int] = {}
+        for event in matches:
+            if event.sport in FUNNEL_SPORTS:
+                matched[event.sport] = matched.get(event.sport, 0) + 1
+        for sport in sorted(FUNNEL_SPORTS):
+            last = self._funnel_at.get(sport)
+            if last is not None and (now - last).total_seconds() < FUNNEL_SECONDS:
+                continue
+            self._funnel_at[sport] = now
+            logger.info(
+                "match funnel sport=%s goldbet_events=%s pinnacle_events=%s matched=%s",
+                sport,
+                len(events.get((sport, "goldbet"), ())),
+                len(events.get((sport, "pinnacle"), ())),
+                matched.get(sport, 0),
+            )
 
     def _count_unmatched(self, matches) -> None:
         """Counts the events one book did not match, and says why for each of them.
