@@ -26,6 +26,43 @@ from pathlib import Path
 drop_logger = logging.getLogger("surebet.drop")
 drop_logger.propagate = False
 DROP_LOG_PATH = Path("logs") / "drop.log"
+FUNNEL_LOG_PATH = Path("logs") / "funnel.log"
+_funnel_handler: logging.Handler | None = None
+
+
+class _FunnelOnly(logging.Filter):
+    """Keeps the funnel lines and drops everything else."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            return " funnel " in record.getMessage()
+        except Exception:
+            return False
+
+
+def attach_funnel_log(path: Path | None = None) -> None:
+    """Writes the per-sport funnel lines to their own file, next to the console."""
+    global _funnel_handler
+    with _drop_lock:
+        if _funnel_handler is not None:
+            return
+        target = path or FUNNEL_LOG_PATH
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(target, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+        handler.addFilter(_FunnelOnly())
+        logging.getLogger("surebet").addHandler(handler)
+        _funnel_handler = handler
+
+
+def detach_funnel_log() -> None:
+    global _funnel_handler
+    with _drop_lock:
+        if _funnel_handler is None:
+            return
+        logging.getLogger("surebet").removeHandler(_funnel_handler)
+        _funnel_handler.close()
+        _funnel_handler = None
 _drop_lock = threading.Lock()
 _drop_handler: logging.Handler | None = None
 _quiet_lock = threading.Lock()
