@@ -42,6 +42,7 @@ from urllib.parse import quote, urlparse
 
 from .markets import derivative
 from .board import PROTECT_WINDOW, QuoteBoard, QuoteRef
+from .diag import log_drop
 from .models import (
     AWAY,
     DOUBLE_CHANCE,
@@ -1198,7 +1199,7 @@ class PinnacleSource:
     def _publish_cluster(self, sport: str, event_id: str, cluster: list[dict], board: QuoteBoard, now: datetime) -> None:
         parsed = parse_pinnacle({"events": cluster}, sport, now)
         for label in parsed.unknown_periods:
-            logger.info("pinnacle period dropped %s %s", sport, label)
+            log_drop(logger, f"{sport}:{label}", "pinnacle period dropped %s %s", sport, label)
         ids = {str(quote.source_event_id) for quote in parsed.quotes}
         ids.add(event_id)
         board.replace_event(self.book, sport, ids, parsed.quotes, now)
@@ -1222,13 +1223,13 @@ class PinnacleSource:
             events = list(self._events.get(sport, {}).values())
         parsed = parse_pinnacle({"events": events}, sport, now)
         for label in parsed.unknown_periods:
-            logger.info("pinnacle period dropped %s %s", sport, label)
+            log_drop(logger, f"{sport}:{label}", "pinnacle period dropped %s %s", sport, label)
         board.replace_sport(self.book, sport, parsed.quotes, now)
 
     def _publish_merge(self, sport: str, board: QuoteBoard, now: datetime, events: list) -> None:
         parsed = parse_pinnacle({"events": events}, sport, now)
         for label in parsed.unknown_periods:
-            logger.info("pinnacle period dropped %s %s", sport, label)
+            log_drop(logger, f"{sport}:{label}", "pinnacle period dropped %s %s", sport, label)
         protected = board.merge_quotes(self.book, sport, parsed.quotes, now, self.protect)
         with self._lock:
             self._protected += protected

@@ -40,6 +40,7 @@ from urllib.parse import unquote, urlparse
 
 from .board import QuoteBoard
 from .config import DEFAULT_GOLDBET_FETCH, DEFAULT_GOLDBET_IMPERSONATE, FETCH_TLS, GOLDBET_FETCH_MODES
+from .diag import log_drop
 from .goldbet import parse_goldbet
 from .models import LINE_QUANT, ODDS_QUANT, PERIODS, SPORTS, parse_decimal
 
@@ -1917,9 +1918,9 @@ class GoldbetLiveSource:
             return
         parsed = parse_leo(payload)
         for label in parsed.unknown_labels:
-            logger.info("goldbet label dropped %s", label)
+            log_drop(logger, label, "goldbet label dropped %s", label)
         for name in parsed.bad_names:
-            logger.info("goldbet name split failed %s", name)
+            log_drop(logger, name, "goldbet name split failed %s", name)
         with self._lock:
             if replace_sports is None:
                 merged: dict[str, LiveEvent] = {}
@@ -1964,7 +1965,7 @@ class GoldbetLiveSource:
     def _remember_quotes(self, sport: str, items: list[dict], when: datetime, gen: int) -> None:
         parsed = parse_goldbet({"ok": True, "items": items}, when)
         for label in parsed.unknown_labels:
-            logger.info("goldbet label dropped %s", label)
+            log_drop(logger, label, "goldbet label dropped %s", label)
         with self._lock:
             if self._sport_gen.get(sport) != gen:
                 return
@@ -1982,9 +1983,9 @@ class GoldbetLiveSource:
     def _commit_overview(self, sport: str, seq: int, leo_rows: list) -> bool:
         parsed = parse_leo({"leo": leo_rows})
         for label in parsed.unknown_labels:
-            logger.info("goldbet label dropped %s", label)
+            log_drop(logger, label, "goldbet label dropped %s", label)
         for name in parsed.bad_names:
-            logger.info("goldbet name split failed %s", name)
+            log_drop(logger, name, "goldbet name split failed %s", name)
         with self._lock:
             if seq < self._overview_applied.get(sport, 0):
                 return False
@@ -2133,7 +2134,7 @@ class GoldbetLiveSource:
                 continue
             score, items, labels = applied
             for label in labels:
-                logger.info("goldbet label dropped %s", label)
+                log_drop(logger, label, "goldbet label dropped %s", label)
             seq = seqs.get(event.event_id, 0)
             with self._lock:
                 if seq < self._detail_applied.get(event.event_id, 0):
@@ -2552,7 +2553,14 @@ def _drop_tennis_collisions(items: list[dict], sport: str) -> list[dict]:
     for (period, scope, outcome), group in grouped.items():
         prices = {str(item.get("odds")) for item in group}
         if len(prices) > 1:
-            logger.info("goldbet tennis collision dropped %s %s %s", period, scope, outcome)
+            log_drop(
+                logger,
+                f"collision:{period}:{scope}:{outcome}",
+                "goldbet tennis collision dropped %s %s %s",
+                period,
+                scope,
+                outcome,
+            )
             continue
         kept.append(group[0])
     return [_public_item(item) for item in kept]

@@ -28,6 +28,23 @@ drop_logger.propagate = False
 DROP_LOG_PATH = Path("logs") / "drop.log"
 _drop_lock = threading.Lock()
 _drop_handler: logging.Handler | None = None
+_quiet_lock = threading.Lock()
+_quiet_seen: set[tuple[str, str]] = set()
+
+
+def log_drop(logger: logging.Logger, name: str, message: str, *args) -> None:
+    """Says a dropped market once per name, and keeps it out of the status output.
+
+    A live feed repeats the same unsupported market on every poll, so one line per
+    name is enough to find it. DEBUG keeps the terminal for the cycle and interval
+    lines that are read while the scanner runs.
+    """
+    key = (logger.name, name)
+    with _quiet_lock:
+        if key in _quiet_seen:
+            return
+        _quiet_seen.add(key)
+    logger.debug(message, *args)
 
 
 def attach_drop_log(path: Path | None = None) -> None:

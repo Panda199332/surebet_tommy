@@ -16,6 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .board import QuoteBoard
+from .diag import log_drop
 from .markets import derivative
 from .models import (
     AWAY,
@@ -303,6 +304,6 @@ class GoldbetFileSource:
             return
         parsed = parse_goldbet(payload, now)
         for label in parsed.unknown_labels:
-            logger.info("goldbet label dropped %s", label)
+            log_drop(logger, label, "goldbet label dropped %s", label)
         board.replace_book(self.book, parsed.quotes, now, self.sports)
         self._sig = sig
