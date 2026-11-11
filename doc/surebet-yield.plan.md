@@ -99,8 +99,14 @@ Measured by replaying 7064 logged Goldbet payloads through the new table:
 | combined names (`+`, `DC +`, `GG/NG`) | `Total` / `Moneyline` | 0 (refused) |
 | `U/O Set Totali`, team totals of a player | `Total` keys | 0 (refused) |
 | `Under/Over`, `1X2`, `Doppia Chance`, `1X2 Handicap`, `Draw No Bet` | kept | kept, same periods |
+| `1X2 Hand` (the full time three way handicap, sent cut short) | refused, no quote | kept as `EuropeanHandicap` `FT`, 3291 quotes |
 | tennis `Numero Totale Giochi`, `U/O Giochi Set N` | kept | kept, same sets |
-| names refused | — | 354 distinct, all of them off the screenshots |
+| names refused | — | 353 distinct, all of them off the screenshots |
+
+What the book does not publish at all, so nobody can miss it: the half and the team forms
+of `Draw No Bet` (`Vincente A 0 ...`) carry `Si`/`No` selections, not the two way home and
+away of the contract, so they stay out. The contract keeps asking for them: if the book
+ever adds the market under a real name it arrives with one line in the table.
 
 ## Phase 3 — lines and market structure
 

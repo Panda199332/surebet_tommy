@@ -153,6 +153,9 @@ _SOCCER_LABELS = {
     **_entries(_DOUBLE, "FT", SCOPE_MATCH, "Doppia Chance"),
     **_entries(_DOUBLE, "1H", SCOPE_MATCH, "Doppia Chance 1° Tempo", "DC 1° Tempo"),
     **_entries(_DOUBLE, "2H", SCOPE_MATCH, "Doppia Chance 2° Tempo", "DC 2° Tempo"),
+    # Only the full time Draw No Bet is a market of the book. The half and the team
+    # spellings ("Vincente A 0 ...") carry Si/No selections, so they cannot answer the
+    # home and away sides the contract asks for and are not written down here.
     **_entries(_DNB, "FT", SCOPE_MATCH, "Draw No Bet", "DNB"),
     # "1X2 Hand" is what the book actually sends for the full time three way handicap;
     # it is the long name cut short, and every live payload of the day spelled it so.
