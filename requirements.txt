@@ -1,0 +1,4 @@
+# A browser-impersonated TLS/HTTP2 client: goldbet answers a plain Python
+# request with 403 even when the cookies are the ones Edge just made.
+curl_cffi>=0.17.0
+

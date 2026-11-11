@@ -33,13 +33,14 @@ import struct
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from urllib import error, request
 from urllib.parse import quote, urlparse
 
+from .markets import derivative
 from .board import PROTECT_WINDOW, QuoteBoard, QuoteRef
 from .models import (
     AWAY,
@@ -342,6 +343,9 @@ def _matchup_quotes(
         return []
     games = bool(_GAMES_SUFFIX.search(home_name) and _GAMES_SUFFIX.search(away_name))
     if (_DERIVATIVE_NAME.search(home_name) or _DERIVATIVE_NAME.search(away_name)) and not games:
+        return []
+    if derivative(f"{home_name} {away_name}"):
+        # A derivative event that lost its parenthesis still never becomes a quote.
         return []
     if games:
         home_name = _GAMES_SUFFIX.sub("", home_name).strip()
@@ -659,6 +663,12 @@ def _event_quotes(event, names_from, sport, kind, received_at, note) -> tuple[li
         if mapped is None:
             note(description)
             continue
+        price_text = f"{description} {home} {away}"
+        if derivative(price_text):
+            # Corners, cards and the other derivatives never become quotes, even when
+            # their period description looks like a normal one.
+            note(description)
+            continue
         found, indexed = _prices(
             period,
             sport=sport,
@@ -674,7 +684,7 @@ def _event_quotes(event, names_from, sport, kind, received_at, note) -> tuple[li
             score=score,
             received_at=received_at,
         )
-        out.extend(found)
+        out.extend(replace(quote, label=price_text) for quote in found)
         refs.extend(indexed)
     return out, refs
 

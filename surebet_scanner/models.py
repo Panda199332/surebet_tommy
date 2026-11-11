@@ -147,6 +147,9 @@ class Quote:
     score: str
     received_at: datetime
     goldbet: Optional[GoldbetPick] = None
+    # The market text the book sent, kept so a derivative market (corners, cards,
+    # team totals) can be refused even when its key would look ordinary.
+    label: str = ""
 
     @property
     def key(self) -> MarketKey:

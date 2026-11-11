@@ -1068,7 +1068,7 @@ class SourceTests(unittest.TestCase):
         sessions = []
 
         class Fake:
-            def __init__(self, proxy, on_leo):
+            def __init__(self, proxy, on_leo, **kwargs):
                 self.alive = True
                 self.runs = 0
                 self.events = []
@@ -1120,7 +1120,7 @@ class SourceTests(unittest.TestCase):
         state = {"failures": 0, "runs": 0}
 
         class Fake:
-            def __init__(self, proxy, on_leo):
+            def __init__(self, proxy, on_leo, **kwargs):
                 self.alive = True
                 self.events = []
                 with lock:
@@ -1426,7 +1426,7 @@ class IntervalTests(unittest.TestCase):
         self.assertEqual(seen["cookies"], [("sid", "1")])
 
     def test_blocked_http_falls_back_to_the_page(self):
-        session = goldbet_live.CdpSession("", lambda payload: None)
+        session = goldbet_live.CdpSession("", lambda payload: None, fetch_mode="tls")
         session._cookies = [("sid", "1")]
         session._user_agent = "agent"
         page_rows = [{"id": "1", "ok": True, "body": "{\"leo\":[]}"}]
@@ -1517,13 +1517,13 @@ class IntervalTests(unittest.TestCase):
         self.assertEqual(source._fail_gen, 0)
 
     def test_detail_http_does_not_delay_overview_http(self):
-        session = goldbet_live.CdpSession("", lambda payload: None)
+        session = goldbet_live.CdpSession("", lambda payload: None, fetch_mode="tls")
         session._cookies = [("sid", "1")]
         session._user_agent = "agent"
         started = threading.Event()
         release = threading.Event()
 
-        def get(url, cookies, agent, proxy):
+        def get(url, cookies, agent, proxy, **kwargs):
             if "getDetailsEventLive" in url:
                 started.set()
                 release.wait(2)
@@ -1535,7 +1535,7 @@ class IntervalTests(unittest.TestCase):
             session.fetch_overviews([1])
             overview_done.set()
 
-        with patch.object(goldbet_live, "_goldbet_get", get):
+        with patch.object(goldbet_live, "_goldbet_get_tls", get):
             detail = threading.Thread(
                 target=session.fetch_details,
                 args=([{"sid": "1", "eid": "10"}],),

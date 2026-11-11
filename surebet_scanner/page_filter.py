@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Callable
 
+from . import markets
 from .models import (
     DC_CODES,
     DRAW_NO_BET,
@@ -51,18 +52,17 @@ MARKET_GROUPS = {
     "total": frozenset({TOTAL, SET_TOTAL}),
     "cross_market": frozenset({"CrossMarket"}),
 }
-# What each sport offers on the page. A market or period outside its sport is
-# never shown. A cross market item follows the handicap and draw no bet choices.
+# What each sport offers on the page. It is read from `markets.ALLOWED`, so the
+# page, the scanner and the parsers can never drift apart: a market outside that
+# table is never shown. A cross market item follows the handicap and draw no bet
+# choices.
 SPORT_MARKETS = {
-    "Soccer": frozenset({"1x2", "double_chance", "european_handicap", "draw_no_bet", "total"}),
-    "Basketball": frozenset({"total"}),
-    "Tennis": frozenset({"total"}),
+    sport: frozenset(
+        name for name, group in MARKET_GROUPS.items() if group & markets.markets_of(sport)
+    )
+    for sport in PAGE_SPORTS
 }
-SPORT_PERIODS = {
-    "Soccer": frozenset({"FT", "1H", "2H"}),
-    "Basketball": frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"}),
-    "Tennis": frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"}),
-}
+SPORT_PERIODS = {sport: markets.periods_of(sport) for sport in PAGE_SPORTS}
 CROSS_LINKS = frozenset({"european_handicap", "draw_no_bet"})
 _LINE_GROUPS = frozenset({"handicap", "total"})
 _LINE_MARKETS = frozenset().union(*(MARKET_GROUPS[name] for name in _LINE_GROUPS))

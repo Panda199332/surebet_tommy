@@ -16,6 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .board import QuoteBoard
+from .markets import derivative
 from .models import (
     AWAY,
     AWAY_TOTAL,
@@ -138,6 +139,12 @@ def parse_goldbet(items: object, received_at: datetime) -> GoldbetParse:
         if odds <= 1:
             continue
         score = str(extra.get("score") or "").replace(" ", "")
+        label = _market_label(extra, outcome)
+        if derivative(label):
+            # A corner or cards market that arrives under a normal name never leaves
+            # the adapter, whatever key the outcome would have given it.
+            push_unknown(label)
+            continue
         quotes.append(
             Quote(
                 book="goldbet",
@@ -154,9 +161,21 @@ def parse_goldbet(items: object, received_at: datetime) -> GoldbetParse:
                 score=score,
                 received_at=received_at,
                 goldbet=_goldbet_pick(extra),
+                label=label,
             )
         )
     return GoldbetParse(quotes, unknown)
+
+
+def _market_label(extra: dict, outcome: str) -> str:
+    """The market text the book sent, with the selection when it carries one."""
+    raw = extra.get("goldbet")
+    parts = [outcome]
+    if isinstance(raw, dict):
+        parts.append(_text(raw.get("markName")))
+        parts.append(_text(raw.get("selName")))
+        parts.append(_text(raw.get("spreadId")))
+    return " ".join(part for part in parts if part)
 
 
 def _text(value: object) -> str:

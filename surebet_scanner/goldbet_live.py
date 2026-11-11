@@ -1,6 +1,11 @@
 """Reads the Goldbet live board from installed Microsoft Edge and passes it on as Quotes.
 
-After Edge opens the session, it reads the overview and details directly with the same cookies.
+After Edge opens the session, it reads the overview and details with the same cookies,
+either through the page itself (browser mode) or with a direct request whose TLS and
+HTTP/2 fingerprint is copied from a browser (tls mode). The site refuses a plain Python
+request with 403, so tls mode falls back to the page as soon as the direct client fails.
+tls mode keeps a single Edge for the cookies of every sport, while browser mode gives
+each sport its own Edge and page.
 The overview refreshes on its own interval, and only events matched to Pinnacle are topped up from details.
 The result is the goldbet-live items that parse_goldbet reads.
 """
@@ -29,10 +34,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from .board import QuoteBoard
+from .config import DEFAULT_GOLDBET_FETCH, DEFAULT_GOLDBET_IMPERSONATE, FETCH_TLS, GOLDBET_FETCH_MODES
 from .goldbet import parse_goldbet
 from .models import LINE_QUANT, ODDS_QUANT, PERIODS, SPORTS, parse_decimal
 
@@ -376,6 +383,19 @@ def _edge_specs(source: "GoldbetLiveSource") -> tuple[tuple[tuple[int, ...], flo
     return tuple(specs)
 
 
+def _id_groups(source: "GoldbetLiveSource") -> tuple[tuple[tuple[int, ...], float], ...]:
+    """The overview loops of one Edge: basketball keeps its own faster cadence."""
+    groups = []
+    for ids, floor in (
+        (BASKETBALL_OVERVIEW_IDS, BASKETBALL_OVERVIEW_PAUSE),
+        (OTHER_OVERVIEW_IDS, source.interval),
+    ):
+        kept = tuple(sport_id for sport_id in ids if _SPORT_BY_SID.get(str(sport_id)) in source.sports)
+        if kept:
+            groups.append((kept, floor))
+    return tuple(groups)
+
+
 def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[int, ...] | None = None, loop_floor: float | None = None) -> None:
     _step(session.goto, HOME_URL)
     if source.stopped():
@@ -384,10 +404,9 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
         source._stop.wait(1)
     detail_sports = None if sport_ids is None else _sports_for_ids(tuple(sport_ids))
     if sport_ids is None:
-        groups = (
-            (BASKETBALL_OVERVIEW_IDS, BASKETBALL_OVERVIEW_PAUSE),
-            (OTHER_OVERVIEW_IDS, source.interval),
-        )
+        groups = _id_groups(source)
+        if not groups:
+            return
     else:
         groups = ((tuple(sport_ids), source.interval if loop_floor is None else loop_floor),)
     done = threading.Event()
@@ -487,9 +506,9 @@ def _step(action, *args) -> bool:
         return False
 
 
-def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...], loop_floor: float) -> None:
-    """One Edge process reads one sport until the scanner stops."""
-    sports = ",".join(sorted(_sports_for_ids(sport_ids)))
+def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...] | None, loop_floor: float | None) -> None:
+    """One Edge process reads its sports until the scanner stops."""
+    sports = ",".join(sorted(source.sports if sport_ids is None else _sports_for_ids(sport_ids)))
     logger.info("goldbet edge start sports=%s", sports)
     session = None
     try:
@@ -499,7 +518,12 @@ def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...], loop_
                     if session is not None:
                         session.close()
                         session = None
-                    session = CdpSession(source.proxy, source.ingest_leo)
+                    session = CdpSession(
+                        source.proxy,
+                        source.ingest_leo,
+                        fetch_mode=source.fetch_mode,
+                        impersonate=source.impersonate,
+                    )
                     session.open()
                 else:
                     session.reconnect()
@@ -525,13 +549,22 @@ def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...], loop_
 
 
 def run_browser(source: "GoldbetLiveSource") -> None:
-    """Opens one Edge per sport. Each sport keeps its own page and request interval."""
-    specs = _edge_specs(source)
+    """One Edge per sport, or a single Edge when a direct client sends the requests.
+
+    The tls client opens its own connections, so one Edge is enough to keep the
+    cookies fresh for every sport.
+    """
+    specs: tuple
+    if source.fetch_mode == FETCH_TLS:
+        specs = ((None, None),)
+    else:
+        specs = _edge_specs(source)
     threads = [
         threading.Thread(
             target=_run_one_edge,
             args=(source, sport_ids, loop_floor),
-            name="goldbet-edge-" + "-".join(str(sport_id) for sport_id in sport_ids),
+            name="goldbet-edge-"
+            + ("all" if sport_ids is None else "-".join(str(sport_id) for sport_id in sport_ids)),
             daemon=True,
         )
         for sport_ids, loop_floor in specs
@@ -642,12 +675,8 @@ def _goldbet_connection(host: str, proxy: str, timeout: float) -> http.client.HT
     raise OSError("goldbet proxy")
 
 
-def _goldbet_get(url: str, cookies: list[tuple[str, str]], user_agent: str, proxy: str, timeout: float = 10) -> tuple[int, str]:
-    parsed = urlparse(url)
-    path = parsed.path or "/"
-    if parsed.query:
-        path = f"{path}?{parsed.query}"
-    headers = {
+def _goldbet_headers(cookies: list[tuple[str, str]], user_agent: str) -> dict:
+    return {
         "accept": "application/json, text/plain, */*",
         "accept-language": "en-US,en;q=0.9",
         "content-type": "application/json",
@@ -658,6 +687,79 @@ def _goldbet_get(url: str, cookies: list[tuple[str, str]], user_agent: str, prox
         "user-agent": user_agent or "surebet-scanner",
         "cookie": _cookie_header(cookies),
     }
+
+
+def curl_proxy(proxy: str) -> str:
+    """curl resolves the host name on the proxy itself only for socks5h."""
+    text = (proxy or "").strip()
+    scheme, sep, rest = text.partition("://")
+    if not sep:
+        return text
+    if scheme.casefold() == "socks5":
+        return "socks5h://" + rest
+    return text
+
+
+def normalize_fetch_mode(value: object) -> str:
+    """The mode that decides who sends the api request."""
+    text = str(value or "").strip().casefold()
+    if text in GOLDBET_FETCH_MODES:
+        return text
+    if text:
+        logger.warning("unknown goldbet fetch mode %r, reading via the browser", value)
+    return DEFAULT_GOLDBET_FETCH
+
+
+_TLS_AVAILABLE: bool | None = None
+
+
+def tls_available() -> bool:
+    """True when curl_cffi can be imported, asked once."""
+    global _TLS_AVAILABLE
+    if _TLS_AVAILABLE is None:
+        try:
+            from curl_cffi import requests  # noqa: F401
+        except ImportError:
+            _TLS_AVAILABLE = False
+        else:
+            _TLS_AVAILABLE = True
+    return _TLS_AVAILABLE
+
+
+def _goldbet_get_tls(
+    url: str,
+    cookies: list[tuple[str, str]],
+    user_agent: str,
+    proxy: str,
+    timeout: float = 10,
+    impersonate: str = DEFAULT_GOLDBET_IMPERSONATE,
+) -> tuple[int, str]:
+    """One request through curl_cffi, which copies a real browser's TLS and HTTP/2.
+
+    The site answers a plain Python client with 403 while the bytes are identical,
+    so the fingerprint is what it reads. A fresh session per request keeps the
+    cookies exactly the ones Edge handed over.
+    """
+    from curl_cffi import requests as cffi
+
+    options: dict = {
+        "headers": _goldbet_headers(cookies, user_agent),
+        "impersonate": impersonate or DEFAULT_GOLDBET_IMPERSONATE,
+        "timeout": timeout,
+    }
+    target = curl_proxy(proxy)
+    if target:
+        options["proxy"] = target
+    response = cffi.get(url, **options)
+    return int(response.status_code), response.text
+
+
+def _goldbet_get(url: str, cookies: list[tuple[str, str]], user_agent: str, proxy: str, timeout: float = 10) -> tuple[int, str]:
+    parsed = urlparse(url)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    headers = _goldbet_headers(cookies, user_agent)
     conn = _goldbet_connection(parsed.hostname or "", proxy, timeout)
     try:
         conn.request("GET", path, headers=headers)
@@ -1260,9 +1362,19 @@ def _json_response(params: dict) -> bool:
 
 
 class CdpSession:
-    def __init__(self, proxy: str, on_leo):
+    def __init__(
+        self,
+        proxy: str,
+        on_leo,
+        fetch_mode: str = DEFAULT_GOLDBET_FETCH,
+        impersonate: str = DEFAULT_GOLDBET_IMPERSONATE,
+    ):
         self.proxy = proxy
         self._on_leo = on_leo
+        # "browser" reads the api through the page itself, "tls" sends the same
+        # request from Python with a browser fingerprint and falls back to the page.
+        self.fetch_mode = normalize_fetch_mode(fetch_mode)
+        self.impersonate = impersonate or DEFAULT_GOLDBET_IMPERSONATE
         self._proc: subprocess.Popen | None = None
         self._port: int | None = None
         self._browser: CdpConnection | None = None
@@ -1270,6 +1382,8 @@ class CdpSession:
         self._extension_dir: Path | None = None
         self._cookies: list[tuple[str, str]] | None = None
         self._user_agent = ""
+        # True once the direct client is refused, so the page is used for the rest
+        # of the session instead of asking again on every call.
         self._http_down = False
         self._page_lock = threading.Lock()
 
@@ -1398,23 +1512,27 @@ class CdpSession:
         self._evaluate(CLICK_PREFERITI)
 
     def fetch_overviews(self, sport_ids: tuple[int, ...] | list[int], on_row=None, issue=None) -> list:
-        if not self._http_down:
+        if not self._direct_down():
             cookies, agent = self._copy_auth()
             if cookies:
                 try:
-                    return http_overviews(
+                    rows = http_overviews(
                         sport_ids,
                         cookies,
                         agent,
                         self.proxy,
+                        get=self._direct_get(),
                         on_row=on_row,
                         issue=issue,
                     )
                 except GoldbetBlocked:
-                    self._http_down = True
-                except Exception:
-                    self._http_down = True
-                    logger.warning("goldbet http request failed, reading again via the browser")
+                    self._mark_direct_down("blocked")
+                except Exception as error:
+                    self._mark_direct_down(error)
+                else:
+                    if not rows or any(row.get("ok") for row in rows if isinstance(row, dict)):
+                        return rows
+                    self._mark_direct_down("no sport answered")
         with self._page_lock:
             expression = f"({FETCH_OVERVIEWS})({json.dumps(list(sport_ids))})"
             value = self._evaluate(expression, await_promise=True)
@@ -1427,36 +1545,46 @@ class CdpSession:
         return rows
 
     def fetch_details(self, jobs: list[dict]) -> list:
-        if not self._http_down:
+        if not self._direct_down():
             cookies, agent = self._copy_auth()
             if cookies:
                 try:
-                    return http_details(jobs, cookies, agent, self.proxy)
+                    return http_details(jobs, cookies, agent, self.proxy, get=self._direct_get())
                 except GoldbetBlocked:
-                    self._http_down = True
-                except Exception:
-                    self._http_down = True
-                    logger.warning("goldbet http request failed, reading again via the browser")
+                    self._mark_direct_down("blocked")
+                except Exception as error:
+                    self._mark_direct_down(error)
         with self._page_lock:
             expression = f"({FETCH_DETAILS})({json.dumps(jobs)})"
             value = self._evaluate(expression, await_promise=True)
             return value if isinstance(value, list) else []
+
+    def _direct_down(self) -> bool:
+        """True when the page has to send the request."""
+        return self.fetch_mode != FETCH_TLS or self._http_down or not tls_available()
+
+    def _direct_get(self):
+        """The direct client http_overviews and http_details use."""
+        return partial(_goldbet_get_tls, impersonate=self.impersonate)
+
+    def _mark_direct_down(self, reason: object) -> None:
+        self._http_down = True
+        logger.warning("goldbet tls request failed (%s), reading again via the browser", reason)
 
     def _copy_auth(self) -> tuple[list[tuple[str, str]], str]:
         with self._page_lock:
             return self._session_auth()
 
     def _fetch_http(self, load):
-        if self._http_down:
+        if self._direct_down():
             return None
         cookies, agent = self._session_auth()
         if not cookies:
             return None
         try:
             return load(cookies, agent)
-        except Exception:
-            self._http_down = True
-            logger.warning("goldbet http request failed, reading again via the browser")
+        except Exception as error:
+            self._mark_direct_down(error)
             return None
 
     def _session_auth(self) -> tuple[list[tuple[str, str]], str]:
@@ -1690,10 +1818,21 @@ def _page_target(targets: object) -> str | None:
 class GoldbetLiveSource:
     book = "goldbet"
 
-    def __init__(self, proxy: str = "", sports: tuple[str, ...] = SPORTS, runner=None, now=None, interval: float = OVERVIEW_PAUSE):
+    def __init__(
+        self,
+        proxy: str = "",
+        sports: tuple[str, ...] = SPORTS,
+        runner=None,
+        now=None,
+        interval: float = OVERVIEW_PAUSE,
+        fetch_mode: str = DEFAULT_GOLDBET_FETCH,
+        impersonate: str = DEFAULT_GOLDBET_IMPERSONATE,
+    ):
         self.proxy = proxy
         self.sports = sports
         self.interval = max(0.0, float(interval))
+        self.fetch_mode = normalize_fetch_mode(fetch_mode)
+        self.impersonate = impersonate or DEFAULT_GOLDBET_IMPERSONATE
         self._matched_ids: set[str] = set()
         self._reopen_lock = threading.Lock()
         self._runner = runner or run_browser
@@ -1724,6 +1863,9 @@ class GoldbetLiveSource:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
+        logger.info("goldbet fetch mode=%s impersonate=%s", self.fetch_mode, self.impersonate)
+        if self.fetch_mode == FETCH_TLS and not tls_available():
+            logger.warning("curl_cffi is not installed so goldbet will read through the browser")
         self._thread = threading.Thread(target=self._runner, args=(self,), name="goldbet-live", daemon=True)
         self._thread.start()
 

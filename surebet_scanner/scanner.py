@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 
+from . import markets
 from .board import QuoteBoard
 from .config import Settings
 from .engine import SurebetEngine
@@ -31,6 +33,7 @@ class Scanner:
         self.board = QuoteBoard()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._quarter_seen: dict[tuple, str] = {}
+        self._refused: set[tuple[str, str, str]] = set()
 
     def run_once(self) -> CycleResult:
         now = self.clock()
@@ -56,12 +59,50 @@ class Scanner:
             mark = getattr(source, "set_matched_ids", None)
             if mark:
                 mark(matched)
-        result = self.engine.update(matches, now, getattr(self.sink, "specs", ()))
+        listed = self._allowed_matches(matches)
+        result = self.engine.update(listed, now, getattr(self.sink, "specs", ()))
         computed = clock()
         self._log_quarter_moneyline(quotes, matches, result)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
         self._count_stages(started, collected, matched_at, computed, clock())
         return result
+
+    def _allowed_matches(self, matches) -> list:
+        """The events with only the markets the boards may offer.
+
+        The matcher still sees every quote, so events stay matched and their details
+        are still read. Only the comparison and everything after it are narrowed, so
+        a market outside `markets.ALLOWED` can never reach the sink or the page.
+        """
+        listed = []
+        for event in matches:
+            usable = []
+            for quote in event.quotes:
+                if markets.allowed(quote.sport, quote.market, quote.period):
+                    usable.append(quote)
+                else:
+                    self._note_refused(quote)
+            if usable:
+                listed.append(replace(event, quotes=usable))
+        return listed
+
+    def _note_refused(self, quote) -> None:
+        """Says once per sport, market and period which market was left out."""
+        key = (quote.sport, quote.market, quote.period)
+        if key in self._refused:
+            return
+        self._refused.add(key)
+        logger.info(
+            "market out of scope sport=%s market=%s period=%s book=%s label=%s",
+            quote.sport,
+            quote.market,
+            quote.period,
+            quote.book,
+            quote.label or "-",
+        )
+        stats = self.engine.stats
+        if stats.enabled:
+            stats.count("market", "market_out_of_scope", quote.sport, quote.period, quote.market)
 
     def _count_stages(self, started, collected, matched_at, computed, finished) -> None:
         """Where the cycle time goes, so the next speed change is chosen from data."""
@@ -180,7 +221,12 @@ def build(settings: Settings) -> Scanner:
             sources.append(GoldbetFileSource(settings.goldbet_path))
         else:
             sources.append(
-                GoldbetLiveSource(proxy=settings.goldbet_proxy, interval=settings.goldbet_interval)
+                GoldbetLiveSource(
+                    proxy=settings.goldbet_proxy,
+                    interval=settings.goldbet_interval,
+                    fetch_mode=settings.goldbet_fetch,
+                    impersonate=settings.goldbet_tls_impersonate,
+                )
             )
     if "pinnacle" in settings.books:
         if settings.pinnacle_key:
