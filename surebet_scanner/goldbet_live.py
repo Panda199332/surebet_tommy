@@ -729,6 +729,99 @@ def tls_available() -> bool:
     return _TLS_AVAILABLE
 
 
+_TLS_POOL_LOCK = threading.Lock()
+_TLS_POOLS: dict[tuple[str, str], queue.LifoQueue] = {}
+# How many connections one proxy and fingerprint keep warm at the same time. It has
+# to cover the detail workers, or a busy round pays a handshake again.
+TLS_POOL_SIZE = 8
+# The browser asks for compressed answers, so the direct client does too.
+TLS_ACCEPT_ENCODING = "gzip, deflate, br"
+# How many detail requests one round sends at the same time.
+DETAIL_WORKERS = 6
+# How long a looked-up address is reused before the name is resolved again.
+DNS_TTL = 300.0
+_DNS_LOCK = threading.Lock()
+_DNS_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
+
+
+def resolve_host(host: str, ttl: float = DNS_TTL) -> tuple[str, ...]:
+    """The addresses of a host, kept for a while so a request skips the lookup."""
+    if not host:
+        return ()
+    now = time.monotonic()
+    with _DNS_LOCK:
+        hit = _DNS_CACHE.get(host)
+        if hit is not None and now - hit[0] < ttl:
+            return hit[1]
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return ()
+    addresses = tuple(sorted({str(info[4][0]) for info in infos if info[4]}))
+    with _DNS_LOCK:
+        _DNS_CACHE[host] = (now, addresses)
+    return addresses
+
+
+def _dns_pin(host: str) -> dict:
+    """The curl option that hands an address instead of a name, when that is safe.
+
+    A socks5h proxy resolves the name itself, and this machine answers a name with
+    the fake address of its proxy client, so pinning is skipped there: the address
+    would be unroutable. curl's own lookup cache is still switched on for the
+    direct case, where the name really is resolved here.
+    """
+    from curl_cffi import CurlOpt
+
+    addresses = resolve_host(host)
+    if not addresses:
+        return {CurlOpt.DNS_CACHE_TIMEOUT: int(DNS_TTL)}
+    return {CurlOpt.RESOLVE: [f"{host}:443:{address}" for address in addresses]}
+
+
+def _curl_options(proxy: str, host: str) -> dict:
+    """The curl options of one session: a pinned address, or curl's own dns cache."""
+    from curl_cffi import CurlOpt
+
+    if proxy.casefold().startswith("socks5"):
+        # The proxy does the lookup, so there is nothing here to cache or pin.
+        return {CurlOpt.DNS_CACHE_TIMEOUT: int(DNS_TTL)}
+    return _dns_pin(host)
+
+
+def _tls_pool(proxy: str, impersonate: str, host: str) -> queue.LifoQueue:
+    """The warmed sessions of one proxy, fingerprint and host."""
+    key = (proxy, impersonate, host)
+    with _TLS_POOL_LOCK:
+        pool = _TLS_POOLS.get(key)
+        if pool is None:
+            pool = queue.LifoQueue(maxsize=TLS_POOL_SIZE)
+            _TLS_POOLS[key] = pool
+        return pool
+
+
+def _tls_borrow(pool: queue.LifoQueue, proxy: str, impersonate: str, timeout: float, host: str):
+    """A warm session when one is free, otherwise a new one, with the dns options set."""
+    from curl_cffi import requests as cffi
+
+    try:
+        return pool.get_nowait()
+    except queue.Empty:
+        options: dict = {"impersonate": impersonate, "timeout": timeout}
+        if proxy:
+            options["proxy"] = proxy
+        options["curl_options"] = _curl_options(proxy, host)
+        return cffi.Session(**options)
+
+
+def _tls_give_back(pool: queue.LifoQueue, session) -> None:
+    """Hands the connection back, or closes it when the pool is already full."""
+    try:
+        pool.put_nowait(session)
+    except queue.Full:
+        session.close()
+
+
 def _goldbet_get_tls(
     url: str,
     cookies: list[tuple[str, str]],
@@ -740,21 +833,33 @@ def _goldbet_get_tls(
     """One request through curl_cffi, which copies a real browser's TLS and HTTP/2.
 
     The site answers a plain Python client with 403 while the bytes are identical,
-    so the fingerprint is what it reads. A fresh session per request keeps the
-    cookies exactly the ones Edge handed over.
+    so the fingerprint is what it reads. The session is reused between requests to
+    keep the connection open, and the answer is compressed like the browser's.
+    Cookies come from Edge on every call, so the session's own jar is discarded.
+    The name is looked up once per TTL and pinned, so the proxy receives an
+    address instead of resolving the name on every request.
     """
-    from curl_cffi import requests as cffi
-
+    host = urlparse(url).hostname or ""
+    target = curl_proxy(proxy)
+    who = impersonate or DEFAULT_GOLDBET_IMPERSONATE
+    pool = _tls_pool(target, who, host)
+    session = _tls_borrow(pool, target, who, timeout, host)
+    reusable = False
     options: dict = {
         "headers": _goldbet_headers(cookies, user_agent),
-        "impersonate": impersonate or DEFAULT_GOLDBET_IMPERSONATE,
         "timeout": timeout,
+        "accept_encoding": TLS_ACCEPT_ENCODING,
+        "discard_cookies": True,
     }
-    target = curl_proxy(proxy)
-    if target:
-        options["proxy"] = target
-    response = cffi.get(url, **options)
-    return int(response.status_code), response.text
+    try:
+        response = session.get(url, **options)
+        reusable = True
+        return int(response.status_code), response.text
+    finally:
+        if reusable:
+            _tls_give_back(pool, session)
+        else:
+            session.close()
 
 
 def _goldbet_get(url: str, cookies: list[tuple[str, str]], user_agent: str, proxy: str, timeout: float = 10) -> tuple[int, str]:
@@ -806,15 +911,20 @@ def http_overviews(sport_ids, cookies, user_agent: str, proxy: str, get=None, *,
 
 
 def http_details(jobs: list[dict], cookies, user_agent: str, proxy: str, get=None) -> list:
+    """Reads the events at the same time, so a full round is not a queue of waits."""
     fetch = get or _goldbet_get
-    out = []
-    for job in jobs:
+
+    def one(job: dict) -> dict:
         url = "https://www.goldbet.it/api/sport/live/getDetailsEventLive/" + str(job["sid"]) + "/" + str(job["eid"])
         status, body = fetch(url, cookies, user_agent, proxy)
         if _goldbet_blocked(status, body):
             raise GoldbetBlocked()
-        out.append({"eid": str(job["eid"]), "ok": status == 200, "body": body})
-    return out
+        return {"eid": str(job["eid"]), "ok": status == 200, "body": body}
+
+    if len(jobs) <= 1:
+        return [one(job) for job in jobs]
+    with ThreadPoolExecutor(max_workers=min(DETAIL_WORKERS, len(jobs))) as pool:
+        return list(pool.map(one, jobs))
 
 
 _BACKGROUND = """

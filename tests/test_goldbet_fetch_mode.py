@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import surebet_scanner.goldbet_live as goldbet_live
+from curl_cffi import CurlOpt
 from surebet_scanner.config import (
     DEFAULT_GOLDBET_FETCH,
     DEFAULT_GOLDBET_IMPERSONATE,
@@ -90,17 +91,42 @@ class TlsRequestTests(unittest.TestCase):
         status_code = 200
         text = LEO
 
-    def _get(self, seen):
-        def get(url, **options):
-            seen["url"] = url
-            seen.update(options)
-            return self.Response()
+    def setUp(self):
+        goldbet_live._TLS_POOLS.clear()
+        goldbet_live._DNS_CACHE.clear()
+        self._real_resolve = goldbet_live.resolve_host
+        patcher = patch.object(goldbet_live, "resolve_host", lambda host, ttl=0: ("93.184.216.34",))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-        return get
+    def tearDown(self):
+        goldbet_live._TLS_POOLS.clear()
+        goldbet_live._DNS_CACHE.clear()
+
+    def _session(self, sessions, error=None):
+        response = self.Response()
+
+        class Fake:
+            def __init__(self, **options):
+                self.options = options
+                self.calls = []
+                self.closed = False
+                sessions.append(self)
+
+            def get(self, url, **options):
+                self.calls.append((url, options))
+                if error is not None:
+                    raise error
+                return response
+
+            def close(self):
+                self.closed = True
+
+        return Fake
 
     def test_the_request_carries_the_browser_headers_and_a_socks5h_proxy(self):
-        seen = {}
-        with patch("curl_cffi.requests.get", self._get(seen)):
+        sessions = []
+        with patch("curl_cffi.requests.Session", self._session(sessions)):
             status, body = goldbet_live._goldbet_get_tls(
                 "https://www.goldbet.it/api/x",
                 [("sid", "1"), ("_abck", "v")],
@@ -108,27 +134,93 @@ class TlsRequestTests(unittest.TestCase):
                 "socks5://127.0.0.1:1080",
             )
         self.assertEqual((status, body), (200, LEO))
-        self.assertEqual(seen["url"], "https://www.goldbet.it/api/x")
-        self.assertEqual(seen["proxy"], "socks5h://127.0.0.1:1080")
-        self.assertEqual(seen["impersonate"], "chrome")
-        self.assertEqual(seen["headers"]["cookie"], "sid=1; _abck=v")
-        self.assertEqual(seen["headers"]["user-agent"], "agent")
-        self.assertEqual(seen["headers"]["x-verticale"], "8")
+        session = sessions[0]
+        # The proxy resolves the name, so only curl's own lookup cache is set.
+        self.assertEqual(session.options["proxy"], "socks5h://127.0.0.1:1080")
+        self.assertEqual(session.options["impersonate"], "chrome")
+        self.assertEqual(
+            session.options["curl_options"], {CurlOpt.DNS_CACHE_TIMEOUT: int(goldbet_live.DNS_TTL)}
+        )
+        url, options = session.calls[0]
+        self.assertEqual(url, "https://www.goldbet.it/api/x")
+        self.assertEqual(options["headers"]["cookie"], "sid=1; _abck=v")
+        self.assertEqual(options["headers"]["user-agent"], "agent")
+        self.assertEqual(options["headers"]["x-verticale"], "8")
+        self.assertEqual(options["accept_encoding"], goldbet_live.TLS_ACCEPT_ENCODING)
+        self.assertTrue(options["discard_cookies"])
+
+    def test_a_direct_request_pins_the_resolved_address(self):
+        sessions = []
+        with patch("curl_cffi.requests.Session", self._session(sessions)):
+            goldbet_live._goldbet_get_tls("https://www.goldbet.it/api/x", [], "agent", "")
+        self.assertNotIn("proxy", sessions[0].options)
+        self.assertEqual(
+            sessions[0].options["curl_options"][CurlOpt.RESOLVE],
+            ["www.goldbet.it:443:93.184.216.34"],
+        )
+
+    def test_an_unresolved_name_falls_back_to_the_curl_cache(self):
+        sessions = []
+        with (
+            patch.object(goldbet_live, "resolve_host", lambda host, ttl=0: ()),
+            patch("curl_cffi.requests.Session", self._session(sessions)),
+        ):
+            goldbet_live._goldbet_get_tls("https://www.goldbet.it/api/x", [], "agent", "")
+        self.assertEqual(
+            sessions[0].options["curl_options"], {CurlOpt.DNS_CACHE_TIMEOUT: int(goldbet_live.DNS_TTL)}
+        )
+
+    def test_a_name_is_resolved_once_per_ttl(self):
+        calls = []
+
+        def fake(host, port, **kwargs):
+            calls.append(host)
+            return [(2, 1, 6, "", ("93.184.216.34", 443))]
+
+        goldbet_live._DNS_CACHE.clear()
+        with (
+            patch.object(goldbet_live, "resolve_host", self._real_resolve),
+            patch.object(goldbet_live.socket, "getaddrinfo", fake),
+        ):
+            first = goldbet_live.resolve_host("www.goldbet.it")
+            second = goldbet_live.resolve_host("www.goldbet.it")
+            expired = goldbet_live.resolve_host("www.goldbet.it", ttl=0)
+        self.assertEqual(first, ("93.184.216.34",))
+        self.assertEqual(second, first)
+        self.assertEqual(expired, first)
+        self.assertEqual(calls, ["www.goldbet.it", "www.goldbet.it"])
 
     def test_no_proxy_sends_no_proxy_option(self):
-        seen = {}
-        with patch("curl_cffi.requests.get", self._get(seen)):
+        sessions = []
+        with patch("curl_cffi.requests.Session", self._session(sessions)):
             goldbet_live._goldbet_get_tls("https://www.goldbet.it/api/x", [], "agent", "")
-        self.assertNotIn("proxy", seen)
-        self.assertEqual(seen["headers"]["user-agent"], "agent")
+        self.assertNotIn("proxy", sessions[0].options)
+        self.assertEqual(sessions[0].calls[0][1]["headers"]["user-agent"], "agent")
 
     def test_the_impersonated_browser_can_be_changed(self):
-        seen = {}
-        with patch("curl_cffi.requests.get", self._get(seen)):
+        sessions = []
+        with patch("curl_cffi.requests.Session", self._session(sessions)):
             goldbet_live._goldbet_get_tls(
                 "https://www.goldbet.it/api/x", [], "agent", "", impersonate="edge101"
             )
-        self.assertEqual(seen["impersonate"], "edge101")
+        self.assertEqual(sessions[0].options["impersonate"], "edge101")
+
+    def test_a_second_request_reuses_the_open_connection(self):
+        sessions = []
+        with patch("curl_cffi.requests.Session", self._session(sessions)):
+            goldbet_live._goldbet_get_tls("https://www.goldbet.it/api/x", [], "agent", "")
+            goldbet_live._goldbet_get_tls("https://www.goldbet.it/api/y", [], "agent", "")
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(len(sessions[0].calls), 2)
+        self.assertFalse(sessions[0].closed)
+
+    def test_a_failed_request_does_not_keep_the_connection(self):
+        sessions = []
+        with patch("curl_cffi.requests.Session", self._session(sessions, error=OSError("proxy"))):
+            with self.assertRaises(OSError):
+                goldbet_live._goldbet_get_tls("https://www.goldbet.it/api/x", [], "agent", "")
+        self.assertTrue(sessions[0].closed)
+        self.assertEqual(goldbet_live._tls_pool("", "chrome", "www.goldbet.it").qsize(), 0)
 
 
 
