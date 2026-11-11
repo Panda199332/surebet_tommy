@@ -154,7 +154,9 @@ _SOCCER_LABELS = {
     **_entries(_DOUBLE, "1H", SCOPE_MATCH, "Doppia Chance 1° Tempo", "DC 1° Tempo"),
     **_entries(_DOUBLE, "2H", SCOPE_MATCH, "Doppia Chance 2° Tempo", "DC 2° Tempo"),
     **_entries(_DNB, "FT", SCOPE_MATCH, "Draw No Bet", "DNB"),
-    **_entries(_EUROPEAN, "FT", SCOPE_MATCH, "1X2 Handicap", "Handicap 1X2"),
+    # "1X2 Hand" is what the book actually sends for the full time three way handicap;
+    # it is the long name cut short, and every live payload of the day spelled it so.
+    **_entries(_EUROPEAN, "FT", SCOPE_MATCH, "1X2 Handicap", "Handicap 1X2", "1X2 Hand"),
     **_entries(_EUROPEAN, "1H", SCOPE_MATCH, "1X2 Handicap 1° Tempo"),
     **_entries(_EUROPEAN, "2H", SCOPE_MATCH, "1X2 Handicap 2° Tempo"),
     **_entries(_SPREAD, ANY_PERIOD, SCOPE_MATCH, "Handicap"),

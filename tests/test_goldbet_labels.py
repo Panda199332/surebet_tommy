@@ -99,7 +99,13 @@ class RefusedNamesTests(unittest.TestCase):
                 self.assertEqual(refused, [name])
 
     def test_other_markets_of_the_book_stay_out(self):
-        names = ("Gol/No Gol", "Somma Gol", "Pari/Dispari", "Risultato Esatto", "1X2 Hand")
+        names = (
+            "Gol/No Gol",
+            "Somma Gol",
+            "Pari/Dispari",
+            "Risultato Esatto",
+            "Vincente A 0 Squadra Casa",
+        )
         for name in names:
             with self.subTest(name=name):
                 items, refused = self._refused("Soccer", name)
@@ -160,6 +166,7 @@ class AcceptedNamesTests(unittest.TestCase):
             "Doppia Chance": ("double", "FT", "match"),
             "Draw No Bet": ("dnb", "FT", "match"),
             "1X2 Handicap": ("european", "FT", "match"),
+            "1X2 Hand": ("european", "FT", "match"),
             "1X2 Handicap 1° Tempo": ("european", "1H", "match"),
             "1X2 Handicap 2° Tempo": ("european", "2H", "match"),
         }
@@ -209,6 +216,31 @@ class AcceptedNamesTests(unittest.TestCase):
         self.assertEqual(
             {(quote.market, quote.period, quote.side, quote.key.line) for quote in quotes},
             {(TOTAL, "1H", "Over", "1.5"), (TOTAL, "1H", "Under", "1.5")},
+        )
+
+    def test_the_short_handicap_name_reaches_a_three_way_quote(self):
+        # The book cut "1X2 Handicap" down to "1X2 Hand" on every full time handicap of
+        # the day. Without that spelling the whole market was refused and a handicap leg
+        # could never be priced, so this test keeps the exact name the payloads carried.
+        market = _market(
+            "1X2 Hand",
+            [
+                {"sn": "1", "ov": 2.0, "ms": 1, "sNL": ""},
+                {"sn": "X", "ov": 3.4, "ms": 1, "sNL": ""},
+                {"sn": "2", "ov": 2.1, "ms": 1, "sNL": ""},
+            ],
+            line="-1",
+        )
+        items, refused = markets_to_items({"m": market}, _event("Soccer"))
+        self.assertEqual(refused, [])
+        quotes = parse_goldbet({"ok": True, "items": items}, NOW).quotes
+        self.assertEqual(
+            {(quote.market, quote.period, quote.side, quote.key.line) for quote in quotes},
+            {
+                (EUROPEAN_HANDICAP, "FT", "Home", "-1"),
+                (EUROPEAN_HANDICAP, "FT", "Draw", "-1"),
+                (EUROPEAN_HANDICAP, "FT", "Away", "-1"),
+            },
         )
 
     def test_a_tennis_set_total_reaches_a_quote_as_a_set_total(self):
