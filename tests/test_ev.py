@@ -1,6 +1,7 @@
 """Shadow-mode EV validation: Pinnacle probabilities against the goldbet price."""
 
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -9,11 +10,13 @@ from surebet_scanner.engine import SurebetEngine
 from surebet_scanner.ev import (
     INTEGER_CONDITIONAL,
     UNAVAILABLE,
+    EvResult,
     annotate,
     calculate,
     expected_value,
     line_kind,
     no_vig_probability,
+    refresh_ev,
 )
 from surebet_scanner.match import MatchedEvent
 from surebet_scanner.models import (
@@ -22,6 +25,7 @@ from surebet_scanner.models import (
     SET_TOTAL,
     TOTAL,
     UNDER,
+    CycleResult,
     GoldbetPick,
     Leg,
     Quote,
@@ -457,6 +461,165 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(ev["status"], UNAVAILABLE)
         self.assertEqual(ev["reason"], "pinnacle_missing")
         self.assertIsNone(ev["ev_percent"])
+
+
+class PinnacleSynchronizationTests(unittest.TestCase):
+    def test_over_and_under_within_three_seconds_are_accepted(self):
+        matched = event(
+            [
+                q("goldbet", OVER, "2.10"),
+                q("pinnacle", OVER, "1.80", source="2"),
+                q("pinnacle", UNDER, "2.10", source="2", at=NOW - timedelta(seconds=2)),
+            ]
+        )
+        result = calculate(item_for(matched), matched, NOW)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.ev_basis, "unconditional")
+
+    def test_over_and_under_apart_more_than_three_seconds_are_unavailable(self):
+        matched = event(
+            [
+                q("goldbet", OVER, "2.10"),
+                q("pinnacle", OVER, "1.80", source="2"),
+                q("pinnacle", UNDER, "2.10", source="2", at=NOW - timedelta(seconds=4)),
+            ]
+        )
+        result = calculate(item_for(matched), matched, NOW)
+        self.assertEqual(result.status, UNAVAILABLE)
+        self.assertEqual(result.reason, "pinnacle_quote_time_mismatch")
+        self.assertIsNone(result.ev_percent)
+        self.assertEqual(result.pinnacle_over_odds, Decimal("1.800"))
+        self.assertEqual(result.pinnacle_under_odds, Decimal("2.100"))
+
+    def test_three_seconds_exactly_is_still_accepted(self):
+        matched = event(
+            [
+                q("goldbet", OVER, "2.10"),
+                q("pinnacle", OVER, "1.80", source="2"),
+                q("pinnacle", UNDER, "2.10", source="2", at=NOW - timedelta(seconds=3)),
+            ]
+        )
+        result = calculate(item_for(matched), matched, NOW)
+        self.assertEqual(result.status, "ok")
+
+
+class MissingEventTests(unittest.TestCase):
+    def setUp(self):
+        self.matched = event(
+            [
+                q("goldbet", OVER, "2.10"),
+                q("pinnacle", OVER, "1.80", source="2"),
+                q("pinnacle", UNDER, "2.10", source="2"),
+            ]
+        )
+        self.item = item_for(self.matched)
+        self.specs = [LiveFilter(sports=frozenset({"Soccer"}))]
+        self.old_ev = EvResult(
+            status="ok",
+            reason=None,
+            calculated_at=NOW - timedelta(minutes=5),
+            goldbet_odds=Decimal("2.100"),
+            pinnacle_over_odds=Decimal("1.800"),
+            pinnacle_under_odds=Decimal("2.100"),
+            reference_side=OVER,
+            reference_probability=Decimal("0.5"),
+            ev_percent=Decimal("5.00"),
+            line="2.5",
+            line_kind="half",
+            ev_basis="unconditional",
+            push_probability=Decimal(0),
+        )
+
+    def test_refresh_reports_the_missing_event(self):
+        result = refresh_ev(self.item, (), NOW)
+        self.assertEqual(result.status, UNAVAILABLE)
+        self.assertEqual(result.reason, "matched_event_unavailable")
+
+    def test_annotate_replaces_an_old_ev_with_unavailable(self):
+        old = replace(self.item, ev=self.old_ev)
+        cycle = CycleResult(opened=(old,), closed=(), compared=1, compares=(old,))
+        annotated = annotate(cycle, (), NOW)
+        for row in annotated.opened + annotated.compares:
+            self.assertEqual(row.ev.status, UNAVAILABLE)
+            self.assertEqual(row.ev.reason, "matched_event_unavailable")
+            self.assertIsNone(row.ev.ev_percent)
+
+    def test_tips_does_not_present_the_old_ev_as_current(self):
+        old = replace(self.item, ev=self.old_ev)
+        payload = tips((old,), self.specs, NOW, matches=())
+        ev = payload["surebets"][0]["ev"]
+        self.assertEqual(ev["status"], UNAVAILABLE)
+        self.assertEqual(ev["reason"], "matched_event_unavailable")
+        self.assertIsNone(ev["ev_percent"])
+        self.assertEqual(ev["calculated_at"], NOW.isoformat())
+
+    def test_tip_status_keeps_its_answer_and_drops_the_old_ev(self):
+        old = replace(self.item, ev=self.old_ev)
+        response = tip_status(
+            (old,), old.id, "2.10", NOW, matches=()
+        )
+        self.assertTrue(response["valid"])
+        self.assertEqual(response["reason"], "open")
+        self.assertEqual(response["ev"]["status"], UNAVAILABLE)
+        self.assertEqual(response["ev"]["reason"], "matched_event_unavailable")
+        self.assertIsNone(response["ev"]["ev_percent"])
+
+
+class RecalculationTests(unittest.TestCase):
+    def test_ev_is_recalculated_from_the_current_odds(self):
+        first_event = event(
+            [
+                q("goldbet", OVER, "2.10"),
+                q("pinnacle", OVER, "1.80", source="2"),
+                q("pinnacle", UNDER, "2.10", source="2"),
+            ]
+        )
+        item = item_for(first_event)
+        first = refresh_ev(item, (first_event,), NOW)
+        self.assertEqual(first.status, "ok")
+        self.assertEqual(first.goldbet_odds, Decimal("2.100"))
+
+        later = NOW + timedelta(seconds=1)
+        second_event = event(
+            [
+                q("goldbet", OVER, "2.20", at=later),
+                q("pinnacle", OVER, "1.90", source="2", at=later),
+                q("pinnacle", UNDER, "2.00", source="2", at=later),
+            ]
+        )
+        second = refresh_ev(item, (second_event,), later)
+        self.assertEqual(second.status, "ok")
+        self.assertEqual(second.calculated_at, later)
+        self.assertEqual(second.goldbet_odds, Decimal("2.200"))
+        self.assertEqual(second.pinnacle_over_odds, Decimal("1.900"))
+        self.assertNotEqual(second.ev_percent, first.ev_percent)
+
+
+class ShadowModeTests(unittest.TestCase):
+    def test_negative_ev_does_not_remove_an_existing_signal(self):
+        matched = event(
+            [
+                q("goldbet", OVER, "1.60"),
+                q("pinnacle", OVER, "2.50", source="2"),
+                q("pinnacle", UNDER, "3.00", source="2"),
+            ]
+        )
+        result = SurebetEngine(Settings()).update([matched], NOW)
+        self.assertEqual(len(result.opened), 1)
+        annotated = annotate(result, [matched], NOW)
+        self.assertEqual(len(annotated.opened), 1)
+        self.assertEqual([row.id for row in annotated.opened], [row.id for row in result.opened])
+        self.assertLess(annotated.opened[0].ev.ev_percent, 0)
+
+        payload = tips(
+            annotated.opened,
+            [LiveFilter(sports=frozenset({"Soccer"}))],
+            NOW,
+            matches=(matched,),
+        )
+        self.assertEqual(len(payload["surebets"]), 1)
+        self.assertEqual(payload["surebets"][0]["id"], annotated.opened[0].id)
+        self.assertLess(Decimal(payload["surebets"][0]["ev"]["ev_percent"]), 0)
 
 
 if __name__ == "__main__":

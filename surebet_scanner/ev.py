@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from .ev_audit import log_ev_audit
 from .models import (
     LINE_QUANT,
     OVER,
@@ -30,6 +31,7 @@ from .models import (
 _ONE = Decimal(1)
 _HUNDRED = Decimal(100)
 DEFAULT_MAX_AGE = timedelta(seconds=10)
+PINNACLE_SYNC_MAX = timedelta(seconds=3)
 SUPPORTED_MARKETS = frozenset({TOTAL, SET_TOTAL})
 
 OK = "ok"
@@ -54,6 +56,12 @@ class EvResult:
     line_kind: str = ""
     ev_basis: str = ""
     push_probability: Decimal | None = None
+    # Audit context only. It is not part of the public API payload.
+    goldbet_side: str = ""
+    goldbet_received_at: datetime | None = None
+    pinnacle_over_received_at: datetime | None = None
+    pinnacle_under_received_at: datetime | None = None
+    pinnacle_quote_time_difference_ms: int | None = None
 
     @property
     def available(self) -> bool:
@@ -132,7 +140,7 @@ def find_event(item: Surebet, matches) -> object | None:
     return None
 
 
-def calculate(
+def _calculate(
     item: Surebet,
     event,
     now: datetime,
@@ -155,12 +163,16 @@ def calculate(
 
     line = _line(gold, item)
     if line is None:
-        return _unavailable("line_missing", now)
+        return _unavailable("line_missing", now, goldbet_side=gold.side)
     line = line.quantize(LINE_QUANT)
     kind = line_kind(line)
     if kind == "quarter":
         return _unavailable(
-            "quarter_line_unsupported", now, line=line_token(line), line_kind=kind
+            "quarter_line_unsupported",
+            now,
+            goldbet_side=gold.side,
+            line=line_token(line),
+            line_kind=kind,
         )
 
     gold_quote = _pick(
@@ -175,7 +187,17 @@ def calculate(
         ]
     )
     if gold_quote is None:
-        return _unavailable("goldbet_missing", now, line=line_token(line), line_kind=kind)
+        return _unavailable(
+            "goldbet_missing",
+            now,
+            goldbet_side=gold.side,
+            line=line_token(line),
+            line_kind=kind,
+        )
+    gold_context = {
+        "goldbet_side": gold.side,
+        "goldbet_received_at": gold_quote.received_at,
+    }
     if now - gold_quote.received_at > max_age:
         return _unavailable(
             "goldbet_stale",
@@ -183,6 +205,7 @@ def calculate(
             goldbet_odds=gold_quote.odds,
             line=line_token(line),
             line_kind=kind,
+            **gold_context,
         )
 
     references = _references(event.quotes, item.period, market, line)
@@ -193,8 +216,17 @@ def calculate(
             goldbet_odds=gold_quote.odds,
             line=line_token(line),
             line_kind=kind,
+            **gold_context,
         )
     over_quote, under_quote = references
+    reference_context = {
+        **gold_context,
+        "pinnacle_over_received_at": over_quote.received_at,
+        "pinnacle_under_received_at": under_quote.received_at,
+        "pinnacle_quote_time_difference_ms": _milliseconds(
+            over_quote.received_at, under_quote.received_at
+        ),
+    }
     if now - over_quote.received_at > max_age or now - under_quote.received_at > max_age:
         return _unavailable(
             "pinnacle_stale",
@@ -205,6 +237,19 @@ def calculate(
             reference_side=gold.side,
             line=line_token(line),
             line_kind=kind,
+            **reference_context,
+        )
+    if abs(over_quote.received_at - under_quote.received_at) > PINNACLE_SYNC_MAX:
+        return _unavailable(
+            "pinnacle_quote_time_mismatch",
+            now,
+            goldbet_odds=gold_quote.odds,
+            pinnacle_over_odds=over_quote.odds,
+            pinnacle_under_odds=under_quote.odds,
+            reference_side=gold.side,
+            line=line_token(line),
+            line_kind=kind,
+            **reference_context,
         )
 
     probabilities = no_vig_probability(over_quote.odds, under_quote.odds)
@@ -218,6 +263,7 @@ def calculate(
             reference_side=gold.side,
             line=line_token(line),
             line_kind=kind,
+            **reference_context,
         )
     p_over, p_under = probabilities
     reference_probability = p_over if gold.side == OVER else p_under
@@ -247,6 +293,7 @@ def calculate(
                 reference_side=gold.side,
                 line=line_token(line),
                 line_kind=kind,
+                **reference_context,
             )
     if outcome is None:
         return _unavailable(
@@ -258,6 +305,7 @@ def calculate(
             reference_side=gold.side,
             line=line_token(line),
             line_kind=kind,
+            **reference_context,
         )
     ev, basis = outcome
     return EvResult(
@@ -274,7 +322,21 @@ def calculate(
         line_kind=kind,
         ev_basis=basis,
         push_probability=push,
+        **reference_context,
     )
+
+
+def calculate(
+    item: Surebet,
+    event,
+    now: datetime,
+    max_age: timedelta = DEFAULT_MAX_AGE,
+    push_probability=None,
+) -> EvResult:
+    """Calculate once and send exactly that result to the persistent audit."""
+    result = _calculate(item, event, now, max_age, push_probability)
+    log_ev_audit(item, event, result)
+    return result
 
 
 def annotate(
@@ -284,14 +346,14 @@ def annotate(
     max_age: timedelta = DEFAULT_MAX_AGE,
 ):
     """Returns the same cycle with EV attached, never removing or filtering a signal."""
-    if not matches:
-        return result
+    cache: dict[str, EvResult] = {}
 
     def with_ev(item):
-        event = find_event(item, matches)
-        if event is None:
-            return item
-        return replace(item, ev=calculate(item, event, now, max_age))
+        ev = cache.get(item.id)
+        if ev is None:
+            ev = refresh_ev(item, matches, now, max_age)
+            cache[item.id] = ev
+        return replace(item, ev=ev)
 
     return replace(
         result,
@@ -305,11 +367,13 @@ def refresh_ev(
     matches,
     now: datetime,
     max_age: timedelta = DEFAULT_MAX_AGE,
-) -> EvResult | None:
-    """Recomputes from the current quotes, and keeps the stored result when they are gone."""
+) -> EvResult:
+    """Recomputes from the current quotes, or says the matched event is gone."""
     event = find_event(item, matches)
     if event is None:
-        return getattr(item, "ev", None)
+        result = _unavailable("matched_event_unavailable", now)
+        log_ev_audit(item, None, result)
+        return result
     return calculate(item, event, now, max_age)
 
 
@@ -357,13 +421,22 @@ def _text(value: Decimal | None) -> str | None:
     return format(value, "f") if value is not None else None
 
 
+def _milliseconds(left: datetime, right: datetime) -> int:
+    return int(abs((left - right).total_seconds()) * 1000)
+
+
 def _unavailable(
     reason: str,
     now: datetime,
     *,
     goldbet_odds: Decimal | None = None,
+    goldbet_side: str = "",
+    goldbet_received_at: datetime | None = None,
     pinnacle_over_odds: Decimal | None = None,
     pinnacle_under_odds: Decimal | None = None,
+    pinnacle_over_received_at: datetime | None = None,
+    pinnacle_under_received_at: datetime | None = None,
+    pinnacle_quote_time_difference_ms: int | None = None,
     reference_side: str = "",
     line: str = "",
     line_kind: str = "",
@@ -373,8 +446,13 @@ def _unavailable(
         reason=reason,
         calculated_at=now,
         goldbet_odds=goldbet_odds,
+        goldbet_side=goldbet_side,
+        goldbet_received_at=goldbet_received_at,
         pinnacle_over_odds=pinnacle_over_odds,
         pinnacle_under_odds=pinnacle_under_odds,
+        pinnacle_over_received_at=pinnacle_over_received_at,
+        pinnacle_under_received_at=pinnacle_under_received_at,
+        pinnacle_quote_time_difference_ms=pinnacle_quote_time_difference_ms,
         reference_side=reference_side,
         line=line,
         line_kind=line_kind,

@@ -36,7 +36,7 @@ def tips(
     now: datetime | None = None,
     stats=None,
     gate: TipGate | None = None,
-    matches: tuple = (),
+    matches: tuple | None = None,
     max_age=None,
 ) -> dict:
     """The tips a filter would send, minus what the client could not safely bet.
@@ -45,7 +45,8 @@ def tips(
     whose reference leg is stale, whose socket went quiet, or whose goldbet
     selection is incomplete: the client verifies none of those itself. The EV
     is recomputed from the current quotes for information only; it never holds
-    a tip back and never filters a signal.
+    a tip back and never filters a signal. Without a matched event the EV says
+    the event is unavailable instead of repeating an older result.
     """
     moment = now or datetime.now(timezone.utc)
     allowed = tuple(item for item in surebets if keep_any(item, specs, moment))
@@ -66,7 +67,7 @@ def tips(
     if stats is not None and stats.enabled:
         _count_tip_drops(surebets, allowed, specs, moment, stats)
     ev_lookup = None
-    if matches:
+    if matches is not None:
         window = max_age or DEFAULT_MAX_AGE
         ev_lookup = lambda item: refresh_ev(item, matches, moment, window)
     return snapshot(kept, (), moment, ev_lookup)
@@ -78,7 +79,7 @@ def tip_status(
     odds: str = "",
     now: datetime | None = None,
     gate: TipGate | None = None,
-    matches: tuple = (),
+    matches: tuple | None = None,
     max_age=None,
 ) -> dict:
     """Whether the client may still bet this tip, asked right before it bets.
@@ -87,19 +88,16 @@ def tip_status(
     price, so this is the last chance to withdraw a surebet that has closed or
     whose reference price has moved. The odds are compared the way the client
     compares them: rounded to two decimals, ties to even. The EV is recomputed
-    from the current quotes and added as information only.
+    from the current quotes and added as information only; when the event is
+    gone it says so instead of repeating an older result.
     """
     moment = now or datetime.now(timezone.utc)
     item = next((row for row in surebets if row.id == tip_id), None)
     if item is None:
         return {"valid": False, "reason": "not_open"}
     response = _tip_check(item, odds, moment, gate)
-    ev = (
-        refresh_ev(item, matches, moment, max_age or DEFAULT_MAX_AGE)
-        if matches
-        else getattr(item, "ev", None)
-    )
-    if ev is not None:
+    if matches is not None:
+        ev = refresh_ev(item, matches, moment, max_age or DEFAULT_MAX_AGE)
         response["ev"] = ev.as_dict()
     return response
 
