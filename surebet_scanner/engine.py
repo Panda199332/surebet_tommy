@@ -12,6 +12,7 @@ from .config import Settings
 from .expand import collect_cross_market, collect_handicap_middles
 from .match import MatchedEvent
 from .diag import NULL_STATS
+from .middle_audit import log_middle_audit
 from .page_filter import keep, reject_reason
 from .models import (
     AWAY,
@@ -19,13 +20,16 @@ from .models import (
     DRAW,
     DRAW_NO_BET,
     EUROPEAN_HANDICAP,
+    GAME_SPREAD,
     HOME,
     MONEYLINE,
     ONE_TWO,
     ONE_X,
     OVER,
     SET_PERIODS,
+    SET_SPREAD,
     SET_TOTAL,
+    SPREAD,
     TOTAL,
     UNDER,
     X_TWO,
@@ -413,14 +417,81 @@ def _collect_middles(event, now, flags, settings, opened, found, views, stats=NU
     grouped: dict[tuple[str, str], dict[str, dict[Decimal, list[Quote]]]] = {}
     for quote in event.quotes:
         if quote.line is None or quote.side not in {OVER, UNDER}:
+            if quote.line is not None and quote.market in {TOTAL, SET_TOTAL}:
+                log_middle_audit(
+                    None,
+                    event,
+                    quote,
+                    None,
+                    quote.line,
+                    None,
+                    None,
+                    None,
+                    None,
+                    now,
+                    source="scanner",
+                    reason="total_side_mismatch",
+                    market_kind="total",
+                )
+            continue
+        if quote.market in {SPREAD, SET_SPREAD, GAME_SPREAD}:
             continue
         if _required_sides(event.sport, quote.market, quote.period) != (OVER, UNDER):
+            reason = "market_mismatch"
+            contract = _MARKET_CONTRACT.get(event.sport, {})
+            if quote.market in contract and quote.period not in contract[quote.market]:
+                reason = "period_mismatch"
+            log_middle_audit(
+                None,
+                event,
+                quote,
+                None,
+                quote.line,
+                None,
+                None,
+                None,
+                None,
+                now,
+                source="scanner",
+                reason=reason,
+                market_kind="total",
+            )
             continue
         if now - quote.received_at > settings.max_leg_age:
             stats.count("scan", "leg_too_old", event.sport, quote.period, quote.market, event.id)
+            log_middle_audit(
+                None,
+                event,
+                quote,
+                None,
+                quote.line,
+                None,
+                None,
+                None,
+                None,
+                now,
+                source="scanner",
+                reason="leg_too_old",
+                market_kind="total",
+            )
             continue
         if not _is_single_line(quote.line):
             stats.count("scan", "quarter_line_unsupported", event.sport, quote.period, quote.market, event.id)
+            log_middle_audit(
+                None,
+                event,
+                quote,
+                None,
+                quote.line,
+                None,
+                None,
+                None,
+                None,
+                now,
+                source="scanner",
+                reason="quarter_line_unsupported",
+                market_kind="total",
+            )
             continue
         sides = grouped.setdefault((quote.period, quote.market), {})
         sides.setdefault(quote.side, {}).setdefault(quote.line, []).append(quote)
@@ -429,6 +500,23 @@ def _collect_middles(event, now, flags, settings, opened, found, views, stats=NU
         under = sides.get(UNDER)
         if not over or not under:
             stats.count("scan", "middle_one_side_only", event.sport, period, market, event.id)
+            quote = _first_quote(over, under)
+            if quote is not None:
+                log_middle_audit(
+                    None,
+                    event,
+                    quote,
+                    None,
+                    quote.line,
+                    None,
+                    None,
+                    None,
+                    None,
+                    now,
+                    source="scanner",
+                    reason="middle_one_side_only",
+                    market_kind="total",
+                )
             continue
         unders = sorted(under)
         for lower in sorted(over):
@@ -454,8 +542,27 @@ def _middle_view(
     line = f"{line_token(lower)}-{line_token(upper)}"
     identity = f"{event.id}|{period}|{market}|{line}"
     legs = (_middle_leg(chosen[0], implied), _middle_leg(chosen[1], implied))
-    views.append(
-        _middle_surebet(event, identity, period, market, line, legs, profit, now, flags, middle, size)
+    item = _middle_surebet(event, identity, period, market, line, legs, profit, now, flags, middle, size)
+    views.append(item)
+    reason = None
+    if implied >= 1:
+        reason = "not_profitable"
+    elif profit < settings.min_profit:
+        reason = "below_min_profit"
+    log_middle_audit(
+        item,
+        event,
+        chosen[0],
+        chosen[1],
+        lower,
+        upper,
+        profit,
+        middle,
+        size,
+        now,
+        source="scanner",
+        reason=reason,
+        market_kind="total",
     )
     if implied >= 1:
         stats.count("scan", "not_profitable", event.sport, period, market, identity)
@@ -557,6 +664,16 @@ def market_supported(sport: str, market: str, period: str) -> bool:
     skipped without a drop count.
     """
     return period in _MARKET_CONTRACT.get(sport, {}).get(market, _NONE)
+
+
+def _first_quote(over, under) -> Quote | None:
+    for group in (over, under):
+        if not group:
+            continue
+        for line in sorted(group):
+            if group[line]:
+                return group[line][0]
+    return None
 
 
 def _best(quotes: list[Quote]) -> list[Quote]:

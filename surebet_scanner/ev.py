@@ -62,6 +62,13 @@ class EvResult:
     pinnacle_over_received_at: datetime | None = None
     pinnacle_under_received_at: datetime | None = None
     pinnacle_quote_time_difference_ms: int | None = None
+    goldbet_quote: Quote | None = None
+    pinnacle_over_quote: Quote | None = None
+    pinnacle_under_quote: Quote | None = None
+    raw_over_probability: Decimal | None = None
+    raw_under_probability: Decimal | None = None
+    normalized_over_probability: Decimal | None = None
+    normalized_under_probability: Decimal | None = None
 
     @property
     def available(self) -> bool:
@@ -197,6 +204,7 @@ def _calculate(
     gold_context = {
         "goldbet_side": gold.side,
         "goldbet_received_at": gold_quote.received_at,
+        "goldbet_quote": gold_quote,
     }
     if now - gold_quote.received_at > max_age:
         return _unavailable(
@@ -219,6 +227,11 @@ def _calculate(
             **gold_context,
         )
     over_quote, under_quote = references
+    raw_over = _ONE / over_quote.odds if over_quote.odds > _ONE else None
+    raw_under = _ONE / under_quote.odds if under_quote.odds > _ONE else None
+    probabilities = no_vig_probability(over_quote.odds, under_quote.odds)
+    normalized_over = probabilities[0] if probabilities is not None else None
+    normalized_under = probabilities[1] if probabilities is not None else None
     reference_context = {
         **gold_context,
         "pinnacle_over_received_at": over_quote.received_at,
@@ -226,6 +239,12 @@ def _calculate(
         "pinnacle_quote_time_difference_ms": _milliseconds(
             over_quote.received_at, under_quote.received_at
         ),
+        "pinnacle_over_quote": over_quote,
+        "pinnacle_under_quote": under_quote,
+        "raw_over_probability": raw_over,
+        "raw_under_probability": raw_under,
+        "normalized_over_probability": normalized_over,
+        "normalized_under_probability": normalized_under,
     }
     if now - over_quote.received_at > max_age or now - under_quote.received_at > max_age:
         return _unavailable(
@@ -252,7 +271,6 @@ def _calculate(
             **reference_context,
         )
 
-    probabilities = no_vig_probability(over_quote.odds, under_quote.odds)
     if probabilities is None:
         return _unavailable(
             "invalid_pinnacle_odds",
@@ -332,10 +350,12 @@ def calculate(
     now: datetime,
     max_age: timedelta = DEFAULT_MAX_AGE,
     push_probability=None,
+    source: str = "scanner",
+    tip_gate: str | None = None,
 ) -> EvResult:
     """Calculate once and send exactly that result to the persistent audit."""
     result = _calculate(item, event, now, max_age, push_probability)
-    log_ev_audit(item, event, result)
+    log_ev_audit(item, event, result, source=source, tip_gate=tip_gate)
     return result
 
 
@@ -344,6 +364,8 @@ def annotate(
     matches,
     now: datetime,
     max_age: timedelta = DEFAULT_MAX_AGE,
+    source: str = "scanner",
+    tip_gate: str | None = None,
 ):
     """Returns the same cycle with EV attached, never removing or filtering a signal."""
     cache: dict[str, EvResult] = {}
@@ -351,7 +373,7 @@ def annotate(
     def with_ev(item):
         ev = cache.get(item.id)
         if ev is None:
-            ev = refresh_ev(item, matches, now, max_age)
+            ev = refresh_ev(item, matches, now, max_age, source=source, tip_gate=tip_gate)
             cache[item.id] = ev
         return replace(item, ev=ev)
 
@@ -367,14 +389,16 @@ def refresh_ev(
     matches,
     now: datetime,
     max_age: timedelta = DEFAULT_MAX_AGE,
+    source: str = "scanner",
+    tip_gate: str | None = None,
 ) -> EvResult:
     """Recomputes from the current quotes, or says the matched event is gone."""
     event = find_event(item, matches)
     if event is None:
         result = _unavailable("matched_event_unavailable", now)
-        log_ev_audit(item, None, result)
+        log_ev_audit(item, None, result, source=source, tip_gate=tip_gate)
         return result
-    return calculate(item, event, now, max_age)
+    return calculate(item, event, now, max_age, source=source, tip_gate=tip_gate)
 
 
 def _references(quotes, period: str, market: str, line: Decimal) -> tuple[Quote, Quote] | str:
@@ -432,11 +456,18 @@ def _unavailable(
     goldbet_odds: Decimal | None = None,
     goldbet_side: str = "",
     goldbet_received_at: datetime | None = None,
+    goldbet_quote: Quote | None = None,
     pinnacle_over_odds: Decimal | None = None,
     pinnacle_under_odds: Decimal | None = None,
     pinnacle_over_received_at: datetime | None = None,
     pinnacle_under_received_at: datetime | None = None,
     pinnacle_quote_time_difference_ms: int | None = None,
+    pinnacle_over_quote: Quote | None = None,
+    pinnacle_under_quote: Quote | None = None,
+    raw_over_probability: Decimal | None = None,
+    raw_under_probability: Decimal | None = None,
+    normalized_over_probability: Decimal | None = None,
+    normalized_under_probability: Decimal | None = None,
     reference_side: str = "",
     line: str = "",
     line_kind: str = "",
@@ -448,11 +479,18 @@ def _unavailable(
         goldbet_odds=goldbet_odds,
         goldbet_side=goldbet_side,
         goldbet_received_at=goldbet_received_at,
+        goldbet_quote=goldbet_quote,
         pinnacle_over_odds=pinnacle_over_odds,
         pinnacle_under_odds=pinnacle_under_odds,
         pinnacle_over_received_at=pinnacle_over_received_at,
         pinnacle_under_received_at=pinnacle_under_received_at,
         pinnacle_quote_time_difference_ms=pinnacle_quote_time_difference_ms,
+        pinnacle_over_quote=pinnacle_over_quote,
+        pinnacle_under_quote=pinnacle_under_quote,
+        raw_over_probability=raw_over_probability,
+        raw_under_probability=raw_under_probability,
+        normalized_over_probability=normalized_over_probability,
+        normalized_under_probability=normalized_under_probability,
         reference_side=reference_side,
         line=line,
         line_kind=line_kind,

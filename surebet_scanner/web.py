@@ -69,7 +69,14 @@ def tips(
     ev_lookup = None
     if matches is not None:
         window = max_age or DEFAULT_MAX_AGE
-        ev_lookup = lambda item: refresh_ev(item, matches, moment, window)
+        ev_lookup = lambda item: refresh_ev(
+            item,
+            matches,
+            moment,
+            window,
+            source="api_tips",
+            tip_gate=gate.reason(item, moment) if gate is not None else None,
+        )
     return snapshot(kept, (), moment, ev_lookup)
 
 
@@ -97,7 +104,15 @@ def tip_status(
         return {"valid": False, "reason": "not_open"}
     response = _tip_check(item, odds, moment, gate)
     if matches is not None:
-        ev = refresh_ev(item, matches, moment, max_age or DEFAULT_MAX_AGE)
+        gate_reason = gate.reason(item, moment) if gate is not None else None
+        ev = refresh_ev(
+            item,
+            matches,
+            moment,
+            max_age or DEFAULT_MAX_AGE,
+            source="api_tip",
+            tip_gate=gate_reason,
+        )
         response["ev"] = ev.as_dict()
     return response
 

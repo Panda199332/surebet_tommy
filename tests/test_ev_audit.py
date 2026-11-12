@@ -11,7 +11,12 @@ from unittest.mock import patch
 from surebet_scanner.config import Settings
 from surebet_scanner.engine import SurebetEngine
 from surebet_scanner.ev import annotate, calculate, refresh_ev
-from surebet_scanner.ev_audit import attach_ev_audit, detach_ev_audit
+from surebet_scanner.ev_audit import (
+    attach_ev_audit,
+    detach_ev_audit,
+    flush_ev_audit,
+    reset_ev_audit,
+)
 from surebet_scanner.match import MatchedEvent
 from surebet_scanner.models import (
     ODDS_QUANT,
@@ -28,37 +33,77 @@ NOW = datetime(2026, 11, 12, 12, 0, tzinfo=timezone.utc)
 EVENT_ID = "Soccer|goldbet:1|pinnacle:2"
 REQUIRED = {
     "timestamp",
-    "calculated_at",
+    "audit_id",
     "signal_id",
     "event_id",
+    "price_state_id",
+    "source",
     "sport",
     "league",
     "home",
     "away",
-    "period",
-    "market",
-    "line",
+    "bookmaker",
+    "original_event_id",
+    "original_event_name",
+    "period_original",
+    "period_normalized",
+    "market_original",
+    "market_normalized",
+    "selection_original",
+    "selection_normalized",
+    "line_original",
+    "line_normalized",
+    "quote_id",
+    "quote_received_at",
+    "quote_age_ms",
+    "calculated_at",
     "signal_kind",
     "goldbet_side",
     "goldbet_odds",
     "goldbet_received_at",
+    "goldbet_quote_id",
+    "goldbet_age_ms",
     "pinnacle_over_odds",
     "pinnacle_under_odds",
+    "pinnacle_over_quote_id",
+    "pinnacle_under_quote_id",
     "pinnacle_over_received_at",
     "pinnacle_under_received_at",
+    "pinnacle_over_age_ms",
+    "pinnacle_under_age_ms",
     "pinnacle_quote_time_difference_ms",
+    "raw_implied_over_probability",
+    "raw_implied_under_probability",
+    "normalized_no_vig_over_probability",
+    "normalized_no_vig_under_probability",
     "reference_side",
     "reference_probability",
+    "ev_formula",
+    "ev_formula_version",
     "ev_percent",
     "ev_basis",
     "push_probability",
     "status",
     "reason",
+    "ev_calculable",
+    "ev_unavailable_reason",
+    "tip_gate_checked",
+    "tip_gate_eligible",
+    "tip_gate_reason",
+    "previous_price_state_id",
+    "price_state_changed",
+    "price_state_repeat",
+    "previous_ev_percent",
+    "ev_change",
 }
 DECIMAL_FIELDS = (
     "goldbet_odds",
     "pinnacle_over_odds",
     "pinnacle_under_odds",
+    "raw_implied_over_probability",
+    "raw_implied_under_probability",
+    "normalized_no_vig_over_probability",
+    "normalized_no_vig_under_probability",
     "reference_probability",
     "ev_percent",
     "push_probability",
@@ -124,14 +169,15 @@ def item_for(matched, *, side=OVER, line="2.5", market=TOTAL, goldbet_odds="2.10
 
 class AuditBase(unittest.TestCase):
     def setUp(self):
-        detach_ev_audit()
+        reset_ev_audit()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.addCleanup(detach_ev_audit)
+        self.addCleanup(reset_ev_audit)
         self.path = Path(self.temp.name) / "logs" / "ev_audit.log"
         attach_ev_audit(self.path)
 
     def lines(self):
+        flush_ev_audit()
         if not self.path.exists():
             return []
         return self.path.read_text(encoding="utf-8").splitlines()
@@ -167,9 +213,12 @@ class SuccessfulEvTests(AuditBase):
         self.assertEqual(record["event_id"], matched.id)
         self.assertEqual(record["sport"], "Soccer")
         self.assertEqual(record["league"], "Serie A")
-        self.assertEqual(record["period"], "FT")
-        self.assertEqual(record["market"], TOTAL)
-        self.assertEqual(record["line"], "2.5")
+        self.assertEqual(record["period_original"], "FT")
+        self.assertEqual(record["period_normalized"], "FT")
+        self.assertEqual(record["market_original"], TOTAL)
+        self.assertEqual(record["market_normalized"], TOTAL)
+        self.assertEqual(record["line_original"], "2.5")
+        self.assertEqual(record["line_normalized"], "2.5")
         self.assertEqual(record["signal_kind"], "surebet")
         self.assertEqual(record["goldbet_side"], OVER)
         self.assertEqual(record["goldbet_odds"], "2.100")
@@ -241,7 +290,7 @@ class UnavailableEvTests(AuditBase):
         self.assertEqual(record["status"], "unavailable")
         self.assertEqual(record["reason"], "quarter_line_unsupported")
         self.assertIsNone(record["ev_percent"])
-        self.assertEqual(record["line"], "2.25")
+        self.assertEqual(record["line_original"], "2.25")
         self.assertEqual(record["goldbet_side"], OVER)
 
     def test_missing_matched_event_record(self):
@@ -437,6 +486,137 @@ class FailureAndShadowTests(AuditBase):
         self.assertEqual(len(annotated.compares), 1)
         self.assertEqual(annotated.opened[0].ev, annotated.compares[0].ev)
         self.assertEqual(len(self.records()), 1)
+
+
+class EvCommonAndStateTests(AuditBase):
+    def test_common_fields_and_calculation_steps(self):
+        matched = event(
+            [
+                q("goldbet", OVER, "2.10"),
+                q("pinnacle", OVER, "1.80", source="2"),
+                q("pinnacle", UNDER, "2.10", source="2"),
+            ]
+        )
+        item = item_for(matched)
+        calculate(item, matched, NOW)
+
+        record = self.one()
+        self.assert_complete(record)
+        self.assertEqual(record["bookmaker"], "goldbet")
+        self.assertEqual(record["source"], "scanner")
+        self.assertIsNotNone(record["audit_id"])
+        self.assertIsNotNone(record["price_state_id"])
+        self.assertEqual(record["original_event_id"], "1")
+        self.assertEqual(record["original_event_name"], "Inter vs Milan")
+        self.assertEqual(record["period_original"], "FT")
+        self.assertEqual(record["period_normalized"], "FT")
+        self.assertEqual(record["market_original"], TOTAL)
+        self.assertEqual(record["market_normalized"], TOTAL)
+        self.assertEqual(record["selection_original"], OVER)
+        self.assertEqual(record["selection_normalized"], OVER)
+        self.assertEqual(record["line_original"], "2.5")
+        self.assertEqual(record["line_normalized"], "2.5")
+        self.assertIsNotNone(record["quote_id"])
+        self.assertEqual(record["quote_received_at"], NOW.isoformat())
+        self.assertEqual(record["quote_age_ms"], 0)
+        self.assertIsNotNone(record["goldbet_quote_id"])
+        self.assertIsNotNone(record["pinnacle_over_quote_id"])
+        self.assertIsNotNone(record["pinnacle_under_quote_id"])
+        self.assertIsNotNone(record["raw_implied_over_probability"])
+        self.assertIsNotNone(record["raw_implied_under_probability"])
+        self.assertIsNotNone(record["normalized_no_vig_over_probability"])
+        self.assertIsNotNone(record["normalized_no_vig_under_probability"])
+        self.assertEqual(
+            record["ev_formula"],
+            "ev = (1 - push_probability) * (win_probability * odds - 1)",
+        )
+        self.assertEqual(record["ev_formula_version"], "1")
+        self.assertTrue(record["ev_calculable"])
+        self.assertIsNone(record["ev_unavailable_reason"])
+        self.assertFalse(record["tip_gate_checked"])
+        self.assertIsNone(record["tip_gate_eligible"])
+        self.assertIsNone(record["tip_gate_reason"])
+
+    def test_source_and_tip_gate_fields(self):
+        matched = event(
+            [
+                q("goldbet", OVER, "2.10"),
+                q("pinnacle", OVER, "1.80", source="2"),
+                q("pinnacle", UNDER, "2.10", source="2"),
+            ]
+        )
+        item = item_for(matched)
+        refresh_ev(item, (matched,), NOW, source="api_tips", tip_gate="pinnacle_stale")
+        record = self.records()[0]
+        self.assertEqual(record["source"], "api_tips")
+        self.assertTrue(record["tip_gate_checked"])
+        self.assertFalse(record["tip_gate_eligible"])
+        self.assertEqual(record["tip_gate_reason"], "pinnacle_stale")
+
+        reset_ev_audit()
+        self.path.write_text("", encoding="utf-8")
+        attach_ev_audit(self.path)
+        refresh_ev(item, (matched,), NOW, source="api_tip", tip_gate=None)
+        record = self.one()
+        self.assertEqual(record["source"], "api_tip")
+        self.assertTrue(record["tip_gate_checked"])
+        self.assertTrue(record["tip_gate_eligible"])
+        self.assertIsNone(record["tip_gate_reason"])
+
+    def test_price_state_change_and_ev_change(self):
+        first_event = event(
+            [
+                q("goldbet", OVER, "2.10"),
+                q("pinnacle", OVER, "1.80", source="2"),
+                q("pinnacle", UNDER, "2.10", source="2"),
+            ]
+        )
+        item = item_for(first_event)
+        calculate(item, first_event, NOW)
+        first = self.records()[0]
+        self.assertIsNone(first["previous_price_state_id"])
+        self.assertIsNone(first["price_state_changed"])
+        self.assertIsNone(first["price_state_repeat"])
+        self.assertIsNone(first["previous_ev_percent"])
+        self.assertIsNone(first["ev_change"])
+
+        later = NOW + timedelta(seconds=1)
+        second_event = event(
+            [
+                q("goldbet", OVER, "2.20", at=later),
+                q("pinnacle", OVER, "1.90", source="2", at=later),
+                q("pinnacle", UNDER, "2.00", source="2", at=later),
+            ]
+        )
+        calculate(item, second_event, later)
+        second = self.records()[1]
+        self.assertEqual(second["previous_price_state_id"], first["price_state_id"])
+        self.assertTrue(second["price_state_changed"])
+        self.assertFalse(second["price_state_repeat"])
+        self.assertEqual(second["previous_ev_percent"], first["ev_percent"])
+        self.assertIsNotNone(second["ev_change"])
+
+        calculate(item, second_event, later)
+        third = self.records()[2]
+        self.assertEqual(third["previous_price_state_id"], second["price_state_id"])
+        self.assertFalse(third["price_state_changed"])
+        self.assertTrue(third["price_state_repeat"])
+        self.assertEqual(Decimal(third["ev_change"]), Decimal("0"))
+
+    def test_unavailable_ev_fields(self):
+        matched = event([q("goldbet", OVER, "2.10")])
+        item = item_for(matched)
+        calculate(item, matched, NOW)
+
+        record = self.one()
+        self.assertEqual(record["status"], "unavailable")
+        self.assertFalse(record["ev_calculable"])
+        self.assertEqual(record["ev_unavailable_reason"], "pinnacle_missing")
+        self.assertEqual(record["reason"], "pinnacle_missing")
+        self.assertIsNone(record["ev_percent"])
+        self.assertIsNone(record["raw_implied_over_probability"])
+        self.assertIsNone(record["normalized_no_vig_over_probability"])
+        self.assertIsNotNone(record["goldbet_quote_id"])
 
 
 if __name__ == "__main__":
