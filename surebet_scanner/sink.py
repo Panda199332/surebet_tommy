@@ -60,6 +60,10 @@ class SurebetSink:
         # What the tips endpoint must refuse because the client cannot see it.
         self.gate = None
         self.stats = NULL_STATS
+        # The latest matched events, so the tips endpoint can recompute EV from
+        # the current Pinnacle and goldbet prices without changing a signal.
+        self.matches: tuple = ()
+        self.ev_max_age = None
         self._match_ids: set[str] = set()
         self._pending_keys: set[tuple] = set()
         self._compare_lines: dict[str, str] = {}
@@ -108,6 +112,7 @@ class SurebetSink:
         self.open_ids = current
         self.surebets = result.opened
         self.compares = result.compares
+        self.matches = tuple(matches)
 
     def _log_compares(self, compares: tuple) -> None:
         current = {item.id: _compare_text(item) for item in compares}
@@ -159,12 +164,20 @@ def _compare_text(item) -> str:
 
 
 def _extra_text(item) -> str:
-    """Structure and middle details, empty for a plain same-line surebet."""
+    """Structure, middle and shadow EV details, empty for a plain surebet."""
     parts = []
     if item.structure:
         parts.append(f"structure={item.structure}")
     if item.middle_size:
         parts.append(f"middle={float(item.middle):.4f} size={item.middle_size}")
+    ev = getattr(item, "ev", None)
+    if ev is not None:
+        if ev.ev_percent is None:
+            parts.append(f"ev=- status={ev.status} reason={ev.reason}")
+        else:
+            parts.append(
+                f"ev={float(ev.ev_percent):+.2f}% status={ev.status} basis={ev.ev_basis or '-'}"
+            )
     return (" " + " ".join(parts)) if parts else ""
 
 

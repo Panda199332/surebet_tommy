@@ -11,6 +11,7 @@ from . import markets
 from .board import QuoteBoard
 from .config import Settings
 from .engine import SurebetEngine
+from .ev import annotate
 from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
 from .alias_ai import AliasResolver
@@ -70,6 +71,7 @@ class Scanner:
                 mark(wanted)
         listed = self._allowed_matches(matches)
         result = self.engine.update(listed, now, getattr(self.sink, "specs", ()))
+        result = annotate(result, listed, now, self.settings.max_leg_age)
         computed = clock()
         self._log_quarter_moneyline(quotes, matches, result)
         self._log_line_ladder(listed)
@@ -382,6 +384,7 @@ def build(settings: Settings) -> Scanner:
     sink = SurebetSink()
     sink.gate = tip_gate(settings, pinnacle_source)
     sink.aliases = matcher.aliases
+    sink.ev_max_age = settings.max_leg_age
     scanner = Scanner(settings, sources, matcher, SurebetEngine(settings), sink, resolver=resolver)
     for source in sources:
         start = getattr(source, "start", None)
