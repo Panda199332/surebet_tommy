@@ -9,7 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from .ev import EvResult
 
 
 SPORTS = ("Soccer", "Basketball", "Tennis")
@@ -190,6 +193,9 @@ class Surebet:
     middle: Decimal = Decimal(0)
     middle_size: Decimal = Decimal(0)
     structure: str = ""
+    # Shadow-mode validation of the goldbet leg against Pinnacle. It never
+    # changes whether the signal opens; it only says what the price is worth.
+    ev: Optional["EvResult"] = None
 
 
 @dataclass(frozen=True)

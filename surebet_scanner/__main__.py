@@ -8,6 +8,8 @@ import time
 
 from .config import Settings, load_env_file
 from .diag import DropStats, attach_drop_log, attach_funnel_log
+from .ev_audit import attach_ev_audit
+from .middle_audit import attach_middle_audit
 from .scanner import build
 from .sink import attach_match_log
 from .web import start_live_page
@@ -25,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
     attach_match_log()
     attach_drop_log()
     attach_funnel_log()
+    attach_ev_audit()
+    attach_middle_audit()
     settings = Settings.from_env()
     updates = {}
     if args.goldbet:

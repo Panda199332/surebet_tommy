@@ -16,6 +16,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from .diag import NULL_STATS
+from .middle_audit import log_middle_audit
 from .models import (
     AWAY,
     DOUBLE_CHANCE,
@@ -197,8 +198,27 @@ def _handicap_view(
     line = f"{line_token(lower)}-{line_token(upper)}"
     identity = f"{event.id}|{period}|{market}|{line}"
     legs = (_leg(home, implied), _leg(away, implied))
-    views.append(
-        _surebet(event, identity, period, market, line, legs, profit, now, flags, middle, size)
+    item = _surebet(event, identity, period, market, line, legs, profit, now, flags, middle, size)
+    views.append(item)
+    reason = None
+    if profit <= 0:
+        reason = "not_profitable"
+    elif profit < settings.min_profit:
+        reason = "below_min_profit"
+    log_middle_audit(
+        item,
+        event,
+        home,
+        away,
+        lower,
+        upper,
+        profit,
+        middle,
+        size,
+        now,
+        source="scanner",
+        reason=reason,
+        market_kind="handicap",
     )
     if profit <= 0:
         stats.count("scan", "not_profitable", event.sport, period, market, identity)
@@ -220,12 +240,57 @@ def collect_handicap_middles(event, now, flags, settings, opened, found, views, 
         if quote.market not in _HANDICAP_MARKETS or quote.line is None:
             continue
         if quote.side not in {HOME, AWAY}:
+            log_middle_audit(
+                None,
+                event,
+                quote,
+                None,
+                _away_line(quote.line),
+                None,
+                None,
+                None,
+                None,
+                now,
+                source="scanner",
+                reason="handicap_side_mismatch",
+                market_kind="handicap",
+            )
             continue
         if now - quote.received_at > settings.max_leg_age:
             stats.count("scan", "leg_too_old", event.sport, quote.period, quote.market, event.id)
+            log_middle_audit(
+                None,
+                event,
+                quote,
+                None,
+                _away_line(quote.line),
+                None,
+                None,
+                None,
+                None,
+                now,
+                source="scanner",
+                reason="leg_too_old",
+                market_kind="handicap",
+            )
             continue
         if not _is_single_line(quote.line):
             stats.count("scan", "quarter_line_unsupported", event.sport, quote.period, quote.market, event.id)
+            log_middle_audit(
+                None,
+                event,
+                quote,
+                None,
+                _away_line(quote.line),
+                None,
+                None,
+                None,
+                None,
+                now,
+                source="scanner",
+                reason="quarter_line_unsupported",
+                market_kind="handicap",
+            )
             continue
         sides = grouped.setdefault((quote.period, quote.market), {})
         sides.setdefault(quote.side, {}).setdefault(quote.line, []).append(quote)
@@ -375,6 +440,7 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
     reach = int(max(abs(first.line or 0), abs(second.line or 0))) + 3
     nets = []
     both = []
+    both_margins = []
     pushed = False
     for margin in range(-reach, reach + 1):
         wins = (_cross_wins(first, margin), _cross_wins(second, margin))
@@ -398,6 +464,7 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
         nets.append(paid - _ONE)
         if all(wins):
             both.append(paid - _ONE)
+            both_margins.append(margin)
         if any(refunds):
             pushed = True
     profit = min(nets)
@@ -407,8 +474,57 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
     line = f"{_cross_name(first)} + {_cross_name(second)}"
     identity = f"{event.id}|{period}|{CROSS_MARKET}|{line}"
     legs = (_cross_leg(first, implied), _cross_leg(second, implied))
-    views.append(
-        _cross_surebet(event, identity, period, line, legs, profit, now, flags, middle, size, structure)
+    item = _cross_surebet(event, identity, period, line, legs, profit, now, flags, middle, size, structure)
+    views.append(item)
+    reason = None
+    if profit <= 0:
+        reason = "not_profitable"
+    elif profit < settings.min_profit:
+        reason = "below_min_profit"
+    elif not DNB_VERIFIED and any(quote.market == DRAW_NO_BET for quote in chosen):
+        reason = "dnb_unverified"
+    settlement = {
+        "conditions": {
+            "first": {
+                "market": first.market,
+                "side": first.side,
+                "line": _cross_token(first),
+            },
+            "second": {
+                "market": second.market,
+                "side": second.side,
+                "line": _cross_token(second),
+            },
+        },
+        "win_conditions": [],
+        "loss_conditions": [],
+        "push_conditions": [],
+        "quarter_line_split": False,
+        "quarter_line_split_conditions": None,
+        "simultaneous_hit_exists": bool(both_margins),
+        "simultaneous_hit_low": min(both_margins) if both_margins else None,
+        "simultaneous_hit_high": max(both_margins) if both_margins else None,
+        "middle_verdict": (
+            "middle" if both_margins and middle > 0 else "surebet" if profit > 0 else "not_profitable"
+        ),
+        "rejection_reason": reason,
+    }
+    log_middle_audit(
+        item,
+        event,
+        first,
+        second,
+        None,
+        None,
+        profit,
+        middle,
+        size,
+        now,
+        source="scanner",
+        reason=reason,
+        market_kind="cross",
+        structure=structure,
+        settlement=settlement,
     )
     if profit <= 0:
         stats.count("scan", "not_profitable", event.sport, period, CROSS_MARKET, identity)

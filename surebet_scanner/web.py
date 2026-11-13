@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from .ev import DEFAULT_MAX_AGE, refresh_ev
 from .models import AWAY, EUROPEAN_HANDICAP, GAME_SPREAD, SET_SPREAD, SPREAD, Surebet
 from .page_filter import TipGate, keep_any, parse_filter_specs, reject_reason
 
@@ -35,12 +36,17 @@ def tips(
     now: datetime | None = None,
     stats=None,
     gate: TipGate | None = None,
+    matches: tuple | None = None,
+    max_age=None,
 ) -> dict:
     """The tips a filter would send, minus what the client could not safely bet.
 
     The filter decides what the page asked for. The gate then removes the tips
     whose reference leg is stale, whose socket went quiet, or whose goldbet
-    selection is incomplete: the client verifies none of those itself.
+    selection is incomplete: the client verifies none of those itself. The EV
+    is recomputed from the current quotes for information only; it never holds
+    a tip back and never filters a signal. Without a matched event the EV says
+    the event is unavailable instead of repeating an older result.
     """
     moment = now or datetime.now(timezone.utc)
     allowed = tuple(item for item in surebets if keep_any(item, specs, moment))
@@ -60,7 +66,18 @@ def tips(
                 stats.item("tips", reason, item, False, "tips")
     if stats is not None and stats.enabled:
         _count_tip_drops(surebets, allowed, specs, moment, stats)
-    return snapshot(kept, (), moment)
+    ev_lookup = None
+    if matches is not None:
+        window = max_age or DEFAULT_MAX_AGE
+        ev_lookup = lambda item: refresh_ev(
+            item,
+            matches,
+            moment,
+            window,
+            source="api_tips",
+            tip_gate=gate.reason(item, moment) if gate is not None else None,
+        )
+    return snapshot(kept, (), moment, ev_lookup)
 
 
 def tip_status(
@@ -69,18 +86,38 @@ def tip_status(
     odds: str = "",
     now: datetime | None = None,
     gate: TipGate | None = None,
+    matches: tuple | None = None,
+    max_age=None,
 ) -> dict:
     """Whether the client may still bet this tip, asked right before it bets.
 
     The queue can be older than the feed, and the client re-reads only the goldbet
     price, so this is the last chance to withdraw a surebet that has closed or
     whose reference price has moved. The odds are compared the way the client
-    compares them: rounded to two decimals, ties to even.
+    compares them: rounded to two decimals, ties to even. The EV is recomputed
+    from the current quotes and added as information only; when the event is
+    gone it says so instead of repeating an older result.
     """
     moment = now or datetime.now(timezone.utc)
     item = next((row for row in surebets if row.id == tip_id), None)
     if item is None:
         return {"valid": False, "reason": "not_open"}
+    response = _tip_check(item, odds, moment, gate)
+    if matches is not None:
+        gate_reason = gate.reason(item, moment) if gate is not None else None
+        ev = refresh_ev(
+            item,
+            matches,
+            moment,
+            max_age or DEFAULT_MAX_AGE,
+            source="api_tip",
+            tip_gate=gate_reason,
+        )
+        response["ev"] = ev.as_dict()
+    return response
+
+
+def _tip_check(item: Surebet, odds: str, moment: datetime, gate: TipGate | None) -> dict:
     if gate is not None:
         reason = gate.reason(item, moment)
         if reason is not None:
@@ -120,17 +157,28 @@ def _count_tip_drops(surebets: tuple, kept: tuple, specs: list, now: datetime, s
         stats.item("tips", "+".join(sorted(set(reasons))), item, False, "tips")
 
 
-def snapshot(surebets: tuple, compares: tuple = (), now: datetime | None = None) -> dict:
+def snapshot(
+    surebets: tuple,
+    compares: tuple = (),
+    now: datetime | None = None,
+    ev_lookup=None,
+) -> dict:
     moment = now or datetime.now(timezone.utc)
     return {
         "now": moment.isoformat(),
-        "surebets": [_item(item) for item in surebets],
-        "compares": [_item(item) for item in compares],
+        "surebets": [_item(item, _ev_for(item, ev_lookup)) for item in surebets],
+        "compares": [_item(item, _ev_for(item, ev_lookup)) for item in compares],
     }
 
 
-def _item(item: Surebet) -> dict:
-    return {
+def _ev_for(item: Surebet, ev_lookup):
+    if ev_lookup is None:
+        return getattr(item, "ev", None)
+    return ev_lookup(item)
+
+
+def _item(item: Surebet, ev=None) -> dict:
+    row = {
         "id": item.id,
         "sport": item.sport,
         "league": item.league,
@@ -147,6 +195,9 @@ def _item(item: Surebet) -> dict:
         "structure": item.structure,
         "legs": [_leg(item, leg) for leg in item.legs],
     }
+    if ev is not None:
+        row["ev"] = ev.as_dict()
+    return row
 
 
 def _leg(item: Surebet, leg) -> dict:
@@ -386,6 +437,8 @@ def _handler(sink):
                         None,
                         getattr(sink, "stats", None),
                         getattr(sink, "gate", None),
+                        getattr(sink, "matches", ()),
+                        getattr(sink, "ev_max_age", None),
                     ),
                     ensure_ascii=False,
                 ).encode("utf-8")
@@ -400,6 +453,8 @@ def _handler(sink):
                         (query.get("odds") or [""])[0],
                         None,
                         getattr(sink, "gate", None),
+                        getattr(sink, "matches", ()),
+                        getattr(sink, "ev_max_age", None),
                     ),
                     ensure_ascii=False,
                 ).encode("utf-8")
