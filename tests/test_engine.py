@@ -829,7 +829,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result.compares, ())
 
     def test_middle_accepts_integer_lines_and_the_push_refunds(self):
-        result = SurebetEngine(Settings()).update(
+        result = SurebetEngine(Settings(max_middle_gap=None)).update(
             [
                 event(
                     [
@@ -895,6 +895,51 @@ class EngineTests(unittest.TestCase):
             )
             self.assertEqual(result.opened, (), msg=f"{lower} {upper}")
             self.assertEqual(result.compares, (), msg=f"{lower} {upper}")
+
+    def test_middle_gap_is_at_most_one_against_pinnacle(self):
+        cases = [
+            (False, Decimal("2.5"), Decimal("3.5"), True),
+            (False, Decimal("2.5"), Decimal("4.5"), False),
+            (True, Decimal("2.5"), Decimal("3.5"), True),
+            (True, Decimal("2.5"), Decimal("4.5"), False),
+        ]
+        for gold_over, over_line, under_line, opens in cases:
+            gold = "goldbet" if gold_over else "pinnacle"
+            pinnacle = "pinnacle" if gold_over else "goldbet"
+            result = SurebetEngine(Settings()).update(
+                [
+                    event(
+                        [
+                            q(
+                                book=gold,
+                                market="Total",
+                                line=over_line,
+                                side=OVER,
+                                odds=Decimal("2.10"),
+                                source_event_id="1" if gold == "goldbet" else "2",
+                            ),
+                            q(
+                                book=pinnacle,
+                                market="Total",
+                                line=under_line,
+                                side=UNDER,
+                                odds=Decimal("2.10"),
+                                source_event_id="2" if pinnacle == "pinnacle" else "1",
+                            ),
+                        ]
+                    )
+                ],
+                NOW,
+            )
+            self.assertEqual(
+                len(result.opened),
+                1 if opens else 0,
+                msg=f"{gold} over {over_line} / {pinnacle} under {under_line}",
+            )
+            if opens:
+                self.assertEqual(result.opened[0].middle_size, Decimal("1"))
+            else:
+                self.assertEqual(result.compares, ())
 
     def test_same_whole_line_opens_with_push_structure(self):
         rows = [

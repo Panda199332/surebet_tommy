@@ -197,6 +197,24 @@ def _handicap_view(
     size = upper - lower
     line = f"{line_token(lower)}-{line_token(upper)}"
     identity = f"{event.id}|{period}|{market}|{line}"
+    if settings.max_middle_gap is not None and size > settings.max_middle_gap:
+        stats.count("scan", "middle_gap_too_large", event.sport, period, market, identity)
+        log_middle_audit(
+            None,
+            event,
+            home,
+            away,
+            lower,
+            upper,
+            profit,
+            middle,
+            size,
+            now,
+            source="scanner",
+            reason="middle_gap_too_large",
+            market_kind="handicap",
+        )
+        return
     legs = (_leg(home, implied), _leg(away, implied))
     item = _surebet(event, identity, period, market, line, legs, profit, now, flags, middle, size)
     views.append(item)

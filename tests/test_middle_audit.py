@@ -183,7 +183,7 @@ class NormalMiddleTests(AuditBase):
                 q(book="pinnacle", side=OVER, line=over_line, source_event_id="2", odds=D("2.1")),
                 q(line=under_line, side=UNDER, odds=D("2.1")),
             ]
-            SurebetEngine(Settings()).update([event(quotes)], NOW)
+            SurebetEngine(Settings(max_middle_gap=None)).update([event(quotes)], NOW)
             record = self.one()
             self.assertEqual(record["middle_gap"], gap, msg=f"{over_line}-{under_line}")
             self.assertEqual(record["settlement"]["simultaneous_hit_low"], low)
@@ -194,7 +194,9 @@ class NormalMiddleTests(AuditBase):
             q(book="pinnacle", sport="Basketball", market=SPREAD, line=D("-12.5"), side=HOME, source_event_id="2"),
             q(sport="Basketball", market=SPREAD, line=D("-14.5"), side=AWAY),
         ]
-        SurebetEngine(Settings()).update([event(quotes, sport="Basketball")], NOW)
+        SurebetEngine(Settings(max_middle_gap=None)).update(
+            [event(quotes, sport="Basketball")], NOW
+        )
 
         record = self.one()
         self.assert_complete(record)
@@ -218,7 +220,7 @@ class NormalMiddleTests(AuditBase):
             q(book="pinnacle", side=OVER, line=D("2"), source_event_id="2", odds=D("2.1")),
             q(line=D("4"), side=UNDER, odds=D("2.1")),
         ]
-        SurebetEngine(Settings()).update([event(quotes)], NOW)
+        SurebetEngine(Settings(max_middle_gap=None)).update([event(quotes)], NOW)
 
         record = self.one()
         self.assertEqual(record["settlement"]["conditions"]["over"]["push"], "result == 2")
@@ -228,6 +230,18 @@ class NormalMiddleTests(AuditBase):
         self.assertTrue(record["settlement"]["simultaneous_hit_exists"])
         self.assertEqual(record["settlement"]["simultaneous_hit_low"], 3)
         self.assertEqual(record["settlement"]["simultaneous_hit_high"], 3)
+
+    def test_gap_above_the_limit_is_rejected_and_logged(self):
+        quotes = [
+            q(book="pinnacle", side=OVER, line=D("2.5"), source_event_id="2", odds=D("2.1")),
+            q(line=D("4.5"), side=UNDER, odds=D("2.1")),
+        ]
+        result = SurebetEngine(Settings()).update([event(quotes)], NOW)
+        self.assertEqual(result.opened, ())
+        self.assertEqual(result.compares, ())
+        record = self.one()
+        self.assertEqual(record["settlement"]["rejection_reason"], "middle_gap_too_large")
+        self.assertEqual(record["middle_gap"], "2.0")
 
     def test_quarter_line_split_settlement(self):
         quotes = [

@@ -35,7 +35,7 @@ def q(**kwargs) -> Quote:
     return Quote(**base)
 
 
-def run(quotes, sport="Soccer"):
+def run(quotes, sport="Soccer", settings=None):
     books = []
     for quote in quotes:
         if quote.book not in books:
@@ -49,7 +49,7 @@ def run(quotes, sport="Soccer"):
         quotes=quotes,
         scores={book: "0-0" for book in books},
     )
-    return SurebetEngine(Settings()).update([matched], NOW)
+    return SurebetEngine(settings or Settings()).update([matched], NOW)
 
 
 def over(**kwargs):
@@ -76,7 +76,10 @@ class TotalMiddleTests(unittest.TestCase):
     def test_whole_lines_report_the_band_and_keep_the_outer_profit(self):
         # Over 2 and Under 4 at 2.1: a push pays the stake back and the other leg pays 1.05,
         # so a push case nets 0.5 + 1.05 - 1 = 0.55, above the 0.05 outer profit.
-        result = run([over(odds=D("2.1"), line=D("2")), q(odds=D("2.1"), line=D("4"))])
+        result = run(
+            [over(odds=D("2.1"), line=D("2")), q(odds=D("2.1"), line=D("4"))],
+            settings=Settings(max_middle_gap=None),
+        )
         self.assertEqual(len(result.opened), 1)
         item = result.opened[0]
         self.assertEqual(item.line, "2-4")

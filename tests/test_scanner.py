@@ -1492,6 +1492,19 @@ class TipGateSettingTests(unittest.TestCase):
         self.assertEqual(settings.pinnacle_ws_max_silence, timedelta(seconds=20))
         self.assertEqual(settings.pinnacle_protect, timedelta(seconds=3))
 
+    def test_the_middle_gap_is_read_from_the_environment(self):
+        self.assertEqual(self.from_env().max_middle_gap, Decimal("1"))
+        self.assertEqual(
+            self.from_env(SUREBET_MAX_MIDDLE_GAP="1.5").max_middle_gap, Decimal("1.5")
+        )
+        self.assertIsNone(self.from_env(SUREBET_MAX_MIDDLE_GAP="off").max_middle_gap)
+        self.assertEqual(
+            self.from_env(SUREBET_MAX_MIDDLE_GAP="-2").max_middle_gap, Decimal("0")
+        )
+        self.assertEqual(
+            self.from_env(SUREBET_MAX_MIDDLE_GAP="soon").max_middle_gap, Decimal("1")
+        )
+
     def test_the_switch_leaves_only_the_goldbet_check_on(self):
         from surebet_scanner.scanner import tip_gate
 

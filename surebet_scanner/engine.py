@@ -541,6 +541,24 @@ def _middle_view(
     size = upper - lower
     line = f"{line_token(lower)}-{line_token(upper)}"
     identity = f"{event.id}|{period}|{market}|{line}"
+    if settings.max_middle_gap is not None and size > settings.max_middle_gap:
+        stats.count("scan", "middle_gap_too_large", event.sport, period, market, identity)
+        log_middle_audit(
+            None,
+            event,
+            chosen[0],
+            chosen[1],
+            lower,
+            upper,
+            profit,
+            middle,
+            size,
+            now,
+            source="scanner",
+            reason="middle_gap_too_large",
+            market_kind="total",
+        )
+        return
     legs = (_middle_leg(chosen[0], implied), _middle_leg(chosen[1], implied))
     item = _middle_surebet(event, identity, period, market, line, legs, profit, now, flags, middle, size)
     views.append(item)

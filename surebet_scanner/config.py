@@ -6,7 +6,7 @@ import logging
 import os
 from dataclasses import dataclass, replace
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 logger = logging.getLogger("surebet")
@@ -91,6 +91,7 @@ def _seconds(settings: "Settings", env: str, field: str, low: float, high: float
 class Settings:
     books: tuple[str, ...] = ("goldbet", "pinnacle")
     min_profit: Decimal = Decimal("0.005")
+    max_middle_gap: Decimal | None = Decimal("1")
     max_leg_age: timedelta = timedelta(seconds=10)
     require_score: bool = True
     pinnacle_rps: float = 20
@@ -151,6 +152,18 @@ class Settings:
         settings = _seconds(settings, "SUREBET_PINNACLE_PROTECT", "pinnacle_protect", 0.0, 60.0)
         if os.environ.get("SUREBET_MIN_PROFIT"):
             settings = replace(settings, min_profit=Decimal(os.environ["SUREBET_MIN_PROFIT"]))
+        raw_gap = os.environ.get("SUREBET_MAX_MIDDLE_GAP")
+        if raw_gap is not None:
+            text = raw_gap.strip().casefold()
+            if text in {"", "none", "off", "unlimited"}:
+                settings = replace(settings, max_middle_gap=None)
+            else:
+                try:
+                    gap = Decimal(text.replace(",", "."))
+                except InvalidOperation:
+                    pass
+                else:
+                    settings = replace(settings, max_middle_gap=max(Decimal(0), gap))
         if os.environ.get("SUREBET_MAX_LEG_AGE"):
             settings = replace(
                 settings,

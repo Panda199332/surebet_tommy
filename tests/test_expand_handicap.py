@@ -52,7 +52,7 @@ def event(quotes, scores=None):
 
 class HandicapMiddleTests(unittest.TestCase):
     def test_handicap_middle_opens_with_the_home_and_away_lines(self):
-        result = SurebetEngine(Settings()).update(
+        result = SurebetEngine(Settings(max_middle_gap=None)).update(
             [
                 event(
                     [
@@ -86,6 +86,37 @@ class HandicapMiddleTests(unittest.TestCase):
         self.assertEqual([leg.line for leg in middle.legs], ["-12.5", "14.5"])
         self.assertAlmostEqual(float(sum(leg.stake for leg in middle.legs)), 1.0, places=9)
         self.assertEqual(result.compares[0].kind, "middle")
+
+    def test_handicap_middle_gap_is_at_most_one_against_pinnacle(self):
+        cases = [
+            (Decimal("-12.5"), Decimal("-13.5"), True),
+            (Decimal("-12.5"), Decimal("-14.5"), False),
+        ]
+        for home_line, away_line, opens in cases:
+            result = SurebetEngine(Settings()).update(
+                [
+                    event(
+                        [
+                            q(
+                                book="pinnacle",
+                                line=home_line,
+                                side=HOME,
+                                odds=Decimal("2.10"),
+                                source_event_id="2",
+                            ),
+                            q(book="goldbet", line=away_line, side=AWAY, odds=Decimal("2.10")),
+                        ]
+                    )
+                ],
+                NOW,
+            )
+            self.assertEqual(
+                len(result.opened), 1 if opens else 0, msg=f"{home_line} {away_line}"
+            )
+            if opens:
+                self.assertEqual(result.opened[0].middle_size, Decimal("1"))
+            else:
+                self.assertEqual(result.compares, ())
 
     def test_handicap_middle_requires_the_away_line_above_the_home_line(self):
         for home_line, away_line in (
@@ -165,7 +196,7 @@ class HandicapMiddleTests(unittest.TestCase):
         self.assertEqual(result.compares, ())
 
     def test_handicap_middle_accepts_integer_lines_and_the_push_refunds(self):
-        result = SurebetEngine(Settings()).update(
+        result = SurebetEngine(Settings(max_middle_gap=None)).update(
             [
                 event(
                     [
@@ -216,7 +247,7 @@ class HandicapMiddleTests(unittest.TestCase):
         self.assertFalse(parsed.stale)
         quotes = list(parsed.quotes)
         quotes.append(q(line=Decimal("-14.5"), side=AWAY, odds=Decimal("2.10")))
-        result = SurebetEngine(Settings()).update([event(quotes)], NOW)
+        result = SurebetEngine(Settings(max_middle_gap=None)).update([event(quotes)], NOW)
         self.assertEqual(len(result.opened), 1)
         middle = result.opened[0]
         self.assertEqual(middle.kind, "middle")
