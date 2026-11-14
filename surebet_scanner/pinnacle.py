@@ -1003,6 +1003,8 @@ class PinnacleSource:
         self.sports = sports
         self.target_rps = _cap_rps(rps)
         self.refresh_interval = _cap_refresh(refresh_interval)
+        self._rate_lock = threading.Lock()
+        self._next_request_at = 0.0
         self.protect = protect
         self.feed_stale = False
         self.last_message_at: datetime | None = None
@@ -1111,6 +1113,7 @@ class PinnacleSource:
             return
         for sport in self.sports:
             try:
+                self._wait_turn()
                 payload = self.api.markets(SPORT_IDS[sport])
             except RateLimit:
                 logger.warning("pinnacle 429 %s", sport)
@@ -1162,8 +1165,22 @@ class PinnacleSource:
         results = list(self._pool.map(self._fetch, sports))
         return [(sport, *result) for sport, result in zip(sports, results)]
 
+    def _wait_turn(self) -> None:
+        """Keeps the REST requests inside the configured rate, across threads."""
+        if self.target_rps <= 0:
+            return
+        interval = 1.0 / self.target_rps
+        with self._rate_lock:
+            now = time.monotonic()
+            wait = self._next_request_at - now
+            if wait > 0:
+                time.sleep(wait)
+                now = time.monotonic()
+            self._next_request_at = max(now, self._next_request_at) + interval
+
     def _fetch(self, sport: str) -> tuple[str, list]:
         try:
+            self._wait_turn()
             payload = self.api.markets(SPORT_IDS[sport], log=False)
         except RateLimit:
             logger.warning("pinnacle 429 refresh %s", sport)

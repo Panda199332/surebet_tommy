@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from surebet_scanner.match import AliasBook, EventMatcher, orient
-from surebet_scanner.names import player_score, tokens
+from surebet_scanner.names import player_score, scores_compatible, tokens
 from surebet_scanner.models import (
     AWAY_TOTAL,
     DOUBLE_CHANCE,
@@ -20,7 +20,7 @@ from surebet_scanner.models import (
     X_TWO,
     Quote,
 )
-from surebet_scanner.names import player_score, tokens
+from surebet_scanner.names import player_score, scores_compatible, tokens
 
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
 
@@ -101,7 +101,7 @@ class MatchTests(unittest.TestCase):
         blocked = matcher.match(
             [
                 q(score="1-0"),
-                q(book="pinnacle", source_event_id="8", score="2-0"),
+                q(book="pinnacle", source_event_id="8", score="4-0"),
             ]
         )
         self.assertEqual(blocked, [])
@@ -396,12 +396,18 @@ class LooseNameTests(unittest.TestCase):
         self.assertLess(player_score(tokens("Real Madrid"), tokens("Real Sociedad")), 0.82)
         self.assertLess(player_score(tokens("Los Angeles Lakers"), tokens("Los Angeles Clippers")), 0.82)
 
+    def test_scores_with_one_side_equal_and_the_other_close_are_compatible(self):
+        self.assertTrue(scores_compatible("20-18", "21-18", False))
+        self.assertTrue(scores_compatible("20-18", "20-19", False))
+        self.assertFalse(scores_compatible("20-18", "21-19", False))
+        self.assertFalse(scores_compatible("20-18", "23-18", False))
+
     def test_a_score_that_differs_blocks_the_pair(self):
         matcher = EventMatcher()
         linked = matcher.match(
             [
                 q(score="20-18"),
-                q(book="pinnacle", source_event_id="8", score="22-18"),
+                q(book="pinnacle", source_event_id="8", score="21-19"),
             ]
         )
         self.assertEqual(linked, [])

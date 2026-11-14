@@ -54,8 +54,8 @@ class SurebetSink:
         self.open_ids: set[str] = set()
         self.surebets: tuple = ()
         self.compares: tuple = ()
-        # Enabled page filters. Empty until the page sends them, so without a
-        # filter nothing is built and nothing is shown.
+        # Enabled page filters. Empty until the page sends them; the scanner
+        # still builds every surebet, and the filter only narrows the tips.
         self.specs: tuple = ()
         # What the tips endpoint must refuse because the client cannot see it.
         self.gate = None

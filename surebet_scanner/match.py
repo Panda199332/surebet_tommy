@@ -12,7 +12,14 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .models import AWAY_TOTAL, EUROPEAN_HANDICAP, GAME_SPREAD, HOME_TOTAL, SET_SPREAD, SPREAD, Quote
-from .names import clash, player_score, scores_agree, swap_score_text, tokens
+from .names import (
+    clash,
+    player_score,
+    scores_agree,
+    scores_compatible,
+    swap_score_text,
+    tokens,
+)
 
 logger = logging.getLogger("surebet")
 
@@ -557,7 +564,8 @@ def explain_pair(left: RawEvent, right: RawEvent, aliases: AliasBook) -> tuple[f
     flipped = swapped > direct
     home, away = (swapped_home, swapped_away) if flipped else (direct_home, direct_away)
     best = _combine(home, away)
-    agree = scores_agree(left.score, right.score, flipped)
+    exact = scores_agree(left.score, right.score, flipped)
+    agree = exact or scores_compatible(left.score, right.score, flipped)
     if marker_clash(left, right, flipped, aliases):
         return 0.0, flipped, agree
     if agree and best >= REVIEW:

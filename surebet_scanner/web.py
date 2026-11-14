@@ -38,18 +38,26 @@ def tips(
     gate: TipGate | None = None,
     matches: tuple | None = None,
     max_age=None,
+    gate_only: bool = False,
 ) -> dict:
     """The tips a filter would send, minus what the client could not safely bet.
 
-    The filter decides what the page asked for. The gate then removes the tips
+    The filter decides what the client asked for. The gate then removes the tips
     whose reference leg is stale, whose socket went quiet, or whose goldbet
     selection is incomplete: the client verifies none of those itself. The EV
     is recomputed from the current quotes for information only; it never holds
     a tip back and never filters a signal. Without a matched event the EV says
     the event is unavailable instead of repeating an older result.
+
+    With `gate_only` the filter is skipped and every opened surebet that the
+    gate would allow is returned. The page uses that view to show the prices it
+    could actually send, even before a filter is switched on.
     """
     moment = now or datetime.now(timezone.utc)
-    allowed = tuple(item for item in surebets if keep_any(item, specs, moment))
+    if gate_only:
+        allowed = tuple(surebets)
+    else:
+        allowed = tuple(item for item in surebets if keep_any(item, specs, moment))
     kept = allowed
     if gate is not None:
         held: list[tuple[str, object]] = []
@@ -428,6 +436,13 @@ def _handler(sink):
                 self._send(200, "application/json; charset=utf-8", body)
                 return
             if path == "/api/tips":
+                query = parse_qs(urlparse(self.path).query)
+                gate_only = (query.get("gate_only") or ["0"])[0].strip().casefold() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }
                 with lock:
                     current = list(specs)
                 body = json.dumps(
@@ -437,8 +452,9 @@ def _handler(sink):
                         None,
                         getattr(sink, "stats", None),
                         getattr(sink, "gate", None),
-                        getattr(sink, "matches", ()),
+                        None if gate_only else getattr(sink, "matches", ()),
                         getattr(sink, "ev_max_age", None),
+                        gate_only=gate_only,
                     ),
                     ensure_ascii=False,
                 ).encode("utf-8")

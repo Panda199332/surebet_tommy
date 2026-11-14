@@ -903,7 +903,7 @@ class ConfigTests(unittest.TestCase):
 
 
 class LoopTests(unittest.TestCase):
-    def test_a_scanner_without_a_filter_never_opens_a_surebet(self):
+    def test_a_scanner_without_a_filter_still_opens_a_surebet(self):
         def gold(_now):
             return "ok", [q(side="Over", odds=Decimal("2.10"))]
 
@@ -913,9 +913,8 @@ class LoopTests(unittest.TestCase):
         scan = scanner_with(gold, pinn, lambda: NOW)
         scan.sink.specs = ()
         result = scan.run_once()
-        self.assertEqual(result.opened, ())
-        self.assertEqual(result.compares, ())
-        self.assertEqual(scan.sink.surebets, ())
+        self.assertEqual(len(result.opened), 1)
+        self.assertEqual(len(scan.sink.surebets), 1)
 
     def test_surebet_opens_and_closes(self):
         phase = {"n": 0}
@@ -1488,7 +1487,7 @@ class TipGateSettingTests(unittest.TestCase):
     def test_the_gate_settings_default_to_the_plan(self):
         settings = self.from_env()
         self.assertTrue(settings.pinnacle_confirm)
-        self.assertEqual(settings.pinnacle_leg_max_age, timedelta(seconds=6))
+        self.assertEqual(settings.pinnacle_leg_max_age, timedelta(seconds=10))
         self.assertEqual(settings.pinnacle_ws_max_silence, timedelta(seconds=20))
         self.assertEqual(settings.pinnacle_protect, timedelta(seconds=3))
 
@@ -1512,7 +1511,7 @@ class TipGateSettingTests(unittest.TestCase):
         self.assertIsNone(off.max_age)
         self.assertIsNone(off.ws_max_silence)
         on = tip_gate(Settings(), None)
-        self.assertEqual(on.max_age, timedelta(seconds=6))
+        self.assertEqual(on.max_age, timedelta(seconds=10))
         self.assertEqual(on.ws_max_silence, 20.0)
 
 

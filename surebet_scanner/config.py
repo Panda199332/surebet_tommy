@@ -107,9 +107,9 @@ class Settings:
     alias_path: str = "data/aliases.json"
     # The background resolver learns the team names the score cannot link. It only
     # reads the key from the environment, never asks twice about one pair, and stays
-    # in a dry run until it is switched on, so an unset key changes nothing.
+    # idle without a key. SUREBET_LLM_DRYRUN=1 keeps it logging only.
     llm_enabled: bool = True
-    llm_dry_run: bool = True
+    llm_dry_run: bool = False
     llm_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_timeout: float = 15.0
@@ -118,7 +118,7 @@ class Settings:
     # reference leg it never sees: how old it may be, how quiet the socket may get,
     # and how long a snapshot may not overwrite a fresher push.
     pinnacle_confirm: bool = True
-    pinnacle_leg_max_age: timedelta = timedelta(seconds=6)
+    pinnacle_leg_max_age: timedelta = timedelta(seconds=10)
     pinnacle_ws_max_silence: timedelta = timedelta(seconds=20)
     pinnacle_protect: timedelta = timedelta(seconds=3)
 
@@ -137,7 +137,7 @@ class Settings:
             ),
             alias_path=os.environ.get("SUREBET_ALIASES", "data/aliases.json"),
             llm_enabled=_flag("SUREBET_LLM_RESOLVE", True),
-            llm_dry_run=_flag("SUREBET_LLM_DRYRUN", True),
+            llm_dry_run=_flag("SUREBET_LLM_DRYRUN", False),
             llm_key=(
                 os.environ.get("OPENAI_API_KEY") or os.environ.get("SUREBET_OPENAI_KEY") or ""
             ).strip(),

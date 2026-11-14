@@ -70,7 +70,8 @@ class Scanner:
             if mark:
                 mark(wanted)
         listed = self._allowed_matches(matches)
-        result = self.engine.update(listed, now, getattr(self.sink, "specs", ()))
+        specs = getattr(self.sink, "specs", ())
+        result = self.engine.update(listed, now, specs or None)
         result = annotate(result, listed, now, self.settings.max_leg_age)
         computed = clock()
         self._log_quarter_moneyline(quotes, matches, result)

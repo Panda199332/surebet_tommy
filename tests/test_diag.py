@@ -232,14 +232,14 @@ class GatedTipDropTests(DropBase):
 
     def test_a_stale_tip_is_counted_and_held_back(self):
         stats = DropStats(window=0)
-        payload = tips((self.tip(),), [LiveFilter()], NOW, stats, TipGate())
+        payload = tips((self.tip(11.0),), [LiveFilter()], NOW, stats, TipGate())
         stats.flush()
         self.assertEqual(payload["surebets"], [])
         self.assertIn("scope=tips stage=tips reason=pinnacle_stale", self.text())
 
     def test_a_gated_tip_is_not_counted_as_a_kept_filter_result(self):
         stats = DropStats(window=0)
-        tips((self.tip(),), [LiveFilter()], NOW, stats, TipGate())
+        tips((self.tip(11.0),), [LiveFilter()], NOW, stats, TipGate())
         stats.flush()
         self.assertNotIn("reason=kept", self.text())
 

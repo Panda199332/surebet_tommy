@@ -321,7 +321,7 @@ class TipGateTests(unittest.TestCase):
         self.assertIsNone(TipGate().reason(gated_tip(), NOW))
 
     def test_a_stale_reference_leg_is_refused(self):
-        reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle"))), NOW)
+        reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle"))), NOW)
         self.assertEqual(reason, "pinnacle_stale")
 
     def test_a_stale_goldbet_leg_alone_is_not_refused(self):
@@ -329,11 +329,11 @@ class TipGateTests(unittest.TestCase):
         self.assertIsNone(TipGate().reason(gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle"))), NOW))
 
     def test_a_stale_reference_on_a_third_book_is_refused_too(self):
-        reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (9.0, "bet365"))), NOW)
+        reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (11.0, "bet365"))), NOW)
         self.assertEqual(reason, "pinnacle_stale")
 
     def test_a_leg_exactly_at_the_limit_is_still_sent(self):
-        self.assertIsNone(TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (4.0, "pinnacle"))), NOW))
+        self.assertIsNone(TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (10.0, "pinnacle"))), NOW))
 
     def test_a_quiet_socket_refuses_every_tip(self):
         gate = TipGate(ws_max_silence=20.0, silent_seconds=lambda now: 25.0)
@@ -363,7 +363,7 @@ class TipGateTests(unittest.TestCase):
 
 class GatedTipsTests(unittest.TestCase):
     def test_a_stale_tip_is_held_back(self):
-        stale = gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle")))
+        stale = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
         payload = tips((stale,), [LiveFilter()], NOW, None, TipGate())
         self.assertEqual(payload["surebets"], [])
 
@@ -372,8 +372,18 @@ class GatedTipsTests(unittest.TestCase):
         self.assertEqual(len(payload["surebets"]), 1)
 
     def test_without_a_gate_nothing_changes(self):
-        stale = gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle")))
+        stale = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
         self.assertEqual(len(tips((stale,), [LiveFilter()], NOW)["surebets"]), 1)
+
+    def test_gate_only_skips_the_filter_but_keeps_the_gate(self):
+        self.assertEqual(
+            len(tips((gated_tip(),), [], NOW, None, TipGate(), gate_only=True)["surebets"]),
+            1,
+        )
+        stale = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
+        self.assertEqual(
+            tips((stale,), [], NOW, None, TipGate(), gate_only=True)["surebets"], []
+        )
 
 
 class TipStatusTests(unittest.TestCase):
@@ -389,7 +399,7 @@ class TipStatusTests(unittest.TestCase):
         self.assertEqual(self.answer(tip_id="gone")["reason"], "not_open")
 
     def test_a_stale_reference_closes_the_tip(self):
-        stale = gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle")))
+        stale = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
         self.assertEqual(self.answer(rows=(stale,)), {"valid": False, "reason": "pinnacle_stale"})
 
     def test_a_moved_goldbet_price_closes_the_tip(self):

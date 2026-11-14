@@ -96,7 +96,7 @@ class TipGate:
     reference checks off and leaves only the completeness check.
     """
 
-    max_age: timedelta | None = timedelta(seconds=4)
+    max_age: timedelta | None = timedelta(seconds=10)
     ws_max_silence: float | None = 20.0
     silent_seconds: Callable[[datetime], float | None] | None = None
 

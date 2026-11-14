@@ -549,16 +549,15 @@ function marketLabel(item) {
 }
 
 function render(data) {
-  const source = Array.isArray(data.compares) ? data.compares : data.surebets;
-  const rows = source.filter(item => filters.some(filter => filter.enabled && keep(item, filter.spec, data.now)));
+  const source = Array.isArray(data.surebets) ? data.surebets : [];
+  const enabled = filters.filter(filter => filter.enabled);
+  const rows = enabled.length
+    ? source.filter(item => enabled.some(filter => keep(item, filter.spec, data.now)))
+    : source.slice();
   rows.sort((a, b) => Number(b.profit) - Number(a.profit));
-  status.textContent = rows.length + " matched";
-  if (!filters.some(filter => filter.enabled)) {
-    list.innerHTML = '<p class="empty">Switch on a filter to build surebets.</p>';
-    return;
-  }
+  status.textContent = rows.length + " tip-ready";
   if (!rows.length) {
-    list.innerHTML = '<p class="empty">No matched prices.</p>';
+    list.innerHTML = '<p class="empty">No tip-ready prices.</p>';
     return;
   }
   list.innerHTML = rows.map(item => {
@@ -653,8 +652,11 @@ const paintedLag = new Map();
 let latencyReady = false;
 
 function noteLatency(data) {
-  const source = Array.isArray(data.compares) ? data.compares : data.surebets;
-  const visible = source.filter(item => filters.some(filter => filter.enabled && keep(item, filter.spec, data.now)));
+  const source = Array.isArray(data.surebets) ? data.surebets : [];
+  const enabled = filters.filter(filter => filter.enabled);
+  const visible = enabled.length
+    ? source.filter(item => enabled.some(filter => keep(item, filter.spec, data.now)))
+    : source;
   const paintedAt = new Date().toISOString();
   const batch = [];
   const seen = new Set();
@@ -698,7 +700,7 @@ function noteLatency(data) {
 
 async function tick() {
   try {
-    const response = await fetch("/api/surebets");
+    const response = await fetch("/api/tips?gate_only=1");
     if (!response.ok) throw new Error(String(response.status));
     latest = await response.json();
     render(latest);
