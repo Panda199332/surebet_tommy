@@ -113,6 +113,40 @@ class IntegerTipGateTests(unittest.TestCase):
         self.assertFalse(status["valid"])
         self.assertEqual(status["reason"], "integer_line_blocked")
 
+    def test_tip_gate_holds_stale_goldbet_odds(self):
+        gate = TipGate(max_age=None, goldbet_max_age=timedelta(seconds=3), block_integer=False)
+        fresh = tip(line="2.5")
+        self.assertIsNone(gate.reason(fresh, NOW))
+        stale = tip(line="2.5")
+        stale = Surebet(
+            id=stale.id,
+            sport=stale.sport,
+            league=stale.league,
+            home=stale.home,
+            away=stale.away,
+            period=stale.period,
+            market=stale.market,
+            line=stale.line,
+            legs=(
+                Leg(
+                    book="goldbet",
+                    side=OVER,
+                    odds=Decimal("2.10"),
+                    stake=Decimal("0.5"),
+                    received_at=NOW - timedelta(seconds=5),
+                    source_event_id="1",
+                    home="Inter",
+                    away="Milan",
+                    goldbet=stale.legs[0].goldbet,
+                ),
+                stale.legs[1],
+            ),
+            profit=stale.profit,
+            detected_at=stale.detected_at,
+            flags=(),
+        )
+        self.assertEqual(gate.reason(stale, NOW), "goldbet_stale")
+
 
 class ClvBookTests(unittest.TestCase):
     def setUp(self):

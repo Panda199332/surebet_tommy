@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import markets
 from .board import QuoteBoard
@@ -501,15 +501,18 @@ def tip_gate(settings: Settings, pinnacle_source):
     """
     silent = getattr(pinnacle_source, "silent_seconds", None) if pinnacle_source else None
     block_integer = bool(getattr(settings, "block_integer_tips", True))
+    goldbet_age = getattr(settings, "goldbet_leg_max_age", timedelta(seconds=3))
     if not settings.pinnacle_confirm:
         return TipGate(
             max_age=None,
+            goldbet_max_age=goldbet_age,
             ws_max_silence=None,
             silent_seconds=None,
             block_integer=block_integer,
         )
     return TipGate(
         max_age=settings.pinnacle_leg_max_age,
+        goldbet_max_age=goldbet_age,
         ws_max_silence=settings.pinnacle_ws_max_silence.total_seconds(),
         silent_seconds=silent,
         block_integer=block_integer,

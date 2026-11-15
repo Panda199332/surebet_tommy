@@ -144,9 +144,29 @@ def _sets(kind: str, scope: str, spellings: tuple[str, ...]) -> dict[str, tuple[
 
 
 _SOCCER_LABELS = {
-    **_entries(_TOTAL, "FT", SCOPE_MATCH, "Under/Over", "Over/Under"),
-    **_entries(_TOTAL, "1H", SCOPE_MATCH, "Under/Over 1° Tempo", "Over/Under 1° Tempo"),
-    **_entries(_TOTAL, "2H", SCOPE_MATCH, "Under/Over 2° Tempo", "Over/Under 2° Tempo"),
+    # Bare Under/Over reads the period from selection labels (else FT). Named
+    # half markets keep an explicit period so a 1° Tempo row cannot become FT.
+    **_entries(_TOTAL, ANY_PERIOD, SCOPE_MATCH, "Under/Over", "Over/Under", "U/O"),
+    **_entries(
+        _TOTAL,
+        "1H",
+        SCOPE_MATCH,
+        "Under/Over 1° Tempo",
+        "Over/Under 1° Tempo",
+        "U/O 1° Tempo",
+        "Under/Over Primo Tempo",
+        "U/O 1T",
+    ),
+    **_entries(
+        _TOTAL,
+        "2H",
+        SCOPE_MATCH,
+        "Under/Over 2° Tempo",
+        "Over/Under 2° Tempo",
+        "U/O 2° Tempo",
+        "Under/Over Secondo Tempo",
+        "U/O 2T",
+    ),
     **_entries(_MONEY, "FT", SCOPE_MATCH, "1X2", "Esito Finale", "Esito Finale 1X2"),
     **_entries(_MONEY, "1H", SCOPE_MATCH, "1X2 Primo Tempo"),
     **_entries(_MONEY, "2H", SCOPE_MATCH, "1X2 Secondo Tempo"),

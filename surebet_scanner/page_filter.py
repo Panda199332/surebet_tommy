@@ -93,11 +93,14 @@ class TipGate:
     The client bets the goldbet leg and re-reads that price itself, so the two
     things it cannot verify are the reference leg the surebet is built on, and a
     goldbet selection it would drop without a word. `max_age=None` turns the
-    reference checks off and leaves only the completeness check. Integer lines
+    Pinnacle reference checks off and leaves the goldbet checks. Integer lines
     push; without a push model they are refused when `block_integer` is on.
+    A goldbet leg older than `goldbet_max_age` is held back: the site price has
+    usually already moved, which is why tips looked worse than a faster feed.
     """
 
     max_age: timedelta | None = timedelta(seconds=10)
+    goldbet_max_age: timedelta | None = timedelta(seconds=3)
     ws_max_silence: float | None = 20.0
     silent_seconds: Callable[[datetime], float | None] | None = None
     block_integer: bool = True
@@ -108,6 +111,10 @@ class TipGate:
             return "goldbet_pick_incomplete"
         if self.block_integer and integer_line_tip(surebet):
             return "integer_line_blocked"
+        if self.goldbet_max_age is not None:
+            gold_ages = [now - leg.received_at for leg in surebet.legs if leg.book == "goldbet"]
+            if gold_ages and max(gold_ages) > self.goldbet_max_age:
+                return "goldbet_stale"
         if self.max_age is None:
             return None
         ages = [now - leg.received_at for leg in surebet.legs if leg.book != "goldbet"]

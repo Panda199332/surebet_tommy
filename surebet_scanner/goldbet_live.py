@@ -32,7 +32,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
@@ -44,7 +44,7 @@ from . import markets
 from .config import DEFAULT_GOLDBET_FETCH, DEFAULT_GOLDBET_IMPERSONATE, FETCH_TLS, GOLDBET_FETCH_MODES
 from .diag import log_drop
 from .goldbet import parse_goldbet
-from .models import LINE_QUANT, ODDS_QUANT, SPORTS, parse_decimal
+from .models import LINE_QUANT, ODDS_QUANT, SPORTS, line_token, parse_decimal
 
 logger = logging.getLogger("surebet")
 RAW_LOG_PATH = Path("logs") / "goldbet.log"
@@ -86,13 +86,13 @@ DETAIL_DONE = 5.0
 DETAIL_DONE_BY_SPORT = {
     "Basketball": 1.0,
     "Tennis": 1.5,
-    "Soccer": 5.0,
+    "Soccer": 1.5,
 }
 DETAIL_MISS_CAP = 30.0
 # Clock jump used by tests to clear an open/miss backoff (not the done cadence).
 DETAIL_REFRESH = timedelta(seconds=6)
-# Wanted sports are drained first so a busy soccer board cannot starve the fast ones.
-_SPORT_DETAIL_PRIORITY = {"Basketball": 0, "Tennis": 1, "Soccer": 2}
+# Same priority across sports: fill missing markets first, then refresh odds.
+_SPORT_DETAIL_PRIORITY = {"Basketball": 0, "Tennis": 0, "Soccer": 0}
 FRESH_HOLD = timedelta(seconds=8)
 REOPEN_PAUSE = 2
 
@@ -1902,6 +1902,17 @@ def _quote_key(item: dict) -> tuple:
     return (raw_id, period, _family(outcome), _abs_line(outcome), scope)
 
 
+def _board_quote_key(quote) -> tuple:
+    """Identity used to keep an unchanged Goldbet price's received_at."""
+    return (
+        quote.source_event_id,
+        quote.period,
+        quote.market,
+        quote.side,
+        line_token(quote.line),
+    )
+
+
 def _merge_quote_items(list_items: list[dict], detail_items: list[dict] | None) -> list[dict]:
     if not detail_items:
         return list(list_items)
@@ -2240,13 +2251,24 @@ class GoldbetLiveSource:
         with self._lock:
             if self._sport_gen.get(sport) != gen:
                 return
-            self._quotes[sport] = parsed.quotes
+            # Overview republishes merged detail rows every cycle. An unchanged
+            # price must keep the stamp from when it last moved, or tip age gates
+            # see a fresh quote while the site odds are already old.
+            previous = {_board_quote_key(quote): quote for quote in self._quotes.get(sport, [])}
+            quotes = []
+            for quote in parsed.quotes:
+                old = previous.get(_board_quote_key(quote))
+                if old is not None and old.odds == quote.odds:
+                    quotes.append(replace(quote, received_at=old.received_at))
+                else:
+                    quotes.append(quote)
+            self._quotes[sport] = quotes
             self._quote_at[sport] = when
             self._success_at = when
             self._dirty.add(sport)
             board = self._board
         if board is not None:
-            board.replace_sport(self.book, sport, parsed.quotes, when)
+            board.replace_sport(self.book, sport, quotes, when)
             with self._lock:
                 if self._sport_gen.get(sport) == gen:
                     self._dirty.discard(sport)
@@ -2675,21 +2697,36 @@ def _object_values(node: object) -> list[dict]:
     return []
 
 
+def _period_from_labels(selections: list[dict], group_key: str = "") -> str | None:
+    """A half/quarter/set named on the selections or the group key, if any."""
+    labels = " ".join(str(row.get("sNL") or "") for row in selections)
+    text = f"{labels} {group_key}".strip()
+    if not text:
+        return None
+    for period, pattern in _PERIOD_RULES:
+        if pattern.search(text):
+            return period
+    return None
+
+
 def _period_of(hint: str, selections: list[dict], group_key: str = "") -> str | None:
     """The period this name and these selections stand for.
 
     The name table already says the period when the name carries it ("Under/Over 1°
-    Tempo" is the first half). When it does not, the selection labels do the talking
-    ("1st Quarter"), and a set winner takes its number from the group key.
+    Tempo" is the first half). When the name is period-agnostic (bare Under/Over),
+    the selection labels and group key decide, defaulting to full time. A set winner
+    takes its number from the group key.
     """
     if hint == markets.GROUP_SET:
         return _set_winner_period(group_key)
+    detected = _period_from_labels(selections, group_key)
+    if hint == markets.ANY_PERIOD:
+        return detected or "FT"
+    if hint == "FT" and detected in {"1H", "2H", "Q1", "Q2", "Q3", "Q4"}:
+        # A bare FT name that still carries a half/quarter on the selections.
+        return detected
     if hint != markets.ANY_PERIOD:
         return hint
-    labels = " ".join(str(row.get("sNL") or "") for row in selections)
-    for period, pattern in _PERIOD_RULES:
-        if pattern.search(labels):
-            return period
     return "FT"
 
 

@@ -31,17 +31,21 @@ from surebet_scanner.goldbet_live import (
     REOPEN_PAUSE,
     CdpConnection,
     GoldbetLiveSource,
+    LiveEvent,
     ProxyAuthError,
     _already_fetched,
+    _period_of,
     apply_detail,
     edge_launch_args,
     leo_payload,
+    markets_to_items,
     parse_leo,
     proxy_config,
     proxy_extension_config,
     run_session,
     write_proxy_extension,
 )
+from surebet_scanner import markets as market_table
 from surebet_scanner.models import AWAY, DRAW, HOME, OVER, UNDER
 from surebet_scanner.scanner import build
 
@@ -351,6 +355,96 @@ class ParserTests(unittest.TestCase):
         # line arrives with a plus sign and is kept as a plain number.
         self.assertIn(("FT", "EuropeanHandicap", "Home", "1"), found)
         self.assertFalse(any(quote.market == "Moneyline" and quote.period == "FT" for quote in quotes.quotes))
+
+    def test_bare_soccer_under_over_reads_half_from_selection_labels(self):
+        rules = market_table.goldbet_label("Soccer", "Under/Over")
+        self.assertEqual(rules[0], "total")
+        self.assertEqual(rules[1], market_table.ANY_PERIOD)
+        self.assertEqual(
+            _period_of(market_table.ANY_PERIOD, [{"sNL": "1° Tempo"}, {"sNL": "1° Tempo"}]),
+            "1H",
+        )
+        event = LiveEvent(
+            sport="Soccer",
+            sid="1",
+            event_id="10",
+            league="Serie A",
+            home="Inter",
+            away="Milan",
+            score="0-0",
+        )
+        items, refused = markets_to_items(
+            {
+                "uo": {
+                    "mn": "Under/Over",
+                    "ms": {
+                        "line": {
+                            "sl": "1.5",
+                            "asl": [
+                                {"sn": "Over", "ov": 1.95, "ms": 1, "sNL": "Primo Tempo"},
+                                {"sn": "Under", "ov": 1.90, "ms": 1, "sNL": "Primo Tempo"},
+                            ],
+                        }
+                    },
+                }
+            },
+            event,
+        )
+        self.assertEqual(refused, [])
+        quotes = parse_goldbet({"ok": True, "items": items}, NOW)
+        self.assertEqual(
+            {(quote.period, quote.market, quote.side, quote.key.line) for quote in quotes.quotes},
+            {("1H", "Total", OVER, "1.5"), ("1H", "Total", UNDER, "1.5")},
+        )
+
+    def test_unchanged_goldbet_odds_keep_their_received_at(self):
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+        event = LiveEvent(
+            sport="Soccer",
+            sid="1",
+            event_id="10",
+            league="Serie A",
+            home="Inter",
+            away="Milan",
+            score="0-0",
+        )
+        items, _refused = markets_to_items(
+            {
+                "uo": {
+                    "mn": "Under/Over",
+                    "ms": {
+                        "line": {
+                            "sl": "2.5",
+                            "asl": [
+                                {"sn": "Over", "ov": 1.95, "ms": 1, "sNL": ""},
+                                {"sn": "Under", "ov": 1.90, "ms": 1, "sNL": ""},
+                            ],
+                        }
+                    },
+                }
+            },
+            event,
+        )
+        board = QuoteBoard()
+        source._board = board
+        source._sport_gen["Soccer"] = 1
+        source._remember_quotes("Soccer", items, NOW, 1)
+        first = [
+            quote
+            for quote in board.active(NOW, timedelta(seconds=30))
+            if quote.market == "Total" and quote.side == OVER
+        ][0]
+        self.assertEqual(first.received_at, NOW)
+        later = NOW + timedelta(seconds=4)
+        source._sport_gen["Soccer"] = 2
+        source._remember_quotes("Soccer", items, later, 2)
+        again = [
+            quote
+            for quote in board.active(later, timedelta(seconds=30))
+            if quote.market == "Total" and quote.side == OVER
+        ][0]
+        self.assertEqual(again.odds, Decimal("1.95"))
+        self.assertEqual(again.received_at, NOW)
 
     def test_tennis_match_winner_is_full_time_moneyline(self):
         parsed = parse_leo(

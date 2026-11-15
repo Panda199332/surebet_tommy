@@ -29,14 +29,17 @@ the available capacity, while `missing_side_*` ran at ~470k per hour.
   market that may reach the board is always asked for.
 - `_present_keys` parses the merged payload once per payload, so the check is free.
 - Per-event pacing: 1 s while a wanted market is missing; once complete, basketball
-  refreshes every 1 s, tennis every 1.5 s, soccer every 5 s (odds would otherwise freeze).
+  refreshes every 1 s, tennis and soccer every 1.5 s (odds would otherwise freeze).
   A market the book never sends doubles the wait (capped at 30 s).
+- Bare soccer `Under/Over` takes its period from selection labels (else FT); named
+  half markets stay explicit. Unchanged Goldbet prices keep their real `received_at`
+  across overview republishes, and `/api/tips` holds `goldbet_stale` past
+  `SUREBET_GOLDBET_LEG_MAX_AGE` (default 3 s).
 - `set_wanted_ids` widens the target from "matched" to "matched and nearly matched",
   because the detail payload carries the live score.
 - Capacity: `DETAIL_BATCH` 64 (16 minimum), `DETAIL_WORKERS` 16, TLS pool 16, and the
-  pause is `max(0.25, 2 - round)`, so a round plus its pause stays near 2 s. Basketball
-  and tennis are drained before soccer. A round slower than 1.5 s shrinks the batch;
-  a fast one grows it back by 8.
+  pause is `max(0.25, 2 - round)`, so a round plus its pause stays near 2 s. A round
+  slower than 1.5 s shrinks the batch; a fast one grows it back by 8.
 - A `GoldbetBlocked` answer pauses details for 10 minutes at the smallest batch.
 
 ## Phase 2 — name matching

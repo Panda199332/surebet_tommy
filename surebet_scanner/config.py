@@ -124,6 +124,8 @@ class Settings:
     # and how long a snapshot may not overwrite a fresher push.
     pinnacle_confirm: bool = True
     pinnacle_leg_max_age: timedelta = timedelta(seconds=10)
+    # Soft-book tip age: older Goldbet prices are usually already shorter on site.
+    goldbet_leg_max_age: timedelta = timedelta(seconds=3)
     pinnacle_ws_max_silence: timedelta = timedelta(seconds=20)
     pinnacle_protect: timedelta = timedelta(seconds=3)
     # When a book stays empty (or the socket stays quiet) this long, force a recover.
@@ -160,6 +162,7 @@ class Settings:
             block_integer_tips=_flag("SUREBET_BLOCK_INTEGER_TIPS", True),
         )
         settings = _seconds(settings, "SUREBET_PINNACLE_LEG_MAX_AGE", "pinnacle_leg_max_age", 0.0, 60.0)
+        settings = _seconds(settings, "SUREBET_GOLDBET_LEG_MAX_AGE", "goldbet_leg_max_age", 0.0, 60.0)
         settings = _seconds(settings, "SUREBET_PINNACLE_WS_SILENCE", "pinnacle_ws_max_silence", 0.0, 600.0)
         settings = _seconds(settings, "SUREBET_PINNACLE_PROTECT", "pinnacle_protect", 0.0, 60.0)
         settings = _seconds(settings, "SUREBET_WATCHDOG_DEAD", "watchdog_dead", 30.0, 3600.0)
