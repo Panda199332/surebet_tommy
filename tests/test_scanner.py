@@ -638,49 +638,44 @@ class BoardAndSourceTests(unittest.TestCase):
         self.assertEqual(set_home.odds, Decimal("1.909"))
 
     def test_sse_stale_excludes_young_quotes_until_recovery_snapshot(self):
-        api = ScriptedApi(
-            [
-                {
-                    "events": [
-                        {
-                            "event_id": 1,
-                            "home": "Juventus",
-                            "away": "Milan",
-                            "is_have_odds": True,
-                            "periods": {
-                                "num_0": {
-                                    "number": 0,
-                                    "description": "Game",
-                                    "money_line": {"home": 1.9, "away": 1.9},
-                                }
-                            },
-                            "state": {"home": {"score": 0}, "away": {"score": 0}},
-                        }
-                    ]
+        first_events = [
+            {
+                "event_id": 1,
+                "home": "Juventus",
+                "away": "Milan",
+                "is_have_odds": True,
+                "periods": {
+                    "num_0": {
+                        "number": 0,
+                        "description": "Game",
+                        "money_line": {"home": 1.9, "away": 1.9},
+                    }
                 },
+                "state": {"home": {"score": 0}, "away": {"score": 0}},
+            }
+        ]
+        recovered = {
+            "events": [
                 {
-                    "events": [
-                        {
-                            "event_id": 1,
-                            "home": "Juventus",
-                            "away": "Milan",
-                            "is_have_odds": True,
-                            "periods": {
-                                "num_0": {
-                                    "number": 0,
-                                    "description": "Game",
-                                    "money_line": {"home": 1.8, "away": 2.0},
-                                }
-                            },
-                            "state": {"home": {"score": 0}, "away": {"score": 0}},
+                    "event_id": 1,
+                    "home": "Juventus",
+                    "away": "Milan",
+                    "is_have_odds": True,
+                    "periods": {
+                        "num_0": {
+                            "number": 0,
+                            "description": "Game",
+                            "money_line": {"home": 1.8, "away": 2.0},
                         }
-                    ]
-                },
+                    },
+                    "state": {"home": {"score": 0}, "away": {"score": 0}},
+                }
             ]
-        )
+        }
+        api = ScriptedApi([recovered])
         source = PinnacleSource(api, sports=("Soccer",), rps=20)
         board = QuoteBoard()
-        source.handle(_snapshot(api.responses[0]["events"]), board, NOW)
+        source.handle(_snapshot(first_events), board, NOW)
         self.assertTrue(board.active(NOW + timedelta(seconds=1), timedelta(seconds=8)))
         source.handle({"type": "status", "feed": "live", "stale": True}, board, NOW + timedelta(seconds=1))
         self.assertEqual(board.active(NOW + timedelta(seconds=1), timedelta(seconds=8)), [])
@@ -689,9 +684,9 @@ class BoardAndSourceTests(unittest.TestCase):
         source.backfill(board, NOW + timedelta(seconds=1))
         self.assertEqual(api.calls, 0)
         source.handle({"type": "status", "feed": "live", "stale": False}, board, NOW + timedelta(seconds=1))
-        self.assertTrue(board._snaps[("pinnacle", "Soccer")].excluded)
-        source.handle(_snapshot(api.responses[1]["events"]), board, NOW + timedelta(seconds=1))
+        self.assertFalse(source.feed_stale)
         self.assertFalse(board._snaps[("pinnacle", "Soccer")].excluded)
+        self.assertEqual(api.calls, 1)
         home = next(quote for quote in board.active(NOW + timedelta(seconds=1), timedelta(seconds=8)) if quote.side == "Home")
         self.assertEqual(home.odds, Decimal("1.800"))
 
@@ -1490,18 +1485,50 @@ class TipGateSettingTests(unittest.TestCase):
         self.assertEqual(settings.pinnacle_leg_max_age, timedelta(seconds=10))
         self.assertEqual(settings.pinnacle_ws_max_silence, timedelta(seconds=20))
         self.assertEqual(settings.pinnacle_protect, timedelta(seconds=3))
+        self.assertTrue(settings.watchdog_enabled)
+        self.assertEqual(settings.watchdog_dead, timedelta(seconds=120))
+        self.assertEqual(settings.watchdog_cooldown, timedelta(seconds=180))
+
+    def test_the_watchdog_is_read_from_the_environment(self):
+        off = self.from_env(SUREBET_WATCHDOG="0")
+        self.assertFalse(off.watchdog_enabled)
+        tuned = self.from_env(SUREBET_WATCHDOG_DEAD="45", SUREBET_WATCHDOG_COOLDOWN="90")
+        self.assertEqual(tuned.watchdog_dead, timedelta(seconds=45))
+        self.assertEqual(tuned.watchdog_cooldown, timedelta(seconds=90))
 
     def test_the_middle_gap_is_read_from_the_environment(self):
         self.assertEqual(self.from_env().max_middle_gap, Decimal("1"))
         self.assertEqual(
-            self.from_env(SUREBET_MAX_MIDDLE_GAP="1.5").max_middle_gap, Decimal("1.5")
+            self.from_env(SUREBET_MAX_MIDDLE_GAP="1.5").max_middle_gap, Decimal("1")
         )
-        self.assertIsNone(self.from_env(SUREBET_MAX_MIDDLE_GAP="off").max_middle_gap)
+        self.assertEqual(
+            self.from_env(SUREBET_MAX_MIDDLE_GAP="off").max_middle_gap, Decimal("1")
+        )
         self.assertEqual(
             self.from_env(SUREBET_MAX_MIDDLE_GAP="-2").max_middle_gap, Decimal("0")
         )
         self.assertEqual(
             self.from_env(SUREBET_MAX_MIDDLE_GAP="soon").max_middle_gap, Decimal("1")
+        )
+        self.assertEqual(
+            self.from_env(SUREBET_MAX_MIDDLE_GAP="0.5").max_middle_gap, Decimal("0.5")
+        )
+
+    def test_integer_tips_are_blocked_by_default(self):
+        from surebet_scanner.scanner import tip_gate
+
+        self.assertTrue(self.from_env().block_integer_tips)
+        self.assertTrue(tip_gate(Settings(), None).block_integer)
+        off = tip_gate(self.from_env(SUREBET_BLOCK_INTEGER_TIPS="0"), None)
+        self.assertFalse(off.block_integer)
+
+    def test_llm_min_confidence_comes_from_env(self):
+        self.assertEqual(self.from_env().llm_min_confidence, 0.85)
+        self.assertEqual(
+            self.from_env(SUREBET_LLM_MIN_CONFIDENCE="0.9").llm_min_confidence, 0.9
+        )
+        self.assertEqual(
+            self.from_env(SUREBET_LLM_MIN_CONFIDENCE="2").llm_min_confidence, 1.0
         )
 
     def test_the_switch_leaves_only_the_goldbet_check_on(self):
@@ -1513,6 +1540,134 @@ class TipGateSettingTests(unittest.TestCase):
         on = tip_gate(Settings(), None)
         self.assertEqual(on.max_age, timedelta(seconds=10))
         self.assertEqual(on.ws_max_silence, 20.0)
+
+
+class ForceRecoverTests(unittest.TestCase):
+    def test_force_recover_clears_stale_exclude_with_rest(self):
+        api = ScriptedApi(
+            [
+                {
+                    "events": [
+                        {
+                            "event_id": 1,
+                            "home": "Juventus",
+                            "away": "Milan",
+                            "is_have_odds": True,
+                            "periods": {
+                                "num_0": {
+                                    "number": 0,
+                                    "description": "Game",
+                                    "money_line": {"home": 1.91, "away": 2.01},
+                                }
+                            },
+                            "state": {"home": {"score": 0}, "away": {"score": 0}},
+                        }
+                    ]
+                }
+            ]
+        )
+        source = PinnacleSource(api, sports=("Soccer",), rps=20, refresh_interval=0)
+        board = QuoteBoard()
+        board.replace_sport("pinnacle", "Soccer", [q(book="pinnacle")], NOW)
+        board.exclude_sport("pinnacle", "Soccer")
+        source.feed_stale = True
+        source._blocked_until = NOW + timedelta(seconds=30)
+        kicks = []
+        source.feed.kick = lambda: kicks.append(1)
+        source.force_recover(board, NOW + timedelta(seconds=1))
+        self.assertFalse(source.feed_stale)
+        self.assertIsNone(source._blocked_until)
+        self.assertFalse(board._snaps[("pinnacle", "Soccer")].excluded)
+        self.assertEqual(api.calls, 1)
+        self.assertEqual(kicks, [1])
+        self.assertTrue(board.active(NOW + timedelta(seconds=1), timedelta(seconds=8)))
+
+
+class WatchdogTests(unittest.TestCase):
+    def scanner(self, sources, **settings):
+        base = dict(
+            books=("goldbet", "pinnacle"),
+            watchdog_enabled=True,
+            watchdog_dead=timedelta(seconds=2),
+            watchdog_cooldown=timedelta(seconds=1),
+            max_leg_age=timedelta(seconds=30),
+        )
+        base.update(settings)
+        return Scanner(
+            Settings(**base),
+            sources,
+            EventMatcher(),
+            SurebetEngine(Settings(**base)),
+            SurebetSink(),
+            clock=lambda: NOW,
+        )
+
+    def test_watchdog_recovers_a_book_with_no_quotes(self):
+        calls = []
+
+        class DeadGoldbet:
+            book = "goldbet"
+
+            def poll(self, board, now):
+                return
+
+            def force_recover(self):
+                calls.append("goldbet")
+
+        class LivePinnacle:
+            book = "pinnacle"
+
+            def poll(self, board, now):
+                board.replace_sport(
+                    "pinnacle",
+                    "Soccer",
+                    [q(book="pinnacle", received_at=now)],
+                    now,
+                )
+
+            def force_recover(self, board, now):
+                calls.append("pinnacle")
+
+            def silent_seconds(self, now):
+                return None
+
+        scanner = self.scanner([DeadGoldbet(), LivePinnacle()])
+        scanner._book_dead_at["goldbet"] = time.monotonic() - 5
+        scanner._last_recover_at = 0.0
+        scanner.run_once()
+        self.assertEqual(calls, ["goldbet"])
+
+    def test_watchdog_respects_cooldown(self):
+        calls = []
+
+        class Dead:
+            book = "goldbet"
+
+            def poll(self, board, now):
+                return
+
+            def force_recover(self):
+                calls.append("goldbet")
+
+        class Other:
+            book = "pinnacle"
+
+            def poll(self, board, now):
+                board.replace_sport(
+                    "pinnacle",
+                    "Soccer",
+                    [q(book="pinnacle", received_at=now)],
+                    now,
+                )
+
+            def silent_seconds(self, now):
+                return None
+
+        scanner = self.scanner([Dead(), Other()])
+        scanner._book_dead_at["goldbet"] = time.monotonic() - 5
+        scanner._last_recover_at = time.monotonic()
+        scanner.run_once()
+        self.assertEqual(calls, [])
 
 
 class SocketSilenceTests(unittest.TestCase):

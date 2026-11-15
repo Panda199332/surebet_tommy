@@ -41,6 +41,9 @@ class Scanner:
         self._quarter_seen: dict[tuple, str] = {}
         self._refused: set[tuple[str, str, str]] = set()
         self._funnel_at: dict[str, object] = {}
+        self._health_ok_at: float | None = None
+        self._last_recover_at: float = 0.0
+        self._book_dead_at: dict[str, float] = {}
 
     def run_once(self) -> CycleResult:
         now = self.clock()
@@ -77,6 +80,8 @@ class Scanner:
         self._log_quarter_moneyline(quotes, matches, result)
         self._log_line_ladder(listed)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
+        self._sample_clv(matches, now)
+        self._watch_health(quotes, now)
         self._count_stages(started, collected, matched_at, computed, clock())
         return result
 
@@ -262,6 +267,94 @@ class Scanner:
 
     def sleep_seconds(self) -> float:
         return self.settings.loop_interval
+
+    def _sample_clv(self, matches, now: datetime) -> None:
+        book = getattr(self.sink, "clv", None)
+        if book is None:
+            return
+        try:
+            book.sample(matches, now, self.settings.clv_sample_after)
+        except Exception:
+            logger.exception("clv sample failed")
+
+    def _watch_health(self, quotes, now: datetime) -> None:
+        """Restarts a dead book feed when quotes stay empty past the watchdog window.
+
+        A quiet night with few live events is not treated as death: only a configured
+        book that loses every active quote (or whose socket stays silent) is recovered.
+        Cooldown stops a flapping feed from being kicked every cycle.
+        """
+        settings = self.settings
+        if not settings.watchdog_enabled:
+            return
+        mono = time.monotonic()
+        dead_after = settings.watchdog_dead.total_seconds()
+        cooldown = settings.watchdog_cooldown.total_seconds()
+        counts = {"goldbet": 0, "pinnacle": 0}
+        for quote in quotes:
+            if quote.book in counts:
+                counts[quote.book] += 1
+        needed = [book for book in settings.books if book in counts]
+        recover: list[str] = []
+        for book in needed:
+            if counts[book] > 0:
+                self._book_dead_at.pop(book, None)
+                continue
+            started = self._book_dead_at.get(book)
+            if started is None:
+                self._book_dead_at[book] = mono
+                continue
+            if mono - started >= dead_after:
+                recover.append(book)
+        silence = None
+        for source in self.sources:
+            probe = getattr(source, "silent_seconds", None)
+            if probe is None:
+                continue
+            silence = probe(now)
+            break
+        silence_limit = max(settings.pinnacle_ws_max_silence.total_seconds() * 3, dead_after)
+        if (
+            "pinnacle" in needed
+            and silence is not None
+            and silence >= silence_limit
+            and "pinnacle" not in recover
+        ):
+            recover.append("pinnacle")
+        if not recover:
+            if all(counts.get(book, 0) > 0 for book in needed):
+                self._health_ok_at = mono
+            return
+        if mono - self._last_recover_at < cooldown:
+            return
+        self._last_recover_at = mono
+        logger.warning(
+            "watchdog recover books=%s goldbet_quotes=%s pinnacle_quotes=%s silence=%s",
+            ",".join(recover),
+            counts.get("goldbet", 0),
+            counts.get("pinnacle", 0),
+            None if silence is None else round(silence, 1),
+        )
+        stats = self.engine.stats
+        if stats.enabled:
+            for book in recover:
+                stats.count("watchdog", f"recover_{book}", unit=book)
+        for source in self.sources:
+            book = getattr(source, "book", "")
+            if book not in recover:
+                continue
+            recover_fn = getattr(source, "force_recover", None)
+            if recover_fn is None:
+                continue
+            try:
+                if book == "pinnacle":
+                    recover_fn(self.board, now)
+                else:
+                    recover_fn()
+            except Exception:
+                logger.exception("watchdog recover failed %s", book)
+            self._book_dead_at[book] = mono
+
     def _log_quarter_moneyline(self, quotes, matches, result) -> None:
         """Logs only basketball quarter moneylines from the live board, per stage when the content changes."""
         current: dict[tuple, str] = {}
@@ -381,11 +474,15 @@ def build(settings: Settings) -> Scanner:
         timeout=settings.llm_timeout,
         max_per_hour=settings.llm_max_per_hour,
         dry_run=settings.llm_dry_run,
+        min_confidence=settings.llm_min_confidence,
     )
+    from .clv import ClvBook
+
     sink = SurebetSink()
     sink.gate = tip_gate(settings, pinnacle_source)
     sink.aliases = matcher.aliases
     sink.ev_max_age = settings.max_leg_age
+    sink.clv = ClvBook()
     scanner = Scanner(settings, sources, matcher, SurebetEngine(settings), sink, resolver=resolver)
     for source in sources:
         start = getattr(source, "start", None)
@@ -403,11 +500,18 @@ def tip_gate(settings: Settings, pinnacle_source):
     client would drop without a word.
     """
     silent = getattr(pinnacle_source, "silent_seconds", None) if pinnacle_source else None
+    block_integer = bool(getattr(settings, "block_integer_tips", True))
     if not settings.pinnacle_confirm:
-        return TipGate(max_age=None, ws_max_silence=None, silent_seconds=None)
+        return TipGate(
+            max_age=None,
+            ws_max_silence=None,
+            silent_seconds=None,
+            block_integer=block_integer,
+        )
     return TipGate(
         max_age=settings.pinnacle_leg_max_age,
         ws_max_silence=settings.pinnacle_ws_max_silence.total_seconds(),
         silent_seconds=silent,
+        block_integer=block_integer,
     )
 

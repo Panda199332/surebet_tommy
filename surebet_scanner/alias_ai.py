@@ -27,6 +27,8 @@ logger = logging.getLogger("surebet")
 
 ENDPOINT = "https://api.openai.com/v1/chat/completions"
 REJECT_TTL = 7 * 24 * 3600.0
+# Below this, a "same" answer is treated as unsure and is not written to aliases.
+DEFAULT_MIN_CONFIDENCE = 0.85
 SYSTEM_PROMPT = (
     "You are given one team from two sportsbooks, with the sport and the competition. "
     "Say whether the two names are the same team. Spelling, translations, "
@@ -48,6 +50,7 @@ class AliasResolver:
         timeout: float = 15.0,
         max_per_hour: int = 120,
         dry_run: bool = False,
+        min_confidence: float = DEFAULT_MIN_CONFIDENCE,
         ask=None,
         clock=None,
         endpoint: str = ENDPOINT,
@@ -59,6 +62,7 @@ class AliasResolver:
         self.timeout = max(1.0, float(timeout))
         self.max_per_hour = max(0, int(max_per_hour))
         self.dry_run = bool(dry_run)
+        self.min_confidence = min(1.0, max(0.0, float(min_confidence)))
         self.endpoint = endpoint
         self._ask = ask
         self._clock = clock or time.time
@@ -120,13 +124,25 @@ class AliasResolver:
                 self.counts["failed"] += 1
                 continue
             if row["same"] is True:
+                confidence = _confidence(row.get("confidence"))
+                if confidence is None or confidence < self.min_confidence:
+                    self.counts["unsure"] += 1
+                    logger.info(
+                        "alias resolver unsure %s = %s (confidence=%s need>=%s)",
+                        row["left_name"],
+                        row["right_name"],
+                        confidence,
+                        self.min_confidence,
+                    )
+                    applied += 1
+                    continue
                 self.counts["same"] += 1
                 if self.dry_run:
                     logger.info(
                         "alias resolver would learn %s = %s (%s)",
                         row["left_name"],
                         row["right_name"],
-                        row.get("confidence"),
+                        confidence,
                     )
                     applied += 1
                     continue
@@ -136,7 +152,7 @@ class AliasResolver:
                     "alias resolver learned %s = %s (%s)",
                     row["left_name"],
                     row["right_name"],
-                    row.get("confidence"),
+                    confidence,
                 )
                 applied += 1
                 continue
@@ -159,11 +175,21 @@ class AliasResolver:
         if not self.enabled or self._thread is not None:
             return
         if not self.api_key and self._ask is None:
-            logger.info("alias resolver is idle because no openai key is set")
+            logger.info(
+                "alias resolver is idle: set OPENAI_API_KEY in .env "
+                "(SUREBET_LLM_RESOLVE=1, SUREBET_LLM_DRYRUN=0 to store aliases)"
+            )
             return
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="alias-resolver", daemon=True)
         self._thread.start()
+        logger.info(
+            "alias resolver started model=%s dry_run=%s min_confidence=%s max_per_hour=%s",
+            self.model,
+            self.dry_run,
+            self.min_confidence,
+            self.max_per_hour,
+        )
 
     def stop(self) -> None:
         self._stop.set()
@@ -300,3 +326,12 @@ class AliasResolver:
 def job_key(job: dict) -> tuple:
     """The pair a job is about, so the same pair is never queued twice."""
     return (job["left_book"], job["left_name"], job["right_book"], job["right_name"])
+
+
+def _confidence(value: object) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None

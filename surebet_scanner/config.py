@@ -91,6 +91,7 @@ def _seconds(settings: "Settings", env: str, field: str, low: float, high: float
 class Settings:
     books: tuple[str, ...] = ("goldbet", "pinnacle")
     min_profit: Decimal = Decimal("0.005")
+    # Hard product cap for value-bet middles: never wider than one line step.
     max_middle_gap: Decimal | None = Decimal("1")
     max_leg_age: timedelta = timedelta(seconds=10)
     require_score: bool = True
@@ -101,7 +102,10 @@ class Settings:
     pinnacle_key: str = ""
     goldbet_path: str = ""
     goldbet_proxy: str = ""
-    goldbet_interval: float = 1.5
+    goldbet_interval: float = 1.0
+    # Integer totals/spreads push; without a push model they leave tips.
+    block_integer_tips: bool = True
+    clv_sample_after: timedelta = timedelta(seconds=60)
     goldbet_fetch: str = DEFAULT_GOLDBET_FETCH
     goldbet_tls_impersonate: str = DEFAULT_GOLDBET_IMPERSONATE
     alias_path: str = "data/aliases.json"
@@ -114,6 +118,7 @@ class Settings:
     llm_model: str = "gpt-4o-mini"
     llm_timeout: float = 15.0
     llm_max_per_hour: int = 120
+    llm_min_confidence: float = 0.85
     # The client bets the goldbet leg only, so the server has to vouch for the
     # reference leg it never sees: how old it may be, how quiet the socket may get,
     # and how long a snapshot may not overwrite a fresher push.
@@ -121,6 +126,10 @@ class Settings:
     pinnacle_leg_max_age: timedelta = timedelta(seconds=10)
     pinnacle_ws_max_silence: timedelta = timedelta(seconds=20)
     pinnacle_protect: timedelta = timedelta(seconds=3)
+    # When a book stays empty (or the socket stays quiet) this long, force a recover.
+    watchdog_enabled: bool = True
+    watchdog_dead: timedelta = timedelta(seconds=120)
+    watchdog_cooldown: timedelta = timedelta(seconds=180)
 
 
     @classmethod
@@ -144,26 +153,40 @@ class Settings:
             llm_model=(os.environ.get("SUREBET_LLM_MODEL") or "gpt-4o-mini").strip(),
             llm_timeout=_number("SUREBET_LLM_TIMEOUT", 15.0, 1.0, 120.0),
             llm_max_per_hour=int(_number("SUREBET_LLM_MAX_PER_HOUR", 120.0, 0.0, 100000.0)),
+            llm_min_confidence=_number("SUREBET_LLM_MIN_CONFIDENCE", 0.85, 0.0, 1.0),
             require_score=_flag("SUREBET_REQUIRE_SCORE", True),
             pinnacle_confirm=_flag("SUREBET_PINNACLE_CONFIRM", True),
+            watchdog_enabled=_flag("SUREBET_WATCHDOG", True),
+            block_integer_tips=_flag("SUREBET_BLOCK_INTEGER_TIPS", True),
         )
         settings = _seconds(settings, "SUREBET_PINNACLE_LEG_MAX_AGE", "pinnacle_leg_max_age", 0.0, 60.0)
         settings = _seconds(settings, "SUREBET_PINNACLE_WS_SILENCE", "pinnacle_ws_max_silence", 0.0, 600.0)
         settings = _seconds(settings, "SUREBET_PINNACLE_PROTECT", "pinnacle_protect", 0.0, 60.0)
+        settings = _seconds(settings, "SUREBET_WATCHDOG_DEAD", "watchdog_dead", 30.0, 3600.0)
+        settings = _seconds(settings, "SUREBET_WATCHDOG_COOLDOWN", "watchdog_cooldown", 30.0, 3600.0)
+        settings = _seconds(settings, "SUREBET_CLV_SAMPLE_AFTER", "clv_sample_after", 5.0, 3600.0)
         if os.environ.get("SUREBET_MIN_PROFIT"):
             settings = replace(settings, min_profit=Decimal(os.environ["SUREBET_MIN_PROFIT"]))
         raw_gap = os.environ.get("SUREBET_MAX_MIDDLE_GAP")
         if raw_gap is not None:
             text = raw_gap.strip().casefold()
             if text in {"", "none", "off", "unlimited"}:
-                settings = replace(settings, max_middle_gap=None)
+                # Value-bet middles stay capped: unlimited is refused.
+                logger.warning("SUREBET_MAX_MIDDLE_GAP=%r is not allowed; using 1", raw_gap)
+                settings = replace(settings, max_middle_gap=Decimal("1"))
             else:
                 try:
                     gap = Decimal(text.replace(",", "."))
                 except InvalidOperation:
                     pass
                 else:
-                    settings = replace(settings, max_middle_gap=max(Decimal(0), gap))
+                    gap = max(Decimal(0), gap)
+                    if gap > Decimal("1"):
+                        logger.warning(
+                            "SUREBET_MAX_MIDDLE_GAP=%s exceeds 1; capped at 1", gap
+                        )
+                        gap = Decimal("1")
+                    settings = replace(settings, max_middle_gap=gap)
         if os.environ.get("SUREBET_MAX_LEG_AGE"):
             settings = replace(
                 settings,

@@ -93,17 +93,21 @@ class TipGate:
     The client bets the goldbet leg and re-reads that price itself, so the two
     things it cannot verify are the reference leg the surebet is built on, and a
     goldbet selection it would drop without a word. `max_age=None` turns the
-    reference checks off and leaves only the completeness check.
+    reference checks off and leaves only the completeness check. Integer lines
+    push; without a push model they are refused when `block_integer` is on.
     """
 
     max_age: timedelta | None = timedelta(seconds=10)
     ws_max_silence: float | None = 20.0
     silent_seconds: Callable[[datetime], float | None] | None = None
+    block_integer: bool = True
 
     def reason(self, surebet: Surebet, now: datetime) -> str | None:
         """Why this surebet may not be a tip, or None when it may."""
         if _pick_incomplete(surebet):
             return "goldbet_pick_incomplete"
+        if self.block_integer and integer_line_tip(surebet):
+            return "integer_line_blocked"
         if self.max_age is None:
             return None
         ages = [now - leg.received_at for leg in surebet.legs if leg.book != "goldbet"]
@@ -114,6 +118,41 @@ class TipGate:
             if silence is not None and silence > self.ws_max_silence:
                 return "pinnacle_silent"
         return None
+
+
+def integer_line_tip(surebet: Surebet) -> bool:
+    """True when the tip sits on a whole line that can push.
+
+    Middles use a `lower-upper` line token; either end being whole counts. The
+    engine also flags same-line integers with `push+push` in `structure`.
+    """
+    if "push+push" in (surebet.structure or ""):
+        return True
+    for token in _line_tokens(surebet):
+        if fraction_digits(token) == "0":
+            return True
+    return False
+
+
+def _line_tokens(surebet: Surebet) -> list[str]:
+    line = (surebet.line or "").strip()
+    if line and surebet.kind == "middle":
+        cut = line.find("-", 1 if line[:1] in "+-" else 0)
+        if cut > 0:
+            left, right = line[:cut], line[cut + 1 :]
+            return [part for part in (left, right) if part]
+    if line and "-" not in line[1:]:
+        return [line]
+    if line:
+        cut = line.find("-", 1 if line[:1] in "+-" else 0)
+        if cut > 0:
+            return [part for part in (line[:cut], line[cut + 1 :]) if part]
+        return [line]
+    out = []
+    for leg in surebet.legs:
+        if leg.line:
+            out.append(str(leg.line))
+    return out
 
 
 def _pick_incomplete(surebet: Surebet) -> bool:

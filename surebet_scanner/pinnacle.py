@@ -1058,6 +1058,20 @@ class PinnacleSource:
             count, self._protected = self._protected, 0
         return count
 
+    def force_recover(self, board: QuoteBoard, now: datetime) -> None:
+        """Clears a stuck stale/exclude state and reloads every sport over REST.
+
+        Also kicks the WebSocket so a silent socket reconnects and tip silence ends.
+        Used by the scanner watchdog when the board has had no pinnacle quotes.
+        """
+        with self._lock:
+            was_stale = self.feed_stale
+            self.feed_stale = False
+            self._blocked_until = None
+            self.last_message_at = now
+        logger.warning("pinnacle force recover was_stale=%s", was_stale)
+        self.backfill(board, now)
+        self.feed.kick()
 
     def subscribe_message(self) -> dict:
         sport_ids = [sport_id for sport_id in (1, 2, 3) if SPORT_BY_ID[sport_id] in self.sports]
@@ -1092,11 +1106,17 @@ class PinnacleSource:
         if kind == "status":
             stale = message.get("stale") is True
             with self._lock:
+                was_stale = self.feed_stale
                 self.feed_stale = stale
             if stale:
                 logger.warning("pinnacle stale")
                 for sport in self.sports:
                     board.exclude_sport(self.book, sport)
+            elif was_stale:
+                # Exclude locks out merge/live until replace_sport. A cleared stale
+                # flag alone leaves the board dark, so REST must rewrite it now.
+                logger.warning("pinnacle stale cleared, recovering with REST backfill")
+                self.backfill(board, now)
             return "continue"
         if self.feed_stale:
             return "continue"
@@ -1322,6 +1342,8 @@ class LiveFeed:
         self._thread: threading.Thread | None = None
         self._refresh: threading.Thread | None = None
         self._read = self._read_network
+        self._conn: _FeedConn | None = None
+        self._conn_lock = threading.Lock()
 
     def start(self, board: QuoteBoard) -> None:
         if self._thread is not None:
@@ -1339,9 +1361,19 @@ class LiveFeed:
             )
             self._refresh.start()
 
+    def kick(self) -> None:
+        """Closes the open socket so the reader exits and reconnects with a backfill."""
+        with self._conn_lock:
+            conn = self._conn
+        if conn is None:
+            return
+        logger.warning("pinnacle WebSocket kick")
+        conn.close()
+
     def stop(self) -> None:
         self._stop.set()
         self.reconnect = False
+        self.kick()
         thread = self._refresh
         if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
             thread.join(timeout=5)
@@ -1385,6 +1417,8 @@ class LiveFeed:
     def _read_network(self, reconnect: bool = False) -> None:
         host = urlparse(self.source.api.base).hostname or "pinnapi.com"
         conn = _open_feed(host, self.source.api.key)
+        with self._conn_lock:
+            self._conn = conn
         try:
             if conn.denied is not None:
                 log_raw("ws", conn.denied, url=FEED_URL, status=conn.status)
@@ -1418,6 +1452,9 @@ class LiveFeed:
                 elif action == "stop":
                     return
         finally:
+            with self._conn_lock:
+                if self._conn is conn:
+                    self._conn = None
             conn.close()
 
 

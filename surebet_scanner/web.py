@@ -483,6 +483,14 @@ def _handler(sink):
                 ).encode("utf-8")
                 self._send(200, "application/json; charset=utf-8", body)
                 return
+            if path == "/api/clv":
+                book = getattr(sink, "clv", None)
+                body = json.dumps(
+                    book.summary() if book is not None else {"bets": 0, "sampled": 0, "buckets": {}, "recent": []},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self._send(200, "application/json; charset=utf-8", body)
+                return
             self._send(404, "text/plain; charset=utf-8", b"not found")
 
         def do_POST(self) -> None:
@@ -510,6 +518,30 @@ def _handler(sink):
             if path == "/api/aliases":
                 approved = approve_aliases(getattr(sink, "aliases", None), payload)
                 self._send(200, "text/plain; charset=utf-8", ("ok %d" % approved).encode("utf-8"))
+                return
+            if path == "/api/bets":
+                book = getattr(sink, "clv", None)
+                if book is None:
+                    self._send(503, "application/json; charset=utf-8", b'{"ok":false,"reason":"clv_unavailable"}')
+                    return
+                result = book.place(payload, getattr(sink, "matches", ()))
+                self._send(
+                    200 if result.get("ok") else 400,
+                    "application/json; charset=utf-8",
+                    json.dumps(result, ensure_ascii=False).encode("utf-8"),
+                )
+                return
+            if path == "/api/bets/result":
+                book = getattr(sink, "clv", None)
+                if book is None:
+                    self._send(503, "application/json; charset=utf-8", b'{"ok":false,"reason":"clv_unavailable"}')
+                    return
+                result = book.result(payload)
+                self._send(
+                    200 if result.get("ok") else 400,
+                    "application/json; charset=utf-8",
+                    json.dumps(result, ensure_ascii=False).encode("utf-8"),
+                )
                 return
             self._send(404, "text/plain; charset=utf-8", b"not found")
 

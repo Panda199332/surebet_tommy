@@ -16,11 +16,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from surebet_scanner import config as config_module
+from surebet_scanner import markets
 from surebet_scanner.diag import DropStats
 from surebet_scanner.goldbet_live import (
     DETAIL_BATCH,
     DETAIL_DONE,
+    DETAIL_DONE_BY_SPORT,
     DETAIL_OPEN,
+    DETAIL_PAUSE_FLOOR,
     DETAIL_TARGET,
     GoldbetLiveSource,
     _detail_age,
@@ -79,23 +82,60 @@ class DetailCoverageTests(unittest.TestCase):
         event = _soccer_event()
         self.assertTrue(_needs_detail(event, NOW))
         event.detail_at = NOW
-        self.assertFalse(_needs_detail(event, NOW + timedelta(seconds=1)))
+        self.assertFalse(_needs_detail(event, NOW + timedelta(seconds=DETAIL_OPEN * 0.5)))
         self.assertTrue(_needs_detail(event, NOW + timedelta(seconds=DETAIL_OPEN + 0.1)))
 
     def test_an_event_with_every_market_waits_the_done_interval(self):
-        event = SimpleNamespace(detail_at=NOW, missing=frozenset(), detail_misses=0)
-        self.assertEqual(_detail_age(event), DETAIL_DONE)
+        soccer = SimpleNamespace(
+            sport="Soccer", detail_at=NOW, missing=frozenset(), detail_misses=0
+        )
+        self.assertEqual(_detail_age(soccer), DETAIL_DONE_BY_SPORT["Soccer"])
+        unknown = SimpleNamespace(detail_at=NOW, missing=frozenset(), detail_misses=0)
+        self.assertEqual(_detail_age(unknown), DETAIL_DONE)
+
+    def test_basketball_and_tennis_refresh_complete_details_fast(self):
+        list_items: list = []
+        detail_items = [{"outcome": "Over 200.5", "period": "Q1", "raw_id": "1"}]
+        basket = SimpleNamespace(
+            sport="Basketball",
+            detail_at=NOW,
+            missing=frozenset(),
+            detail_misses=0,
+            list_items=list_items,
+            detail_items=detail_items,
+            keys_stamp=(id(list_items), len(detail_items)),
+            keys_present=markets.ALLOWED["Basketball"],
+        )
+        self.assertEqual(_detail_age(basket), DETAIL_DONE_BY_SPORT["Basketball"])
+        self.assertFalse(_needs_detail(basket, NOW + timedelta(seconds=0.5)))
+        self.assertTrue(_needs_detail(basket, NOW + timedelta(seconds=1.1)))
+
+        tennis_list: list = []
+        tennis_detail: list = []
+        tennis = SimpleNamespace(
+            sport="Tennis",
+            detail_at=NOW,
+            missing=frozenset(),
+            detail_misses=0,
+            list_items=tennis_list,
+            detail_items=tennis_detail,
+            keys_stamp=(id(tennis_list), len(tennis_detail)),
+            keys_present=markets.ALLOWED["Tennis"],
+        )
+        self.assertEqual(_detail_age(tennis), DETAIL_DONE_BY_SPORT["Tennis"])
+        self.assertFalse(_needs_detail(tennis, NOW + timedelta(seconds=1.0)))
+        self.assertTrue(_needs_detail(tennis, NOW + timedelta(seconds=1.6)))
 
     def test_a_market_the_book_never_sends_is_asked_less_often(self):
         event = SimpleNamespace(detail_at=NOW, missing={("Total", "FT")}, detail_misses=3)
-        self.assertGreaterEqual(_detail_age(event), 24.0)
+        self.assertGreaterEqual(_detail_age(event), 8.0)
 
     def test_a_slow_round_shrinks_the_batch_and_a_fast_one_grows_it(self):
         source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
         self.assertEqual(source.detail_state()["batch"], DETAIL_BATCH)
         pause = source.note_detail_round(3.0, 40)
         self.assertLess(source.detail_state()["batch"], DETAIL_BATCH)
-        self.assertGreaterEqual(pause, 1.0)
+        self.assertGreaterEqual(pause, DETAIL_PAUSE_FLOOR)
         for _ in range(20):
             source.note_detail_round(0.2, DETAIL_BATCH)
         self.assertEqual(source.detail_state()["batch"], DETAIL_BATCH)

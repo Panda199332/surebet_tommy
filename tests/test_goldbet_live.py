@@ -1199,7 +1199,7 @@ class WireTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertIsInstance(scanner.sources[0], GoldbetLiveSource)
             self.assertEqual(started["proxy"], "http://127.0.0.1:8080")
-            self.assertEqual(scanner.sources[0].interval, 1.5)
+            self.assertEqual(scanner.sources[0].interval, 1.0)
         finally:
             scanner.close()
         self.assertFalse(scanner.sources[0]._thread.is_alive())

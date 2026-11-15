@@ -28,14 +28,15 @@ the available capacity, while `missing_side_*` ran at ~470k per hour.
 - `_needs_detail` reads `markets.ALLOWED` (the same table the board filters with), so a
   market that may reach the board is always asked for.
 - `_present_keys` parses the merged payload once per payload, so the check is free.
-- Per-event pacing: 3 s while a wanted market is missing, 6 s once all arrived, and a
-  doubling wait (capped at 30 s) for a market the book never sends.
+- Per-event pacing: 1 s while a wanted market is missing; once complete, basketball
+  refreshes every 1 s, tennis every 1.5 s, soccer every 5 s (odds would otherwise freeze).
+  A market the book never sends doubles the wait (capped at 30 s).
 - `set_wanted_ids` widens the target from "matched" to "matched and nearly matched",
   because the detail payload carries the live score.
-- Capacity: `DETAIL_BATCH` 30 → 48 (12 minimum), `DETAIL_WORKERS` 8 → 12, TLS pool
-  10 → 16, and the pause is `max(1, 5 - round)`, so a round plus its pause stays near
-  the 5 s target. A round slower than 2.5 s shrinks the batch by 25%; a fast one grows
-  it back by 8.
+- Capacity: `DETAIL_BATCH` 64 (16 minimum), `DETAIL_WORKERS` 16, TLS pool 16, and the
+  pause is `max(0.25, 2 - round)`, so a round plus its pause stays near 2 s. Basketball
+  and tennis are drained before soccer. A round slower than 1.5 s shrinks the batch;
+  a fast one grows it back by 8.
 - A `GoldbetBlocked` answer pauses details for 10 minutes at the smallest batch.
 
 ## Phase 2 — name matching
@@ -58,12 +59,13 @@ the available capacity, while `missing_side_*` ran at ~470k per hour.
 ### Turning the resolver on
 
 ```
-# .env, which git ignores
+# .env (git-ignored). Copy from env.example if needed.
 OPENAI_API_KEY=sk-...
-SUREBET_LLM_DRYRUN=1     # 1 logs what it would learn, 0 stores it
+SUREBET_LLM_RESOLVE=1              # 0 = kill switch
+SUREBET_LLM_DRYRUN=0               # 1 logs only; 0 writes data/aliases.json "llm"
 SUREBET_LLM_MODEL=gpt-4o-mini
 SUREBET_LLM_MAX_PER_HOUR=120
-SUREBET_LLM_RESOLVE=0    # kill switch
+SUREBET_LLM_MIN_CONFIDENCE=0.85    # below this, same is treated as unsure
 ```
 
 A name is asked at most once: an answer goes to `llm`, `lookup` returns it before the

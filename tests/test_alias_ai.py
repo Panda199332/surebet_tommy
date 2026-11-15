@@ -121,7 +121,9 @@ class ResolverTests(unittest.TestCase):
 
     def test_a_dry_run_learns_nothing(self):
         book = AliasBook()
-        resolver = AliasResolver(book, ask=lambda job: {"same": True}, dry_run=True)
+        resolver = AliasResolver(
+            book, ask=lambda job: {"same": True, "confidence": 0.9}, dry_run=True
+        )
         resolver.submit([candidate(event("goldbet", "A"), event("pinnacle", "B"))])
         resolver.start()
         try:
@@ -130,6 +132,21 @@ class ResolverTests(unittest.TestCase):
             resolver.stop()
         self.assertEqual(book.llm, {})
         self.assertEqual(resolver.stats()["same"], 2)
+
+    def test_low_confidence_same_is_not_learned(self):
+        book = AliasBook()
+        resolver = AliasResolver(
+            book, ask=lambda job: {"same": True, "confidence": 0.5}, min_confidence=0.85
+        )
+        resolver.submit([candidate(event("goldbet", "A"), event("pinnacle", "B"))])
+        resolver.start()
+        try:
+            self.assertTrue(drain_until(resolver, 1))
+        finally:
+            resolver.stop()
+        self.assertEqual(book.llm, {})
+        self.assertEqual(resolver.stats()["unsure"], 2)
+        self.assertEqual(resolver.stats()["same"], 0)
 
     def test_no_key_and_no_ask_leaves_the_resolver_idle(self):
         resolver = AliasResolver(AliasBook())

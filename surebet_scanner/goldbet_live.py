@@ -67,22 +67,32 @@ OVERVIEW_PAUSE = 2.5
 INTERVAL_MAX = 8.0
 # A detail round is paced by the time it takes, not by a fixed hour budget: the
 # boards need every wanted market, so the batch is as large as the last round allows
-# and shrinks on its own when a round is slow.
-DETAIL_BATCH = 48
-DETAIL_BATCH_MIN = 12
+# and shrinks on its own when a round is slow. Basketball and tennis totals live on
+# the detail payload and move in seconds, so the target cycle stays near 2 s.
+DETAIL_BATCH = 64
+DETAIL_BATCH_MIN = 16
 DETAIL_BATCH_STEP = 8
-DETAIL_TARGET = 5.0
-DETAIL_FAST = 1.0
-DETAIL_SLOW = 2.5
+DETAIL_TARGET = 2.0
+DETAIL_PAUSE_FLOOR = 0.25
+DETAIL_FAST = 0.8
+DETAIL_SLOW = 1.5
 # Which sports say where their payload went, and how often at most.
 FUNNEL_SPORTS = frozenset({"Basketball"})
 FUNNEL_SECONDS = 10.0
 # How often an event is asked again: sooner while a market the boards may hold is
-# still missing, later once every one of them arrived.
-DETAIL_OPEN = 3.0
-DETAIL_DONE = 6.0
+# still missing; once complete, re-ask on a sport cadence so odds do not freeze.
+DETAIL_OPEN = 1.0
+DETAIL_DONE = 5.0
+DETAIL_DONE_BY_SPORT = {
+    "Basketball": 1.0,
+    "Tennis": 1.5,
+    "Soccer": 5.0,
+}
 DETAIL_MISS_CAP = 30.0
+# Clock jump used by tests to clear an open/miss backoff (not the done cadence).
 DETAIL_REFRESH = timedelta(seconds=6)
+# Wanted sports are drained first so a busy soccer board cannot starve the fast ones.
+_SPORT_DETAIL_PRIORITY = {"Basketball": 0, "Tennis": 1, "Soccer": 2}
 FRESH_HOLD = timedelta(seconds=8)
 REOPEN_PAUSE = 2
 
@@ -510,6 +520,7 @@ def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...] | None
             try:
                 if session is None or not session.process_alive():
                     if session is not None:
+                        source.clear_session(session)
                         session.close()
                         session = None
                     session = CdpSession(
@@ -521,6 +532,7 @@ def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...] | None
                     session.open()
                 else:
                     session.reconnect()
+                source.bind_session(session)
                 run_session(source, session, source.sleep_with_odds, sport_ids, loop_floor)
             except FileNotFoundError:
                 logger.warning("no edge found so goldbet live will not start")
@@ -539,6 +551,7 @@ def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...] | None
                     source._stop.wait(REOPEN_PAUSE)
     finally:
         if session is not None:
+            source.clear_session(session)
             session.close()
 
 
@@ -728,7 +741,7 @@ TLS_POOL_SIZE = 16
 # The browser asks for compressed answers, so the direct client does too.
 TLS_ACCEPT_ENCODING = "gzip, deflate, br"
 # How many detail requests one round sends at the same time.
-DETAIL_WORKERS = 12
+DETAIL_WORKERS = 16
 # How long a looked-up address is reused before the name is resolved again.
 DNS_TTL = 300.0
 _DNS_LOCK = threading.Lock()
@@ -1845,29 +1858,36 @@ def _missing_keys(event, now: datetime) -> frozenset[tuple[str, str]]:
     return frozenset(key for key in _needed_keys(event.sport) if key not in present)
 
 
+def _detail_done_age(event) -> float:
+    """How long a complete event waits before its detail odds are refreshed."""
+    sport = getattr(event, "sport", "") or ""
+    return float(DETAIL_DONE_BY_SPORT.get(sport, DETAIL_DONE))
+
+
 def _detail_age(event) -> float:
     """How long to wait before asking this event again."""
     if event.detail_at is None:
         return 0.0
     if not event.missing:
-        return DETAIL_DONE
+        return _detail_done_age(event)
     return min(DETAIL_MISS_CAP, DETAIL_OPEN * (2 ** min(event.detail_misses, 3)))
 
 
 def _needs_detail(event, now: datetime) -> bool:
-    """Whether a detail request can still add a market the boards may hold.
+    """Whether a detail request should run for this event.
 
-    The old rule asked only when a spread was missing, which left every soccer event
-    that carried a spread without details for a whole cycle. The rule now reads the
-    same table the boards read, so a market that is missing is always asked for, and
-    an event whose markets all arrived is not asked again for six seconds.
+    Missing markets are always asked for (after the open wait). Complete events are
+    asked again on a sport cadence: basketball and tennis totals only arrive on the
+    detail payload, and their prices go stale within a second or two if the loop
+    stops once every ALLOWED market is present.
     """
     missing = _missing_keys(event, now)
     event.missing = missing
-    if event.detail_at is not None:
-        if (now - event.detail_at).total_seconds() < _detail_age(event):
-            return False
-    return bool(missing)
+    if event.detail_at is None:
+        return bool(missing)
+    if (now - event.detail_at).total_seconds() < _detail_age(event):
+        return False
+    return True
 
 
 def _quote_key(item: dict) -> tuple:
@@ -2001,6 +2021,8 @@ class GoldbetLiveSource:
         self._overview_applied: dict[str, int] = {}
         self._detail_issued: dict[str, int] = {}
         self._detail_applied: dict[str, int] = {}
+        self._active_session = None
+        self._session_lock = threading.Lock()
 
     def start(self, board: QuoteBoard) -> None:
         self._board = board
@@ -2015,9 +2037,38 @@ class GoldbetLiveSource:
 
     def stop(self) -> None:
         self._stop.set()
+        self.force_recover()
         thread = self._thread
         if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
             thread.join(timeout=5)
+
+    def bind_session(self, session) -> None:
+        """Remembers the Edge session the collection loop is using right now."""
+        with self._session_lock:
+            self._active_session = session
+
+    def clear_session(self, session=None) -> None:
+        with self._session_lock:
+            if session is None or self._active_session is session:
+                self._active_session = None
+
+    def force_recover(self) -> None:
+        """Drops the live CDP sockets so the outer loop reopens Edge and cookies.
+
+        Used when the board has had no goldbet quotes for the watchdog window.
+        """
+        with self._session_lock:
+            session = self._active_session
+        if session is None:
+            logger.warning("goldbet force recover skipped, no active session")
+            return
+        logger.warning("goldbet force recover, dropping Edge sockets")
+        try:
+            drop = getattr(session, "drop_sockets", None)
+            if drop:
+                drop()
+        except Exception:
+            logger.exception("goldbet force recover failed")
 
     def stopped(self) -> bool:
         return self._stop.is_set()
@@ -2322,7 +2373,14 @@ class GoldbetLiveSource:
             self._detail_pending = len(missing)
             if not missing:
                 return 0
-            missing.sort(key=lambda event: (-len(event.missing), event.sport, event.event_id))
+            missing.sort(
+                key=lambda event: (
+                    _SPORT_DETAIL_PRIORITY.get(event.sport, 9),
+                    0 if event.missing else 1,
+                    -len(event.missing),
+                    event.event_id,
+                )
+            )
             cursor_key = "*" if sports is None else ",".join(sorted(sports))
             start = self._spread_cursor.get(cursor_key, 0) % len(missing)
             size = min(self._detail_batch, len(missing))
@@ -2410,9 +2468,9 @@ class GoldbetLiveSource:
                 self._detail_batch = min(DETAIL_BATCH, self._detail_batch + DETAIL_BATCH_STEP)
             batch = self._detail_batch
             pending = self._detail_pending
-        pause = max(1.0, DETAIL_TARGET - seconds)
+        pause = max(DETAIL_PAUSE_FLOOR, DETAIL_TARGET - seconds)
         if pending > batch * 2:
-            pause = min(pause, 2.0)
+            pause = min(pause, 0.5)
         return pause
 
     def block_detail(self, seconds: float = 600.0) -> None:
