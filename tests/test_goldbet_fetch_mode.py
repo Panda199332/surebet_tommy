@@ -264,7 +264,7 @@ class SessionModeTests(unittest.TestCase):
 
         with patch.object(goldbet_live, "_goldbet_get_tls", tls):
             rows = session.fetch_overviews([2])
-        self.assertEqual(rows, [{"id": "2", "ok": True, "body": LEO}])
+        self.assertEqual(rows, [{"id": "2", "ok": True, "body": LEO, "status": 200, "via": "tls"}])
         self.assertIn("idDiscipline=2", seen[0][0])
         self.assertEqual(seen[0][1], [("sid", "1")])
         self.assertEqual(seen[0][2], "agent")
@@ -280,7 +280,7 @@ class SessionModeTests(unittest.TestCase):
 
         with patch.object(goldbet_live, "_goldbet_get_tls", tls):
             rows = session.fetch_details([{"sid": "1", "eid": "10"}])
-        self.assertEqual(rows, [{"eid": "10", "ok": True, "body": LEO}])
+        self.assertEqual(rows, [{"eid": "10", "ok": True, "body": LEO, "status": 200, "via": "tls"}])
 
     def test_a_blocked_tls_request_falls_back_and_keeps_the_mode(self):
         session = self._session("tls")

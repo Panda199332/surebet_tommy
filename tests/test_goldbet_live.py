@@ -1497,6 +1497,80 @@ class CdpTests(unittest.TestCase):
             goldbet_live.RAW_LOG_PATH = previous
             shutil.rmtree(folder, ignore_errors=True)
 
+    def test_overview_and_detail_misses_log_status_codes(self):
+        folder = Path(tempfile.mkdtemp())
+        previous = goldbet_live.RAW_LOG_PATH
+        goldbet_live._reset_raw_logger()
+        goldbet_live.RAW_LOG_PATH = folder / "goldbet.log"
+        try:
+
+            def overview_get(url, cookies, agent, proxy):
+                if "idDiscipline=2" in url:
+                    raise TimeoutError("timed out")
+                return 503, "busy"
+
+            def detail_get(url, cookies, agent, proxy):
+                return 502, "bad gateway"
+
+            overview_rows = goldbet_live.http_overviews(
+                [1, 2],
+                [("sid", "1")],
+                "agent",
+                "",
+                get=overview_get,
+            )
+            detail_rows = goldbet_live.http_details(
+                [{"sid": "1", "eid": "10"}],
+                [("sid", "1")],
+                "agent",
+                "",
+                get=detail_get,
+            )
+            self.assertEqual(overview_rows[0]["status"], 503)
+            self.assertEqual(overview_rows[0]["error"], "http_503")
+            self.assertIn("TimeoutError", overview_rows[1]["error"])
+            self.assertEqual(detail_rows[0]["status"], 502)
+            self.assertEqual(detail_rows[0]["error"], "http_502")
+
+            source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+
+            class Session:
+                def fetch_overviews(self, sport_ids, on_row=None, issue=None):
+                    for row in overview_rows:
+                        item = dict(row)
+                        if issue is not None and item.get("seq") is None:
+                            item["seq"] = issue(item.get("id"))
+                        if on_row is not None:
+                            on_row(item)
+                    return overview_rows
+
+                def fetch_details(self, jobs):
+                    return detail_rows
+
+            self.assertFalse(source.refresh_overview(Session(), (1, 2)))
+            # Force the detail miss path without waiting for a live wanted batch.
+            goldbet_live.log_fetch_miss(
+                "detail-miss",
+                url="https://www.goldbet.it/api/sport/live/getDetailsEventLive/1/10",
+                status=detail_rows[0]["status"],
+                error=detail_rows[0]["error"],
+                eid="10",
+                via="tls",
+            )
+            self.assertTrue(goldbet_live.flush_raw_log())
+            text = goldbet_live.RAW_LOG_PATH.read_text(encoding="utf-8")
+            self.assertIn('"kind": "leo-miss"', text)
+            self.assertIn('"status": 503', text)
+            self.assertIn("TimeoutError", text)
+            self.assertIn('"kind": "detail-miss"', text)
+            self.assertIn('"status": 502', text)
+            diag = source.take_overview_diag()
+            self.assertEqual(diag.get("statuses"), [503, None])
+        finally:
+            goldbet_live._reset_raw_logger()
+            goldbet_live.RAW_LOG_PATH = previous
+            shutil.rmtree(folder, ignore_errors=True)
+
 
 class IntervalTests(unittest.TestCase):
     def test_pause_uses_only_the_remaining_interval(self):
@@ -1520,7 +1594,10 @@ class IntervalTests(unittest.TestCase):
             return 200, "{\"leo\":[]}"
 
         rows = goldbet_live.http_overviews([2], [("sid", "1")], "agent", "", get=get)
-        self.assertEqual(rows, [{"id": "2", "ok": True, "body": "{\"leo\":[]}"}])
+        self.assertEqual(
+            rows,
+            [{"id": "2", "ok": True, "body": "{\"leo\":[]}", "status": 200, "via": "tls"}],
+        )
         self.assertIn("idDiscipline=2", seen["url"])
         self.assertEqual(seen["cookies"], [("sid", "1")])
 
