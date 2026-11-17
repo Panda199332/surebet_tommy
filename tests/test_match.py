@@ -327,6 +327,23 @@ class UnmatchedReasonTests(unittest.TestCase):
         self.assertEqual(row.nearest.uid, "pinnacle:9")
         self.assertLess(row.score, 0.45)
 
+    def test_different_teams_with_different_scores_still_say_name_below_review(self):
+        rows = self.explain(
+            [
+                q(home="Brooklyn Nets", away="Philadelphia 76ers", score="0-0"),
+                q(
+                    book="pinnacle",
+                    source_event_id="9",
+                    home="Deportivo Berazategui",
+                    away="Obras Sanitarias",
+                    score="38-26",
+                ),
+            ]
+        )
+        row = rows[("goldbet", "1")]
+        self.assertEqual(row.reason, "name_below_review")
+        self.assertLess(row.score, 0.45)
+
     def test_a_partial_name_says_pending_alias(self):
         rows = self.explain(
             [

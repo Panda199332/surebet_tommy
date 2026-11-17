@@ -1537,14 +1537,14 @@ class TipGateSettingTests(unittest.TestCase):
         off = tip_gate(Settings(pinnacle_confirm=False), None)
         self.assertIsNone(off.max_age)
         self.assertIsNone(off.ws_max_silence)
-        self.assertEqual(off.goldbet_max_age, timedelta(seconds=3))
+        self.assertEqual(off.goldbet_max_age, timedelta(seconds=8))
         on = tip_gate(Settings(), None)
         self.assertEqual(on.max_age, timedelta(seconds=10))
         self.assertEqual(on.ws_max_silence, 20.0)
-        self.assertEqual(on.goldbet_max_age, timedelta(seconds=3))
+        self.assertEqual(on.goldbet_max_age, timedelta(seconds=8))
 
     def test_goldbet_leg_max_age_comes_from_env(self):
-        self.assertEqual(self.from_env().goldbet_leg_max_age, timedelta(seconds=3))
+        self.assertEqual(self.from_env().goldbet_leg_max_age, timedelta(seconds=8))
         self.assertEqual(
             self.from_env(SUREBET_GOLDBET_LEG_MAX_AGE="2").goldbet_leg_max_age,
             timedelta(seconds=2),

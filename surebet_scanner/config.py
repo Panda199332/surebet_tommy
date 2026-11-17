@@ -125,7 +125,9 @@ class Settings:
     pinnacle_confirm: bool = True
     pinnacle_leg_max_age: timedelta = timedelta(seconds=10)
     # Soft-book tip age: older Goldbet prices are usually already shorter on site.
-    goldbet_leg_max_age: timedelta = timedelta(seconds=3)
+    # Kept under max_leg_age (10s) but above a single slow page/detail round (~1–2s),
+    # so tips are not held as goldbet_stale while the board still compares the legs.
+    goldbet_leg_max_age: timedelta = timedelta(seconds=8)
     pinnacle_ws_max_silence: timedelta = timedelta(seconds=20)
     pinnacle_protect: timedelta = timedelta(seconds=3)
     # When a book stays empty (or the socket stays quiet) this long, force a recover.

@@ -61,10 +61,10 @@ class Unmatched:
 
     The reason says which rule refused it, so a missing match is read from the log
     instead of guessed: `no_candidate` (the other book has no event in the sport),
-    `score_disagree` (the names fit but the scores do not), `name_below_review`
-    (the names are too different to even ask), `pending_alias` (close enough to
-    ask an operator, not close enough to link) and `already_matched` (the
-    counterpart went to another event first).
+    `name_below_review` (the names are too different to even ask — checked before
+    the score), `score_disagree` (the names fit but the scores do not),
+    `pending_alias` (close enough to ask an operator, not close enough to link) and
+    `already_matched` (the counterpart went to another event first).
     """
 
     event: RawEvent
@@ -349,10 +349,13 @@ class EventMatcher:
             marker = marker_clash(event, other, flip, self.aliases)
             if marker:
                 reason = "marker_mismatch"
+            elif value < REVIEW:
+                # Names that do not fit must not be blamed on the score: the nearest
+                # candidate is then a different match, and score_disagree was drowning
+                # the real reason in drop.log (Nets → Argentine women's league, etc.).
+                reason = "name_below_review"
             elif not agree:
                 reason = "score_disagree"
-            elif value < REVIEW:
-                reason = "name_below_review"
             elif value < AUTO:
                 reason = "pending_alias"
             else:

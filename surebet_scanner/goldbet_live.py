@@ -426,7 +426,7 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
     done = threading.Event()
 
     def details() -> None:
-        while not source.stopped() and not done.is_set():
+        while not source.stopped() and not done.is_set() and not source.session_needs_recover():
             started = time.monotonic()
             jobs = 0
             detail_ok = True
@@ -438,13 +438,33 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
                 # page is not hammered while it is refusing.
                 source.block_detail()
                 source.reopen_live(session)
+            except GoldbetSessionDead:
+                detail_ok = False
+                done.set()
+                spent = time.monotonic() - started
+                pause = source.note_detail_round(spent, jobs)
+                state = source.detail_state()
+                timing = {
+                    "loop": "detail",
+                    "mode": getattr(source, "fetch_mode", ""),
+                    "detail_s": round(spent, 3),
+                    "detail_jobs": jobs,
+                    "detail_ok": detail_ok,
+                    "detail_pause_s": round(pause, 3),
+                    "detail_batch": state["batch"],
+                    "detail_pending": state["pending"],
+                    "detail_blocked": state["blocked"],
+                }
+                timing.update(source.take_detail_diag())
+                log_timing(timing)
+                return
             except Exception:
                 detail_ok = False
                 logger.warning("goldbet detail loop failed")
             spent = time.monotonic() - started
             pause = source.note_detail_round(spent, jobs)
             state = source.detail_state()
-            if source.stopped() or done.is_set():
+            if source.stopped() or done.is_set() or source.session_needs_recover():
                 return
             timing = {
                 "loop": "detail",
@@ -458,6 +478,8 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
                 "detail_blocked": state["blocked"],
             }
             timing.update(source.take_detail_diag())
+            if timing.get("error"):
+                timing["detail_ok"] = False
             log_timing(timing)
             if done.wait(pause):
                 return
@@ -465,6 +487,8 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
     def overview_loop(sport_ids: tuple[int, ...], loop_floor: float) -> None:
         interval = loop_floor
         while not source.stopped():
+            if source.session_needs_recover():
+                raise GoldbetSessionDead("recover")
             started = time.monotonic()
             overview_ok = False
             try:
@@ -472,6 +496,8 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
             except GoldbetBlocked:
                 source.reopen_live(session)
                 overview_ok = False
+            except GoldbetSessionDead:
+                raise
             overview_s = time.monotonic() - started
             pause = pause_after(overview_s, interval)
             nxt = next_interval(interval, loop_floor, overview_ok)
@@ -499,12 +525,20 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
             interval = nxt
             if source.stopped():
                 return
+            if source.session_needs_recover():
+                raise GoldbetSessionDead("recover")
             sleep(session, pause)
+
+    def overview_worker(sport_ids: tuple[int, ...], loop_floor: float) -> None:
+        try:
+            overview_loop(sport_ids, loop_floor)
+        except GoldbetSessionDead:
+            source.mark_session_dead("recover")
 
     thread = threading.Thread(target=details, name="goldbet-detail", daemon=True)
     workers = [
         threading.Thread(
-            target=overview_loop,
+            target=overview_worker,
             args=group,
             name="goldbet-overview-" + "-".join(str(sport_id) for sport_id in group[0]),
             daemon=True,
@@ -516,11 +550,16 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
         worker.start()
     try:
         overview_loop(*groups[-1])
+    except GoldbetSessionDead:
+        source.mark_session_dead("recover")
+        raise
     finally:
         done.set()
         for worker in workers:
             worker.join(timeout=5)
         thread.join(timeout=5)
+    if source.session_needs_recover() and not source.stopped():
+        raise GoldbetSessionDead("recover")
 
 
 def _step(action, *args) -> bool:
@@ -564,6 +603,13 @@ def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...] | None
                 logger.warning("could not open the goldbet proxy: %s", exc)
                 source.mark_failed()
                 return
+            except GoldbetSessionDead as exc:
+                logger.warning("goldbet session ended (%s), reopening Edge", exc)
+                source.mark_failed()
+                if session is not None:
+                    session.drop_sockets()
+                if not source.stopped():
+                    source._stop.wait(REOPEN_PAUSE)
             except Exception:
                 logger.exception("goldbet collection stopped")
                 source.mark_failed()
@@ -610,6 +656,22 @@ class ProxyAuthError(Exception):
 
 class GoldbetBlocked(Exception):
     """Cookies were rejected. Reopen the live page with Edge."""
+
+
+class GoldbetSessionDead(Exception):
+    """Edge CDP is unusable. Drop the run_session loop so Edge is reattached."""
+
+
+def _session_dead_error(exc: BaseException) -> bool:
+    """True when the page socket or Edge process must be opened again."""
+    if isinstance(exc, GoldbetSessionDead):
+        return True
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    if isinstance(exc, RuntimeError):
+        text = str(exc).strip().casefold()
+        return text in {"cdp", "cdp page", "closed", "edge exited"} or text.startswith("cdp")
+    return False
 
 
 def _goldbet_blocked(status: int, body: str) -> bool:
@@ -1205,6 +1267,23 @@ def _reset_timing_logger() -> None:
         _timing_logger = None
 
 
+def _compact_raw_body(kind: str, body: object) -> object:
+    """Keeps goldbet.log small: success payloads store counts, not the full leo/detail JSON.
+
+    Miss rows (leo-miss / detail-miss) and other kinds stay as given. A full dump of
+    every overview made the log grow past a gigabyte in one evening.
+    """
+    if kind not in {"leo", "detail"} or not isinstance(body, dict):
+        return body
+    if body.get("error"):
+        return body
+    if kind == "leo":
+        leo = body.get("leo")
+        return {"ok": True, "leo_events": len(leo) if isinstance(leo, list) else 0}
+    keys = sorted(str(key) for key in body.keys())
+    return {"ok": True, "keys": keys[:16], "key_count": len(keys)}
+
+
 def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
     """Passes the received Goldbet body to another thread. Proxy and cookies are not included."""
     record = {
@@ -1212,7 +1291,7 @@ def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None
         "kind": kind,
         "url": url,
         "status": status,
-        "body": body,
+        "body": _compact_raw_body(kind, body),
     }
     _ensure_raw_thread()
     try:
@@ -1590,6 +1669,8 @@ class CdpSession:
         # True once the direct client is refused, so the page is used for the rest
         # of the session instead of asking again on every call.
         self._http_down = False
+        # Last tls_skip reason already written to goldbet.log (avoid per-cycle spam).
+        self._tls_skip_logged: str | None = None
         self._page_lock = threading.Lock()
 
     def open(self) -> None:
@@ -1697,6 +1778,7 @@ class CdpSession:
         self._cookies = None
         self._user_agent = ""
         self._http_down = False
+        self._tls_skip_logged = None
 
     def goto(self, url: str) -> None:
         with self._page_lock:
@@ -1717,7 +1799,8 @@ class CdpSession:
         self._evaluate(CLICK_PREFERITI)
 
     def fetch_overviews(self, sport_ids: tuple[int, ...] | list[int], on_row=None, issue=None) -> list:
-        if not self._direct_down():
+        skip = self._tls_skip_reason()
+        if skip is None:
             cookies, agent = self._copy_auth()
             if cookies:
                 try:
@@ -1735,9 +1818,14 @@ class CdpSession:
                 except Exception as error:
                     self._mark_direct_down(error)
                 else:
+                    self._tls_skip_logged = None
                     if not rows or any(row.get("ok") for row in rows if isinstance(row, dict)):
                         return rows
                     self._mark_direct_down("no sport answered")
+            else:
+                self._note_tls_skip("no_cookies", sport_ids=list(sport_ids))
+        elif skip != "mode":
+            self._note_tls_skip(skip, sport_ids=list(sport_ids))
         with self._page_lock:
             expression = f"({FETCH_OVERVIEWS})({json.dumps(list(sport_ids))})"
             try:
@@ -1762,15 +1850,23 @@ class CdpSession:
         return rows
 
     def fetch_details(self, jobs: list[dict]) -> list:
-        if not self._direct_down():
+        skip = self._tls_skip_reason()
+        if skip is None:
             cookies, agent = self._copy_auth()
             if cookies:
                 try:
-                    return http_details(jobs, cookies, agent, self.proxy, get=self._direct_get())
+                    rows = http_details(jobs, cookies, agent, self.proxy, get=self._direct_get())
                 except GoldbetBlocked:
                     self._mark_direct_down("blocked")
                 except Exception as error:
                     self._mark_direct_down(error)
+                else:
+                    self._tls_skip_logged = None
+                    return rows
+            else:
+                self._note_tls_skip("no_cookies", jobs=len(jobs))
+        elif skip != "mode":
+            self._note_tls_skip(skip, jobs=len(jobs))
         with self._page_lock:
             expression = f"({FETCH_DETAILS})({json.dumps(jobs)})"
             try:
@@ -1789,9 +1885,27 @@ class CdpSession:
                 row.setdefault("via", "page")
         return rows
 
+    def _tls_skip_reason(self) -> str | None:
+        """Why TLS cannot run this call, or None when the direct client may be used."""
+        if self.fetch_mode != FETCH_TLS:
+            return "mode"
+        if self._http_down:
+            return "http_down"
+        if not tls_available():
+            return "no_curl"
+        return None
+
+    def _note_tls_skip(self, reason: str, **extra) -> None:
+        """Records once per sticky reason that tls mode fell through to the page."""
+        if self._tls_skip_logged == reason:
+            return
+        self._tls_skip_logged = reason
+        log_fetch_miss("leo-miss", error=f"tls_skip:{reason}", via="tls", **extra)
+        logger.warning("goldbet tls skipped (%s), reading via the browser", reason)
+
     def _direct_down(self) -> bool:
         """True when the page has to send the request."""
-        return self.fetch_mode != FETCH_TLS or self._http_down or not tls_available()
+        return self._tls_skip_reason() is not None
 
     def _direct_get(self):
         """The direct client http_overviews and http_details use."""
@@ -1799,6 +1913,7 @@ class CdpSession:
 
     def _mark_direct_down(self, reason: object) -> None:
         self._http_down = True
+        self._tls_skip_logged = None
         label = _exception_label(reason) if isinstance(reason, BaseException) else str(reason)
         log_fetch_miss("leo-miss", error=f"tls_down:{label}", via="tls")
         logger.warning("goldbet tls request failed (%s), reading again via the browser", reason)
@@ -1820,8 +1935,12 @@ class CdpSession:
             return None
 
     def _session_auth(self) -> tuple[list[tuple[str, str]], str]:
+        # An empty jar must not be cached: page fetch can still work via credentials
+        # while Network.getCookies is briefly empty, and tls would then stay skipped.
         if self._cookies is None:
-            self._cookies = self._read_cookie_pairs()
+            found = self._read_cookie_pairs()
+            if found:
+                self._cookies = found
         if not self._user_agent:
             try:
                 agent = self._evaluate("navigator.userAgent")
@@ -1829,7 +1948,8 @@ class CdpSession:
                 agent = ""
             if isinstance(agent, str):
                 self._user_agent = agent
-        return list(self._cookies), self._user_agent
+        cookies = list(self._cookies) if self._cookies is not None else []
+        return cookies, self._user_agent
 
     def _read_cookie_pairs(self) -> list[tuple[str, str]]:
         result = self._require_page().call("Network.getCookies", {"urls": [HOME_URL, LIVE_URL]})
@@ -2168,12 +2288,16 @@ class GoldbetLiveSource:
         self._detail_applied: dict[str, int] = {}
         self._active_session = None
         self._session_lock = threading.Lock()
+        # Set when CDP is dead or the watchdog kicks: run_session must exit so
+        # _run_one_edge can reconnect or open Edge again.
+        self._session_dead = threading.Event()
 
     def start(self, board: QuoteBoard) -> None:
         self._board = board
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
+        self._session_dead.clear()
         logger.info("goldbet fetch mode=%s impersonate=%s", self.fetch_mode, self.impersonate)
         if self.fetch_mode == FETCH_TLS and not tls_available():
             logger.warning("curl_cffi is not installed so goldbet will read through the browser")
@@ -2191,17 +2315,30 @@ class GoldbetLiveSource:
         """Remembers the Edge session the collection loop is using right now."""
         with self._session_lock:
             self._active_session = session
+            self._session_dead.clear()
 
     def clear_session(self, session=None) -> None:
         with self._session_lock:
             if session is None or self._active_session is session:
                 self._active_session = None
 
+    def session_needs_recover(self) -> bool:
+        return self._session_dead.is_set()
+
+    def mark_session_dead(self, reason: object = "") -> None:
+        """Asks run_session to exit so Edge sockets are reattached."""
+        label = _exception_label(reason) if isinstance(reason, BaseException) else str(reason or "cdp")
+        if not self._session_dead.is_set():
+            logger.warning("goldbet session dead (%s), reopening Edge", label)
+        self._session_dead.set()
+
     def force_recover(self) -> None:
         """Drops the live CDP sockets so the outer loop reopens Edge and cookies.
 
         Used when the board has had no goldbet quotes for the watchdog window.
+        Marks the session dead so run_session exits instead of spinning on cdp errors.
         """
+        self.mark_session_dead("force_recover")
         with self._session_lock:
             session = self._active_session
         if session is None:
@@ -2564,12 +2701,17 @@ class GoldbetLiveSource:
         except GoldbetBlocked:
             self._set_overview_diag(rows=diag_rows, blocked=seen["blocked"], error="blocked")
             raise
+        except GoldbetSessionDead:
+            raise
         except Exception as exc:
             label = _exception_label(exc)
             log_fetch_miss("leo-miss", error=label, via="overview", sport_ids=list(ids))
             self._set_overview_diag(rows=diag_rows, error=label)
             logger.warning("goldbet overview request failed (%s)", label)
             self._remember_miss()
+            if _session_dead_error(exc):
+                self.mark_session_dead(exc)
+                raise GoldbetSessionDead(label) from exc
             return False
         self._set_overview_diag(
             rows=diag_rows,
@@ -2635,11 +2777,16 @@ class GoldbetLiveSource:
         except GoldbetBlocked:
             self._set_detail_diag(jobs=len(jobs), error="blocked")
             raise
+        except GoldbetSessionDead:
+            raise
         except Exception as exc:
             label = _exception_label(exc)
             log_fetch_miss("detail-miss", error=label, via="detail", jobs=len(jobs))
             self._set_detail_diag(jobs=len(jobs), error=label)
             logger.warning("goldbet odds request failed (%s)", label)
+            if _session_dead_error(exc):
+                self.mark_session_dead(exc)
+                raise GoldbetSessionDead(label) from exc
             return 0
         if not isinstance(results, list):
             self._set_detail_diag(jobs=len(jobs), error="bad_result")
@@ -2809,7 +2956,15 @@ class GoldbetLiveSource:
             self._fail_gen += 1
 
     def sleep_with_odds(self, session, seconds: float) -> None:
-        self._stop.wait(seconds)
+        """Waits, but wakes early on stop or when the session must be reattached."""
+        if seconds <= 0:
+            return
+        deadline = time.monotonic() + seconds
+        while not self._stop.is_set() and not self._session_dead.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self._stop.wait(min(0.25, remaining))
 
 
 def proxy_config(proxy: str) -> dict:

@@ -100,7 +100,7 @@ class TipGate:
     """
 
     max_age: timedelta | None = timedelta(seconds=10)
-    goldbet_max_age: timedelta | None = timedelta(seconds=3)
+    goldbet_max_age: timedelta | None = timedelta(seconds=8)
     ws_max_silence: float | None = 20.0
     silent_seconds: Callable[[datetime], float | None] | None = None
     block_integer: bool = True

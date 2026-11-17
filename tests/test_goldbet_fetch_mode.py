@@ -331,11 +331,61 @@ class SessionModeTests(unittest.TestCase):
         self.assertFalse(session._http_down)
         self.assertEqual(session.fetch_mode, "tls")
 
+    def test_a_missing_curl_cffi_logs_tls_skip_once(self):
+        session = self._session("tls")
+        misses = []
+
+        with (
+            patch.object(goldbet_live, "tls_available", lambda: False),
+            patch.object(
+                goldbet_live,
+                "log_fetch_miss",
+                lambda kind, **fields: misses.append((kind, fields)),
+            ),
+        ):
+            session.fetch_overviews([1])
+            session.fetch_overviews([1])
+        skips = [row for row in misses if row[1].get("error") == "tls_skip:no_curl"]
+        self.assertEqual(len(skips), 1)
+        self.assertEqual(session._tls_skip_logged, "no_curl")
+
+    def test_empty_cookies_are_not_cached_so_tls_can_retry(self):
+        session = self._session("tls")
+        session._cookies = None
+        reads = []
+
+        def read():
+            reads.append(1)
+            if len(reads) == 1:
+                return []
+            return [("sid", "1")]
+
+        session._read_cookie_pairs = read
+        tls_calls = []
+
+        def tls(url, cookies, agent, proxy, **options):
+            tls_calls.append(list(cookies))
+            return 200, LEO
+
+        with patch.object(goldbet_live, "_goldbet_get_tls", tls):
+            first = session.fetch_overviews([1])
+            self.assertEqual(first, self.PAGE_ROWS)
+            self.assertEqual(tls_calls, [])
+            self.assertIsNone(session._cookies)
+            session._evaluate = lambda expression, await_promise=False: self.fail(
+                "the page must not be used after cookies appear"
+            )
+            second = session.fetch_overviews([1])
+        self.assertEqual(second[0].get("via"), "tls")
+        self.assertEqual(tls_calls, [[("sid", "1")]])
+        self.assertEqual(len(reads), 2)
+
     def test_a_reopened_page_tries_tls_again(self):
         session = self._session("tls")
         session._http_down = True
         session.clear_cookies()
         self.assertFalse(session._http_down)
+        self.assertIsNone(session._tls_skip_logged)
 
 
 class SourceWiringTests(unittest.TestCase):

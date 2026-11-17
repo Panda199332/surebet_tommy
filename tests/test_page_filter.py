@@ -324,9 +324,13 @@ class TipGateTests(unittest.TestCase):
         reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle"))), NOW)
         self.assertEqual(reason, "pinnacle_stale")
 
-    def test_a_stale_goldbet_leg_alone_is_not_refused(self):
-        # The client re-reads the goldbet price itself, so that side is its job.
-        self.assertIsNone(TipGate().reason(gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle"))), NOW))
+    def test_a_stale_goldbet_leg_is_refused(self):
+        # Soft-book prices move fast on site; tips hold back when Goldbet is older than 8s.
+        reason = TipGate().reason(gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle"))), NOW)
+        self.assertEqual(reason, "goldbet_stale")
+
+    def test_a_goldbet_leg_inside_the_soft_limit_is_sent(self):
+        self.assertIsNone(TipGate().reason(gated_tip(ages=((8.0, "goldbet"), (0.0, "pinnacle"))), NOW))
 
     def test_a_stale_reference_on_a_third_book_is_refused_too(self):
         reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (11.0, "bet365"))), NOW)

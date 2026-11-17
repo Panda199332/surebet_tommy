@@ -1,5 +1,91 @@
 {
-  "manual": [],
+  "manual": [
+    {
+      "book": "goldbet",
+      "raw": "Martinica",
+      "canonical": "martinique"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Martinique",
+      "canonical": "martinique"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Umbc Retrievers",
+      "canonical": "umbc"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "MD Baltimore County",
+      "canonical": "umbc"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Iona Gaels",
+      "canonical": "iona"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Iona",
+      "canonical": "iona"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Hoole, Casey",
+      "canonical": "casey hoole"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Casey Hoole",
+      "canonical": "casey hoole"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Broska, Florian",
+      "canonical": "florian broska"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Florian Broska",
+      "canonical": "florian broska"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Paranaense PR",
+      "canonical": "athletico paranaense ii"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Athletico Paranaense II",
+      "canonical": "athletico paranaense ii"
+    },
+    {
+      "book": "goldbet",
+      "raw": "PARANA",
+      "canonical": "parana"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Parana",
+      "canonical": "parana"
+    },
+    {
+      "book": "goldbet",
+      "raw": "CA Penarol",
+      "canonical": "penarol"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "CA Penarol",
+      "canonical": "penarol"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Club Nacional",
+      "canonical": "nacional"
+    }
+  ],
   "auto": [
     {
       "book": "goldbet",

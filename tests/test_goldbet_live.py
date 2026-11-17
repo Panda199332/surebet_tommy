@@ -31,6 +31,7 @@ from surebet_scanner.goldbet_live import (
     REOPEN_PAUSE,
     CdpConnection,
     GoldbetLiveSource,
+    GoldbetSessionDead,
     LiveEvent,
     ProxyAuthError,
     _already_fetched,
@@ -1212,6 +1213,59 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(session.events[-1], "close")
             self.assertLess(session.events.index("reconnect"), session.events.index("close"))
 
+    def test_cdp_timeout_ends_run_session_as_session_dead(self):
+        source = GoldbetLiveSource(runner=lambda _source: None)
+
+        class Session:
+            def goto(self, url):
+                return None
+
+            def fetch_overviews(self, sport_ids, on_row=None, issue=None):
+                raise TimeoutError("Runtime.evaluate")
+
+            def fetch_details(self, jobs):
+                return []
+
+        with self.assertRaises(GoldbetSessionDead):
+            run_session(source, Session(), lambda _session, _seconds: None)
+        self.assertTrue(source.session_needs_recover())
+
+    def test_force_recover_wakes_run_session_to_reattach(self):
+        source = GoldbetLiveSource(runner=lambda _source: None)
+        dropped = {"n": 0}
+
+        class Session:
+            def goto(self, url):
+                return None
+
+            def fetch_overviews(self, sport_ids, on_row=None, issue=None):
+                rows = []
+                for sport_id in sport_ids:
+                    row = {"id": str(sport_id), "ok": True, "body": "{\"leo\":[]}"}
+                    if issue is not None:
+                        row["seq"] = issue(sport_id)
+                    if on_row is not None:
+                        on_row(row)
+                    rows.append(row)
+                return rows
+
+            def fetch_details(self, jobs):
+                return []
+
+            def drop_sockets(self):
+                dropped["n"] += 1
+
+        session = Session()
+        source.bind_session(session)
+
+        def sleep(_session, _seconds):
+            source.force_recover()
+
+        with self.assertRaises(GoldbetSessionDead):
+            run_session(source, session, sleep)
+        self.assertGreaterEqual(dropped["n"], 1)
+        self.assertTrue(source.session_needs_recover())
+
     def test_dead_edge_is_opened_again_until_stop(self):
         source = GoldbetLiveSource(runner=lambda _source: None)
         lock = threading.Lock()
@@ -1474,7 +1528,7 @@ class CdpTests(unittest.TestCase):
         self.assertIsNone(leo_payload('{"leo":{}}'))
         self.assertIsNone(leo_payload("not-json"))
 
-    def test_raw_log_keeps_the_scraped_body(self):
+    def test_raw_log_compacts_success_bodies(self):
         folder = Path(tempfile.mkdtemp())
         previous = goldbet_live.RAW_LOG_PATH
         goldbet_live._reset_raw_logger()
@@ -1488,9 +1542,10 @@ class CdpTests(unittest.TestCase):
             )
             self.assertTrue(goldbet_live.flush_raw_log())
             text = goldbet_live.RAW_LOG_PATH.read_text(encoding="utf-8")
-            self.assertIn("A - B", text)
+            self.assertIn('"leo_events": 1', text)
             self.assertIn("calcio", text)
             self.assertIn('"kind": "leo"', text)
+            self.assertNotIn("A - B", text)
             self.assertNotIn("password", text)
         finally:
             goldbet_live._reset_raw_logger()
