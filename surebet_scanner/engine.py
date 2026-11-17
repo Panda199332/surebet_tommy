@@ -39,7 +39,7 @@ from .models import (
     Surebet,
     line_token,
 )
-from .names import parse_score
+from .names import parse_score, parsed_scores_compatible
 
 _ONE = Decimal(1)
 _TWO = Decimal(2)
@@ -165,9 +165,13 @@ class SurebetEngine:
         views: list[Surebet] = []
         compared = 0
         for event in matches:
-            allowed, flags = _score_gate(event, self.settings.require_score)
+            allowed, flags = _score_gate(
+                event,
+                self.settings.require_score,
+                self.settings.score_tolerance,
+            )
             if not allowed:
-                reason = _score_reason(event)
+                reason = _score_reason(event, self.settings.score_tolerance)
                 stats.drop("scan", reason, event)
                 stats.detail(
                     ("scan", reason, event.id),
@@ -718,16 +722,31 @@ def _choose(sides: tuple[str, ...], options: dict[str, list[Quote]]) -> tuple[Qu
     return winner
 
 
-def _score_reason(event: MatchedEvent) -> str:
+def _scores_within_tolerance(
+    present: list[tuple[int, int]], tolerance: int
+) -> bool:
+    """True when every pair of book scores is exact or a one-side lag within tolerance."""
+    if len(present) < 2:
+        return True
+    for i, left in enumerate(present):
+        for right in present[i + 1 :]:
+            if not parsed_scores_compatible(left, right, tolerance):
+                return False
+    return True
+
+
+def _score_reason(event: MatchedEvent, tolerance: int = 2) -> str:
     """Why the score gate refused the event, for the drop log."""
     parsed = [parse_score(score) for score in event.scores.values()]
     present = [item for item in parsed if item is not None]
-    if len(present) >= 2 and any(item != present[0] for item in present[1:]):
+    if len(present) >= 2 and not _scores_within_tolerance(present, tolerance):
         return "score_mismatch"
     return "score_missing"
 
 
-def _score_gate(event: MatchedEvent, require_score: bool) -> tuple[bool, tuple[str, ...]]:
+def _score_gate(
+    event: MatchedEvent, require_score: bool, tolerance: int = 2
+) -> tuple[bool, tuple[str, ...]]:
     present = []
     missing = False
     for score in event.scores.values():
@@ -736,7 +755,9 @@ def _score_gate(event: MatchedEvent, require_score: bool) -> tuple[bool, tuple[s
             missing = True
             continue
         present.append(parsed)
-    if len(present) >= 2 and any(item != present[0] for item in present[1:]):
+    # Same lag rule as matching: one side may trail by a few points; both sides
+    # moving means a different game moment and must not open a tip.
+    if len(present) >= 2 and not _scores_within_tolerance(present, tolerance):
         return False, ()
     if missing or len(event.scores) < 2:
         if require_score:

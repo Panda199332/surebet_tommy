@@ -212,6 +212,21 @@ def score_gap(left: tuple[int, int], right: tuple[int, int]) -> int:
     return max(abs(left[0] - right[0]), abs(left[1] - right[1]))
 
 
+def parsed_scores_compatible(
+    left: tuple[int, int], right: tuple[int, int], tolerance: int = 2
+) -> bool:
+    """Same rule as scores_compatible, for already-parsed (home, away) pairs.
+
+    One feed may lag by a point or two on a single side. Differences on both sides
+    mean a different moment (or match) and never pass.
+    """
+    if left == right:
+        return True
+    if left[0] != right[0] and left[1] != right[1]:
+        return False
+    return score_gap(left, right) <= tolerance
+
+
 def scores_compatible(left: str, right: str, flipped: bool, tolerance: int = 2) -> bool:
     """Scores where one side is equal and the other is a moment behind.
 
@@ -225,11 +240,7 @@ def scores_compatible(left: str, right: str, flipped: bool, tolerance: int = 2) 
     b = oriented_score(right, flipped)
     if a is None or b is None:
         return False
-    if a == b:
-        return True
-    if a[0] != b[0] and a[1] != b[1]:
-        return False
-    return score_gap(a, b) <= tolerance
+    return parsed_scores_compatible(a, b, tolerance)
 
 
 def swap_score_text(score: str) -> str:

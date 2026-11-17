@@ -1128,11 +1128,76 @@ class EngineTests(unittest.TestCase):
         )
         self.assertEqual(unknown.opened, ())
 
+        # Both sides differ → still a hard mismatch (not a one-side feed lag).
         mismatch = self.engine.update(
-            [event([q(), q(book="pinnacle", side=AWAY, odds=Decimal("2.15"))], scores={"goldbet": "1-0", "pinnacle": "0-0"})],
+            [event([q(), q(book="pinnacle", side=AWAY, odds=Decimal("2.15"))], scores={"goldbet": "2-1", "pinnacle": "0-0"})],
             NOW,
         )
         self.assertEqual(mismatch.opened, ())
+
+        # One-side lag within tolerance must not block a tip (NBA-style delay).
+        lagged = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(
+                            sport="Basketball",
+                            market="Total",
+                            period="Q1",
+                            line=Decimal("22.5"),
+                            side=OVER,
+                            odds=Decimal("2.10"),
+                        ),
+                        q(
+                            sport="Basketball",
+                            book="pinnacle",
+                            market="Total",
+                            period="Q1",
+                            line=Decimal("22.5"),
+                            side=UNDER,
+                            odds=Decimal("2.15"),
+                            source_event_id="2",
+                        ),
+                    ],
+                    scores={"goldbet": "52-52", "pinnacle": "52-54"},
+                    sport="Basketball",
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(len(lagged.opened), 1)
+
+        # Gap above tolerance on one side still refuses.
+        too_far = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(
+                            sport="Basketball",
+                            market="Total",
+                            period="Q1",
+                            line=Decimal("22.5"),
+                            side=OVER,
+                            odds=Decimal("2.10"),
+                        ),
+                        q(
+                            sport="Basketball",
+                            book="pinnacle",
+                            market="Total",
+                            period="Q1",
+                            line=Decimal("22.5"),
+                            side=UNDER,
+                            odds=Decimal("2.15"),
+                            source_event_id="2",
+                        ),
+                    ],
+                    scores={"goldbet": "52-52", "pinnacle": "52-55"},
+                    sport="Basketball",
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(too_far.opened, ())
 
         old = self.engine.update(
             [

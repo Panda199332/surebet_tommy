@@ -418,6 +418,11 @@ class LooseNameTests(unittest.TestCase):
         self.assertTrue(scores_compatible("20-18", "20-19", False))
         self.assertFalse(scores_compatible("20-18", "21-19", False))
         self.assertFalse(scores_compatible("20-18", "23-18", False))
+        from surebet_scanner.names import parsed_scores_compatible
+
+        self.assertTrue(parsed_scores_compatible((52, 52), (52, 54)))
+        self.assertFalse(parsed_scores_compatible((52, 52), (52, 55)))
+        self.assertFalse(parsed_scores_compatible((96, 79), (94, 77)))
 
     def test_a_score_that_differs_blocks_the_pair(self):
         matcher = EventMatcher()

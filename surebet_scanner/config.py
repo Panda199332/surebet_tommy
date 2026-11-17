@@ -95,6 +95,9 @@ class Settings:
     max_middle_gap: Decimal | None = Decimal("1")
     max_leg_age: timedelta = timedelta(seconds=10)
     require_score: bool = True
+    # Live feeds lag: allow this many points on one side only (same rule as matching).
+    # 0 keeps the tip gate exact; default 2 matches names.scores_compatible.
+    score_tolerance: int = 2
     pinnacle_rps: float = 20
     pinnacle_refresh: float = 1.0
     loop_interval: float = 0.05
@@ -159,6 +162,7 @@ class Settings:
             llm_max_per_hour=int(_number("SUREBET_LLM_MAX_PER_HOUR", 120.0, 0.0, 100000.0)),
             llm_min_confidence=_number("SUREBET_LLM_MIN_CONFIDENCE", 0.85, 0.0, 1.0),
             require_score=_flag("SUREBET_REQUIRE_SCORE", True),
+            score_tolerance=int(_number("SUREBET_SCORE_TOLERANCE", 2.0, 0.0, 10.0)),
             pinnacle_confirm=_flag("SUREBET_PINNACLE_CONFIRM", True),
             watchdog_enabled=_flag("SUREBET_WATCHDOG", True),
             block_integer_tips=_flag("SUREBET_BLOCK_INTEGER_TIPS", True),
