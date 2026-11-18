@@ -18,6 +18,7 @@ from .names import (
     player_score,
     scores_agree,
     scores_compatible,
+    sport_player_score,
     swap_score_text,
     tokens,
 )
@@ -527,14 +528,21 @@ def _events(quotes: list[Quote]) -> list[RawEvent]:
     return events
 
 
-def _name_score(book_a: str, raw_a: str, book_b: str, raw_b: str, aliases: AliasBook) -> float:
+def _name_score(
+    book_a: str,
+    raw_a: str,
+    book_b: str,
+    raw_b: str,
+    aliases: AliasBook,
+    sport: str = "",
+) -> float:
     alias_a = aliases.lookup(book_a, raw_a)
     alias_b = aliases.lookup(book_b, raw_b)
     if alias_a and alias_b:
         return 1.0 if alias_a.casefold() == alias_b.casefold() else 0.0
-    left = tokens(alias_a or raw_a)
-    right = tokens(alias_b or raw_b)
-    return player_score(left, right)
+    left = alias_a or raw_a
+    right = alias_b or raw_b
+    return sport_player_score(sport, left, right)
 
 
 def _combine(home: float, away: float) -> float:
@@ -584,10 +592,11 @@ def explain_pair(
     name the closest candidate and its score instead of only saying "no match".
     `tolerance` is the one-side live lag the sport allows (Soccer 0, Basketball 2).
     """
-    direct_home = _name_score(left.book, left.home, right.book, right.home, aliases)
-    direct_away = _name_score(left.book, left.away, right.book, right.away, aliases)
-    swapped_home = _name_score(left.book, left.home, right.book, right.away, aliases)
-    swapped_away = _name_score(left.book, left.away, right.book, right.home, aliases)
+    sport = left.sport or right.sport
+    direct_home = _name_score(left.book, left.home, right.book, right.home, aliases, sport)
+    direct_away = _name_score(left.book, left.away, right.book, right.away, aliases, sport)
+    swapped_home = _name_score(left.book, left.home, right.book, right.away, aliases, sport)
+    swapped_away = _name_score(left.book, left.away, right.book, right.home, aliases, sport)
     direct = (direct_home + direct_away) / 2
     swapped = (swapped_home + swapped_away) / 2
     flipped = swapped > direct

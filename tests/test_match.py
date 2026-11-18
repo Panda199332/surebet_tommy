@@ -7,7 +7,14 @@ from decimal import Decimal
 from pathlib import Path
 
 from surebet_scanner.match import AliasBook, EventMatcher, orient
-from surebet_scanner.names import player_score, scores_compatible, tokens
+from surebet_scanner.names import (
+    normalize_tennis_name,
+    player_score,
+    scores_compatible,
+    sport_player_score,
+    tennis_player_score,
+    tokens,
+)
 from surebet_scanner.models import (
     AWAY_TOTAL,
     DOUBLE_CHANCE,
@@ -20,7 +27,6 @@ from surebet_scanner.models import (
     X_TWO,
     Quote,
 )
-from surebet_scanner.names import player_score, scores_compatible, tokens
 
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
 
@@ -446,6 +452,82 @@ class LooseNameTests(unittest.TestCase):
             ]
         )
         self.assertEqual(linked, [])
+
+
+class TennisNameTests(unittest.TestCase):
+    """Goldbet `Last, I` labels against Pinnacle `First Last` forms."""
+
+    def test_comma_form_flips_to_given_then_surname(self):
+        self.assertEqual(normalize_tennis_name("Searle, H"), "H Searle")
+        self.assertEqual(normalize_tennis_name("Van Wyk, K"), "K Van Wyk")
+        cleaned = normalize_tennis_name("Grammatikopoulou,/- Allen, V").casefold()
+        self.assertIn("allen", cleaned)
+        self.assertIn("grammatikopoulou", cleaned)
+
+    def test_multiword_surname_with_initial_scores_high(self):
+        self.assertGreaterEqual(tennis_player_score("Van Wyk, K", "Karen Van Wyk"), 0.9)
+        self.assertGreaterEqual(tennis_player_score("Bondioli, F", "Federico Bondioli"), 0.9)
+        self.assertGreaterEqual(tennis_player_score("Fita Boluda, A", "Angela Fita Boluda"), 0.9)
+
+    def test_short_surname_initial_stays_below_auto_without_full_given(self):
+        # John/Jack ambiguity: leave for alias rather than auto-link every J Smith.
+        self.assertLess(tennis_player_score("Li, J", "John Li"), 0.82)
+        self.assertGreaterEqual(tennis_player_score("Li, J", "John Li"), 0.78)
+
+    def test_sport_score_keeps_soccer_on_club_rules(self):
+        self.assertEqual(
+            sport_player_score("Soccer", "Real Madrid", "Real Sociedad"),
+            player_score(tokens("Real Madrid"), tokens("Real Sociedad")),
+        )
+        self.assertGreaterEqual(sport_player_score("Tennis", "Van Wyk, K", "Karen Van Wyk"), 0.9)
+
+    def test_matcher_links_goldbet_initial_to_pinnacle_full_name(self):
+        linked = EventMatcher().match(
+            [
+                q(
+                    sport="Tennis",
+                    home="Van Wyk, K",
+                    away="Bondioli, F",
+                    score="0-0",
+                    league="ITF",
+                ),
+                q(
+                    book="pinnacle",
+                    sport="Tennis",
+                    source_event_id="9",
+                    home="Karen Van Wyk",
+                    away="Federico Bondioli",
+                    score="0-0",
+                    league="ITF",
+                ),
+            ]
+        )
+        self.assertEqual(len(linked), 1)
+
+    def test_soccer_women_marker_still_blocks(self):
+        matcher = EventMatcher()
+        linked = matcher.match(
+            [
+                q(
+                    sport="Soccer",
+                    home="Dewa United Women",
+                    away="Persital FC Women",
+                    score="1-0",
+                    league="Indonesia",
+                ),
+                q(
+                    book="pinnacle",
+                    sport="Soccer",
+                    source_event_id="9",
+                    home="Dewa United",
+                    away="Persita Tangerang",
+                    score="1-0",
+                    league="Indonesia",
+                ),
+            ]
+        )
+        self.assertEqual(linked, [])
+        self.assertTrue(any(row.reason == "marker_mismatch" for row in matcher.unmatched))
 
 
 if __name__ == "__main__":

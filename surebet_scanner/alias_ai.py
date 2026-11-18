@@ -116,11 +116,19 @@ class AliasResolver:
             if len(self._pending) >= self._queue.maxsize:
                 return 0
         queued = 0
-        # Soccer name gaps block FT/1H 1X2·DNB·EH first; ask those before other sports.
+        # Soccer then Tennis: both lose the most events to name gaps; basketball names
+        # usually already link without an alias.
+        def _sport_rank(sport: str) -> int:
+            if sport == "Soccer":
+                return 0
+            if sport == "Tennis":
+                return 1
+            return 2
+
         ordered = sorted(
             candidates,
             key=lambda candidate: (
-                0 if getattr(candidate, "sport", "") == "Soccer" else 1,
+                _sport_rank(getattr(candidate, "sport", "")),
                 -getattr(candidate, "score", 0.0),
                 getattr(candidate, "sport", ""),
             ),

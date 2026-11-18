@@ -16,6 +16,8 @@ GENDER_MARKERS = frozenset(
 )
 RESERVE_MARKERS = frozenset({"reserve", "reserves", "reservas", "primavera", "youth", "berretti", "ii"})
 _SCORE = re.compile(r"^\s*(\d+)\s*[-:]\s*(\d+)\s*$")
+# Goldbet sometimes glues a broken separator into a tennis player label.
+_TENNIS_JUNK = re.compile(r"/\s*-+|-+\s*/")
 # Club words that carry no identity. Age and gender markers stay: they keep a
 # youth or a women's fixture from being taken for the senior one.
 _DROP = frozenset(
@@ -56,6 +58,117 @@ def tokens(name: str) -> tuple[str, ...]:
             continue
         out.append(part)
     return tuple(out)
+
+
+def _tennis_clean(name: str) -> str:
+    """Strip board junk and accents; keep commas so `Last, Given` can still flip."""
+    text = _TENNIS_JUNK.sub(" ", name or "")
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    # Keep comma for flip; drop other punctuation the board glues into labels.
+    text = re.sub(r"[^a-zA-Z0-9,\s]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def normalize_tennis_name(name: str) -> str:
+    """Flip `Last, Given` to `Given Last` and strip board junk like `/-`.
+
+    Goldbet prints ITF players as `Searle, H` or `Van Wyk, K` while Pinnacle uses
+    `Henry Searle` / `Karen Van Wyk`. The comma form is flipped so both sides share
+    the same word order before scoring. Single-letter initials stay in the string;
+    `tokens()` still drops them, and `tennis_player_score` reads them separately.
+    """
+    text = _tennis_clean(name)
+    if "," not in text:
+        return text
+    last, _, given = text.partition(",")
+    last, given = last.strip(), given.strip()
+    # A second comma (broken double labels) is not a clean flip — keep order, strip commas.
+    if "," in given:
+        return re.sub(r"\s+", " ", text.replace(",", " ")).strip()
+    if last and given:
+        return f"{given} {last}".strip()
+    return last or given
+
+
+def _tennis_comma_parts(name: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """Surname tokens and given/initial tokens from a `Last, Given` label, or None."""
+    text = _tennis_clean(name).casefold()
+    if "," not in text:
+        return None
+    last, _, given = text.partition(",")
+    # Refuse broken multi-comma boards; those go through plain Jaccard after normalize.
+    if "," in given:
+        return None
+    surnames = tuple(part for part in last.split() if part and part not in _DROP)
+    givens = tuple(part for part in given.split() if part and part not in _DROP)
+    if not surnames:
+        return None
+    return surnames, givens
+
+
+def _endswith_tokens(words: tuple[str, ...], tail: tuple[str, ...]) -> bool:
+    if not tail or len(words) < len(tail):
+        return False
+    return words[-len(tail) :] == tail
+
+
+def _initials_match_givens(initials: tuple[str, ...], other: tuple[str, ...]) -> bool:
+    """True when each single-letter initial matches the start of a leading given name."""
+    letters = [part for part in initials if len(part) == 1]
+    if not letters:
+        return False
+    leading = [part for part in other if len(part) > 1]
+    if len(letters) > len(leading):
+        return False
+    return all(letter == given[0] for letter, given in zip(letters, leading))
+
+
+def tennis_player_score(left: str, right: str) -> float:
+    """How close two tennis player labels are, including Goldbet's `Last, I` form.
+
+    Starts from the same club/player Jaccard used elsewhere (after comma flip), then
+    boosts pairs where a multi-word surname matches and the initial fits the other's
+    given name. Short single surnames with only an initial stay below auto-link so
+    `Smith, J` does not auto-link every John/Jack Smith; those wait for an alias.
+    """
+    flipped_left = normalize_tennis_name(left)
+    flipped_right = normalize_tennis_name(right)
+    score = player_score(tokens(flipped_left), tokens(flipped_right))
+    for raw, other in ((left, right), (right, left)):
+        parts = _tennis_comma_parts(raw)
+        if parts is None:
+            continue
+        surnames, givens = parts
+        other_tokens = tokens(normalize_tennis_name(other))
+        if not _endswith_tokens(other_tokens, surnames):
+            # Other side may itself be comma-flipped into the same surname tail.
+            other_flipped = tokens(normalize_tennis_name(other))
+            if not _endswith_tokens(other_flipped, surnames):
+                continue
+            other_tokens = other_flipped
+        full_givens = tuple(part for part in givens if len(part) > 1)
+        initials = tuple(part for part in givens if len(part) == 1)
+        if full_givens and all(part in other_tokens for part in full_givens):
+            score = max(score, 0.95)
+            continue
+        if initials and _initials_match_givens(initials, other_tokens):
+            # Two+ surname words (Van Wyk) are distinctive even when each is short.
+            if len(surnames) >= 2 or max(len(part) for part in surnames) >= 6:
+                score = max(score, 0.9)
+            else:
+                score = max(score, 0.78)
+            continue
+        if not givens:
+            score = max(score, 0.85)
+    return score
+
+
+def sport_player_score(sport: str, left: str, right: str) -> float:
+    """Name score for one side of a fixture, using tennis rules only for Tennis."""
+    if (sport or "").strip() == "Tennis":
+        return tennis_player_score(left, right)
+    return player_score(tokens(left), tokens(right))
 
 
 def _tokens_match(left: str, right: str) -> bool:

@@ -127,6 +127,33 @@ class ResolverTests(unittest.TestCase):
             resolver.stop()
         self.assertEqual(asked, ["Soccer", "Soccer"])
 
+    def test_tennis_candidates_are_queued_before_basketball(self):
+        book = AliasBook()
+        asked = []
+
+        def ask(job):
+            asked.append(job["sport"])
+            return {"same": False, "confidence": 0.9}
+
+        resolver = AliasResolver(book, ask=ask, submit_limit=2)
+        basketball = candidate(
+            event("goldbet", "Lakers", "Celtics", sport="Basketball"),
+            event("pinnacle", "LAL", "BOS", sport="Basketball"),
+            score=0.9,
+        )
+        tennis = candidate(
+            event("goldbet", "Van Wyk, K", "Bondioli, F", sport="Tennis", league="ITF"),
+            event("pinnacle", "Karen Van Wyk", "Federico Bondioli", sport="Tennis", league="ITF"),
+            score=0.5,
+        )
+        self.assertEqual(resolver.submit([basketball, tennis]), 2)
+        resolver.start()
+        try:
+            self.assertTrue(drain_until(resolver, 2))
+        finally:
+            resolver.stop()
+        self.assertEqual(asked, ["Tennis", "Tennis"])
+
     def test_a_different_answer_is_kept_and_not_asked_again(self):
         book = AliasBook()
 
