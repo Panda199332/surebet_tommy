@@ -473,6 +473,8 @@ def build(settings: Settings) -> Scanner:
         model=settings.llm_model,
         timeout=settings.llm_timeout,
         max_per_hour=settings.llm_max_per_hour,
+        workers=settings.llm_workers,
+        retry_max=settings.llm_retry_max,
         dry_run=settings.llm_dry_run,
         min_confidence=settings.llm_min_confidence,
     )

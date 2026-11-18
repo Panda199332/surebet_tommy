@@ -39,7 +39,7 @@ SYSTEM_PROMPT = (
 
 
 class AliasResolver:
-    """A queue, one background worker and a cache of what was already decided."""
+    """A queue, a few background workers and a cache of what was already decided."""
 
     def __init__(
         self,
@@ -48,7 +48,10 @@ class AliasResolver:
         api_key: str = "",
         model: str = "gpt-4o-mini",
         timeout: float = 15.0,
-        max_per_hour: int = 120,
+        max_per_hour: int = 300,
+        workers: int = 2,
+        retry_max: int = 4,
+        submit_limit: int = 200,
         dry_run: bool = False,
         min_confidence: float = DEFAULT_MIN_CONFIDENCE,
         ask=None,
@@ -61,6 +64,9 @@ class AliasResolver:
         self.model = model or "gpt-4o-mini"
         self.timeout = max(1.0, float(timeout))
         self.max_per_hour = max(0, int(max_per_hour))
+        self.workers = max(1, int(workers))
+        self.retry_max = max(0, int(retry_max))
+        self.submit_limit = max(1, int(submit_limit))
         self.dry_run = bool(dry_run)
         self.min_confidence = min(1.0, max(0.0, float(min_confidence)))
         self.endpoint = endpoint
@@ -69,9 +75,16 @@ class AliasResolver:
         self._queue: queue.Queue = queue.Queue(maxsize=2000)
         self._results: list[dict] = []
         self._lock = threading.Lock()
-        self._seen: set[tuple] = set()
+        self._budget_lock = threading.Lock()
+        self._pending: set[tuple] = set()
+        self._retry_at: dict[tuple, float] = {}
+        self._attempts: dict[tuple, int] = {}
+        self._skip: set[tuple] = set()
         self._thread: threading.Thread | None = None
+        self._threads: list[threading.Thread] = []
         self._stop = threading.Event()
+        self._blocked_until = 0.0
+        self._auth_failed = False
         self._hour_started = 0.0
         self._asked_this_hour = 0
         self.counts = {
@@ -80,7 +93,12 @@ class AliasResolver:
             "different": 0,
             "unsure": 0,
             "failed": 0,
+            "retried": 0,
+            "gave_up": 0,
             "skipped": 0,
+            "budget_wait": 0,
+            "rate_limited": 0,
+            "auth_failed": 0,
             "queued": 0,
         }
 
@@ -90,43 +108,72 @@ class AliasResolver:
         return bool(self.enabled and (self.api_key or self._ask is not None))
 
     def submit(self, candidates) -> int:
-        """Queues the undecided team pairs of this cycle, each pair at most once."""
-        if not self.ready():
+        """Queues the undecided team pairs this cycle, within the queue and budget rules."""
+        if not self.ready() or self._auth_failed:
             return 0
         now = self._clock()
+        with self._lock:
+            if len(self._pending) >= self._queue.maxsize:
+                return 0
         queued = 0
-        for candidate in candidates:
+        ordered = sorted(
+            candidates,
+            key=lambda candidate: (-getattr(candidate, "score", 0.0), getattr(candidate, "sport", "")),
+        )
+        for candidate in ordered:
             for job in self._jobs(candidate, now):
+                if queued >= self.submit_limit:
+                    break
                 key = job_key(job)
                 with self._lock:
-                    if key in self._seen:
+                    if key in self._skip or key in self._pending:
                         continue
-                    self._seen.add(key)
+                    retry_at = self._retry_at.get(key)
+                    if retry_at is not None and now < retry_at:
+                        continue
                 try:
                     self._queue.put_nowait(job)
                 except queue.Full:
                     with self._lock:
-                        self._seen.discard(key)
-                    self.counts["skipped"] += 1
-                    continue
+                        self.counts["skipped"] += 1
+                        self.counts["queued"] += queued
+                    return queued
+                with self._lock:
+                    self._pending.add(key)
+                    self._retry_at.pop(key, None)
                 queued += 1
-        self.counts["queued"] += queued
+            if queued >= self.submit_limit:
+                break
+        with self._lock:
+            self.counts["queued"] += queued
         return queued
 
     def drain(self) -> int:
-        """Applies what the worker decided. Called from the cycle that owns the book."""
+        """Applies what the workers decided. Called from the cycle that owns the book."""
         with self._lock:
             rows, self._results = self._results, []
         applied = 0
         now = self._clock()
         for row in rows:
+            key = _row_key(row)
+            with self._lock:
+                self._pending.discard(key)
+            if row.get("auth_failed"):
+                with self._lock:
+                    self.counts["auth_failed"] += 1
+                self._forget(key, skip=True)
+                continue
             if row["failed"]:
-                self.counts["failed"] += 1
+                with self._lock:
+                    self.counts["failed"] += 1
+                self._schedule_retry(key, now)
                 continue
             if row["same"] is True:
                 confidence = _confidence(row.get("confidence"))
                 if confidence is None or confidence < self.min_confidence:
-                    self.counts["unsure"] += 1
+                    with self._lock:
+                        self.counts["unsure"] += 1
+                    self._forget(key, skip=True)
                     logger.info(
                         "alias resolver unsure %s = %s (confidence=%s need>=%s)",
                         row["left_name"],
@@ -136,7 +183,9 @@ class AliasResolver:
                     )
                     applied += 1
                     continue
-                self.counts["same"] += 1
+                with self._lock:
+                    self.counts["same"] += 1
+                self._forget(key, skip=self.dry_run)
                 if self.dry_run:
                     logger.info(
                         "alias resolver would learn %s = %s (%s)",
@@ -157,7 +206,9 @@ class AliasResolver:
                 applied += 1
                 continue
             if row["same"] is False:
-                self.counts["different"] += 1
+                with self._lock:
+                    self.counts["different"] += 1
+                self._forget(key, skip=self.dry_run)
                 if not self.dry_run:
                     self.aliases.reject(
                         (row["left_book"], row["left_name"]),
@@ -166,10 +217,44 @@ class AliasResolver:
                     )
                 applied += 1
                 continue
-            self.counts["unsure"] += 1
+            with self._lock:
+                self.counts["unsure"] += 1
+            self._forget(key, skip=True)
         if applied and not self.dry_run:
             self.aliases.save()
         return applied
+
+    def _schedule_retry(self, key: tuple, now: float) -> None:
+        with self._lock:
+            attempt = self._attempts.get(key, 0) + 1
+            self._attempts[key] = attempt
+            if attempt > self.retry_max:
+                self._retry_at.pop(key, None)
+                self._skip.add(key)
+                self.counts["gave_up"] += 1
+                return
+            self._retry_at[key] = now + self._retry_delay(attempt)
+            self.counts["retried"] += 1
+
+    def _forget(self, key: tuple, *, skip: bool) -> None:
+        with self._lock:
+            self._retry_at.pop(key, None)
+            self._attempts.pop(key, None)
+            if skip:
+                self._skip.add(key)
+
+    @staticmethod
+    def _retry_delay(attempt: int) -> float:
+        return min(300.0, 5.0 * (2 ** max(0, attempt - 1)))
+
+    @property
+    def pending_count(self) -> int:
+        with self._lock:
+            return len(self._pending)
+
+    @property
+    def queue_depth(self) -> int:
+        return self._queue.qsize()
 
     def start(self) -> None:
         if not self.enabled or self._thread is not None:
@@ -181,42 +266,87 @@ class AliasResolver:
             )
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="alias-resolver", daemon=True)
-        self._thread.start()
+        self._threads = [
+            threading.Thread(target=self._run, name=f"alias-resolver-{index}", daemon=True)
+            for index in range(self.workers)
+        ]
+        for thread in self._threads:
+            thread.start()
+        self._thread = self._threads[0]
         logger.info(
-            "alias resolver started model=%s dry_run=%s min_confidence=%s max_per_hour=%s",
+            "alias resolver started model=%s dry_run=%s min_confidence=%s max_per_hour=%s workers=%s",
             self.model,
             self.dry_run,
             self.min_confidence,
             self.max_per_hour,
+            self.workers,
         )
 
     def stop(self) -> None:
         self._stop.set()
-        thread = self._thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=5)
+        for thread in self._threads:
+            if thread.is_alive():
+                thread.join(timeout=5)
+        self._threads = []
         self._thread = None
 
     def stats(self) -> dict:
-        return dict(self.counts)
+        data = dict(self.counts)
+        data["queue_depth"] = self.queue_depth
+        data["pending"] = self.pending_count
+        with self._lock:
+            data["skipped_keys"] = len(self._skip)
+        return data
 
     # -- the wire ----------------------------------------------------------
     def _run(self) -> None:
         while not self._stop.is_set():
+            if self._auth_failed:
+                return
+            now = self._clock()
+            if now < self._blocked_until:
+                self._stop.wait(min(1.0, self._blocked_until - now))
+                continue
             try:
                 job = self._queue.get(timeout=0.5)
             except queue.Empty:
                 continue
+            if self._auth_failed:
+                self._requeue(job)
+                return
             if not self._budget():
-                self.counts["skipped"] += 1
+                with self._lock:
+                    self.counts["skipped"] += 1
+                    self.counts["budget_wait"] += 1
+                self._requeue(job)
+                self._stop.wait(1.0)
                 continue
-            self.counts["asked"] += 1
+            with self._lock:
+                self.counts["asked"] += 1
+            answer = None
+            auth_failed = False
             try:
                 answer = self._ask(job) if self._ask is not None else self._post(job)
+            except urllib.error.HTTPError as error:
+                code = getattr(error, "code", None)
+                if code in (401, 403):
+                    auth_failed = True
+                    self._auth_failed = True
+                    logger.error(
+                        "alias resolver auth failed (HTTP %s); workers stopped", code
+                    )
+                elif code == 429:
+                    delay = _retry_after(error, 60.0)
+                    self._blocked_until = max(self._blocked_until, self._clock() + delay)
+                    with self._lock:
+                        self.counts["rate_limited"] += 1
+                    logger.warning("alias resolver rate limited; waiting %.0fs", delay)
+                    self._requeue(job)
+                    continue
+                else:
+                    logger.warning("alias resolver request failed (HTTP %s)", code)
             except Exception:
                 logger.warning("alias resolver request failed")
-                answer = None
             row = {
                 "left_book": job["left_book"],
                 "left_name": job["left_name"],
@@ -226,8 +356,9 @@ class AliasResolver:
                 "confidence": None,
                 "same": None,
                 "failed": False,
+                "auth_failed": auth_failed,
             }
-            if answer is None:
+            if auth_failed or answer is None:
                 row["failed"] = True
             else:
                 row["same"] = answer.get("same") if isinstance(answer, dict) else None
@@ -235,18 +366,31 @@ class AliasResolver:
             with self._lock:
                 self._results.append(row)
 
+    def _requeue(self, job: dict) -> bool:
+        """Puts a job back when the budget or the server asks us to wait."""
+        try:
+            self._queue.put(job, timeout=1.0)
+            return True
+        except queue.Full:
+            key = job_key(job)
+            with self._lock:
+                self._pending.discard(key)
+            self._schedule_retry(key, self._clock())
+            return False
+
     def _budget(self) -> bool:
         """At most `max_per_hour` questions, measured over a rolling hour."""
         if self.max_per_hour <= 0:
             return False
-        now = self._clock()
-        if now - self._hour_started >= 3600:
-            self._hour_started = now
-            self._asked_this_hour = 0
-        if self._asked_this_hour >= self.max_per_hour:
-            return False
-        self._asked_this_hour += 1
-        return True
+        with self._budget_lock:
+            now = self._clock()
+            if now - self._hour_started >= 3600:
+                self._hour_started = now
+                self._asked_this_hour = 0
+            if self._asked_this_hour >= self.max_per_hour:
+                return False
+            self._asked_this_hour += 1
+            return True
 
 
     # -- one job per team, so a learned name is reused by every later fixture --
@@ -326,6 +470,27 @@ class AliasResolver:
 def job_key(job: dict) -> tuple:
     """The pair a job is about, so the same pair is never queued twice."""
     return (job["left_book"], job["left_name"], job["right_book"], job["right_name"])
+
+
+def _row_key(row: dict) -> tuple:
+    """The pair a drained row is about, so its pending slot is released."""
+    return (row["left_book"], row["left_name"], row["right_book"], row["right_name"])
+
+
+def _retry_after(error: object, default: float) -> float:
+    """Honours a Retry-After header when one is sent, capped at five minutes."""
+    headers = getattr(error, "headers", None)
+    value = None
+    if headers is not None:
+        try:
+            value = headers.get("Retry-After")
+        except Exception:
+            value = None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1.0, min(300.0, seconds))
 
 
 def _confidence(value: object) -> float | None:

@@ -7,6 +7,7 @@ the tiers is checked without a single request.
 import tempfile
 import time
 import unittest
+import urllib.error
 from decimal import Decimal
 from datetime import datetime, timezone
 from pathlib import Path
@@ -183,6 +184,118 @@ class ResolverTests(unittest.TestCase):
         finally:
             resolver.stop()
         self.assertEqual(resolver.stats()["skipped"], 2)
+
+
+class _Clock:
+    """A movable clock so the budget and backoff rules can be tested without waiting."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+class RetryTests(unittest.TestCase):
+    def test_an_unsure_answer_is_not_asked_again(self):
+        book = AliasBook()
+        asked = []
+
+        def ask(job):
+            asked.append(job["left_name"])
+            return {"same": True, "confidence": 0.4}
+
+        resolver = AliasResolver(book, ask=ask, min_confidence=0.85)
+        pair = candidate(event("goldbet", "A"), event("pinnacle", "B"))
+        resolver.submit([pair])
+        resolver.start()
+        try:
+            self.assertTrue(drain_until(resolver, 2))
+        finally:
+            resolver.stop()
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(resolver.stats()["unsure"], 2)
+        self.assertEqual(resolver.submit([pair]), 0)
+
+    def test_a_budget_blocked_job_is_requeued_not_lost(self):
+        book = AliasBook()
+        clock = _Clock()
+        asked = []
+
+        def ask(job):
+            asked.append(job["left_name"])
+            return {"same": True, "confidence": 0.9}
+
+        resolver = AliasResolver(book, ask=ask, max_per_hour=1, workers=1, clock=clock)
+        pair = candidate(event("goldbet", "A", "C"), event("pinnacle", "B", "D"))
+        resolver.submit([pair])
+        resolver.start()
+        try:
+            self.assertTrue(drain_until(resolver, 1, timeout=2.0))
+            self.assertEqual(len(asked), 1)
+            self.assertGreaterEqual(resolver.queue_depth, 1)
+            clock.now += 3601.0
+            self.assertTrue(drain_until(resolver, 1, timeout=3.0))
+        finally:
+            resolver.stop()
+        self.assertEqual(len(asked), 2)
+        self.assertGreaterEqual(resolver.stats()["budget_wait"], 1)
+
+    def test_a_rate_limit_waits_then_asks_again(self):
+        book = AliasBook()
+        clock = _Clock()
+        calls = []
+
+        def ask(job):
+            calls.append(job["left_name"])
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(
+                    "https://api.openai.com",
+                    429,
+                    "Too Many Requests",
+                    {"Retry-After": "2"},
+                    None,
+                )
+            return {"same": True, "confidence": 0.9}
+
+        resolver = AliasResolver(book, ask=ask, workers=1, clock=clock)
+        pair = candidate(event("goldbet", "A", "C"), event("pinnacle", "B", "D"))
+        resolver.submit([pair])
+        resolver.start()
+        try:
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and resolver.stats()["rate_limited"] < 1:
+                time.sleep(0.02)
+            self.assertEqual(resolver.stats()["rate_limited"], 1)
+            clock.now += 3.0
+            self.assertTrue(drain_until(resolver, 2, timeout=3.0))
+        finally:
+            resolver.stop()
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(book.lookup("goldbet", "A"), "a")
+
+    def test_an_auth_failure_stops_the_workers_and_blocks_submit(self):
+        book = AliasBook()
+
+        def ask(job):
+            raise urllib.error.HTTPError(
+                "https://api.openai.com", 401, "Unauthorized", {}, None
+            )
+
+        resolver = AliasResolver(book, ask=ask, workers=2)
+        pair = candidate(event("goldbet", "A"), event("pinnacle", "B"))
+        resolver.submit([pair])
+        resolver.start()
+        try:
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not resolver._auth_failed:
+                time.sleep(0.02)
+            self.assertTrue(resolver._auth_failed)
+            resolver.drain()
+        finally:
+            resolver.stop()
+        self.assertEqual(resolver.stats()["auth_failed"], 1)
+        self.assertEqual(resolver.submit([pair]), 0)
 
 
 class AliasFileTests(unittest.TestCase):

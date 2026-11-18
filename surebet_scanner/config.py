@@ -120,7 +120,9 @@ class Settings:
     llm_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_timeout: float = 15.0
-    llm_max_per_hour: int = 120
+    llm_max_per_hour: int = 300
+    llm_workers: int = 2
+    llm_retry_max: int = 4
     llm_min_confidence: float = 0.85
     # The client bets the goldbet leg only, so the server has to vouch for the
     # reference leg it never sees: how old it may be, how quiet the socket may get,
@@ -159,7 +161,9 @@ class Settings:
             ).strip(),
             llm_model=(os.environ.get("SUREBET_LLM_MODEL") or "gpt-4o-mini").strip(),
             llm_timeout=_number("SUREBET_LLM_TIMEOUT", 15.0, 1.0, 120.0),
-            llm_max_per_hour=int(_number("SUREBET_LLM_MAX_PER_HOUR", 120.0, 0.0, 100000.0)),
+            llm_max_per_hour=int(_number("SUREBET_LLM_MAX_PER_HOUR", 300.0, 0.0, 100000.0)),
+            llm_workers=int(_number("SUREBET_LLM_WORKERS", 2.0, 1.0, 16.0)),
+            llm_retry_max=int(_number("SUREBET_LLM_RETRY_MAX", 4.0, 0.0, 20.0)),
             llm_min_confidence=_number("SUREBET_LLM_MIN_CONFIDENCE", 0.85, 0.0, 1.0),
             require_score=_flag("SUREBET_REQUIRE_SCORE", True),
             score_tolerance=int(_number("SUREBET_SCORE_TOLERANCE", 2.0, 0.0, 10.0)),

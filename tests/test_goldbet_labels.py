@@ -157,7 +157,7 @@ class AcceptedNamesTests(unittest.TestCase):
 
     def test_soccer_names_keep_their_market_and_period(self):
         cases = {
-            "Under/Over": ("total", "FT", "match"),
+            "Under/Over": ("total", markets.ANY_PERIOD, "match"),
             "Under/Over 1° Tempo": ("total", "1H", "match"),
             "Under/Over 2° Tempo": ("total", "2H", "match"),
             "1X2": ("money", "FT", "match"),
@@ -203,7 +203,8 @@ class AcceptedNamesTests(unittest.TestCase):
             markets.normalize_label("  UNDER/OVER 1º TEMPO "),
         )
         self.assertEqual(
-            markets.goldbet_label("Soccer", "under / over"), ("total", "FT", "match")
+            markets.goldbet_label("Soccer", "under / over"),
+            ("total", markets.ANY_PERIOD, "match"),
         )
         self.assertIsNone(markets.goldbet_label("Soccer", "Under/Over Angoli 1° Tempo"))
 
