@@ -11,6 +11,7 @@ import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .config import DEFAULT_SCORE_TOLERANCE, DEFAULT_SCORE_TOLERANCE_BY_SPORT
 from .models import AWAY_TOTAL, EUROPEAN_HANDICAP, GAME_SPREAD, HOME_TOTAL, SET_SPREAD, SPREAD, Quote
 from .names import (
     clash,
@@ -296,8 +297,18 @@ def _dump_rejects(table: dict[tuple[str, str, str, str], float]) -> list[dict]:
 
 
 class EventMatcher:
-    def __init__(self, aliases: AliasBook | None = None):
+    def __init__(
+        self,
+        aliases: AliasBook | None = None,
+        score_tolerances: dict[str, int] | None = None,
+    ):
         self.aliases = aliases or AliasBook()
+        # Same per-sport lag table the tip score gate uses (Soccer exact, Basketball 1–2).
+        self.score_tolerances = dict(DEFAULT_SCORE_TOLERANCE_BY_SPORT)
+        if score_tolerances:
+            self.score_tolerances.update(
+                {str(sport): int(value) for sport, value in score_tolerances.items()}
+            )
         self.pending: list[Pending] = []
         # Every event this cycle that no event of the other book took, with the
         # closest candidate and the rule that refused it.
@@ -306,6 +317,10 @@ class EventMatcher:
         # the score agrees, and no marker rules the pair out.
         self.candidates: list[Candidate] = []
         self._near: dict[str, tuple[RawEvent, float, bool, bool]] = {}
+
+    def score_tolerance_for(self, sport: str) -> int:
+        """One-side live score lag allowed when deciding whether two books agree."""
+        return int(self.score_tolerances.get(sport, DEFAULT_SCORE_TOLERANCE))
 
     def match(self, quotes: list[Quote]) -> list[MatchedEvent]:
         events = _events(quotes)
@@ -375,7 +390,12 @@ class EventMatcher:
                 first, second = left, right
                 if first.book > second.book:
                     first, second = second, first
-                value, flipped, agree = explain_pair(first, second, self.aliases)
+                value, flipped, agree = explain_pair(
+                    first,
+                    second,
+                    self.aliases,
+                    tolerance=self.score_tolerance_for(sport),
+                )
                 self._note_near(first, second, value, agree, flipped)
                 if not agree or value < REVIEW:
                     continue
@@ -552,11 +572,17 @@ def _league_score(left: RawEvent, right: RawEvent, aliases: AliasBook) -> float:
     return player_score(tokens(a), tokens(b))
 
 
-def explain_pair(left: RawEvent, right: RawEvent, aliases: AliasBook) -> tuple[float, bool, bool]:
+def explain_pair(
+    left: RawEvent,
+    right: RawEvent,
+    aliases: AliasBook,
+    tolerance: int = DEFAULT_SCORE_TOLERANCE,
+) -> tuple[float, bool, bool]:
     """The name score of a pair, whether it is flipped, and whether the scores agree.
 
     It keeps every pair, including the ones the matcher refuses, so the drop log can
     name the closest candidate and its score instead of only saying "no match".
+    `tolerance` is the one-side live lag the sport allows (Soccer 0, Basketball 2).
     """
     direct_home = _name_score(left.book, left.home, right.book, right.home, aliases)
     direct_away = _name_score(left.book, left.away, right.book, right.away, aliases)
@@ -568,7 +594,7 @@ def explain_pair(left: RawEvent, right: RawEvent, aliases: AliasBook) -> tuple[f
     home, away = (swapped_home, swapped_away) if flipped else (direct_home, direct_away)
     best = _combine(home, away)
     exact = scores_agree(left.score, right.score, flipped)
-    agree = exact or scores_compatible(left.score, right.score, flipped)
+    agree = exact or scores_compatible(left.score, right.score, flipped, tolerance)
     if marker_clash(left, right, flipped, aliases):
         return 0.0, flipped, agree
     if agree and best >= REVIEW:

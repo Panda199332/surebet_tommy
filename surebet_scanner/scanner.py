@@ -465,7 +465,10 @@ def build(settings: Settings) -> Scanner:
             sources.append(pinnacle_source)
         else:
             logger.warning("PINNAPI_KEY is missing so pinnacle will not start")
-    matcher = EventMatcher(AliasBook.load(settings.alias_path))
+    matcher = EventMatcher(
+        AliasBook.load(settings.alias_path),
+        score_tolerances=settings.score_tolerances_map(),
+    )
     resolver = AliasResolver(
         matcher.aliases,
         enabled=settings.llm_enabled,

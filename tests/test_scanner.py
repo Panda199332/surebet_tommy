@@ -1550,6 +1550,21 @@ class TipGateSettingTests(unittest.TestCase):
             timedelta(seconds=2),
         )
 
+    def test_score_tolerance_is_per_sport(self):
+        settings = self.from_env()
+        self.assertEqual(settings.score_tolerance_for("Soccer"), 0)
+        self.assertEqual(settings.score_tolerance_for("Basketball"), 2)
+        self.assertEqual(settings.score_tolerance_for("Tennis"), 0)
+        tuned = self.from_env(
+            SUREBET_SCORE_TOLERANCE="3",
+            SUREBET_SCORE_TOLERANCE_SOCCER="1",
+            SUREBET_SCORE_TOLERANCE_TENNIS="0",
+        )
+        self.assertEqual(tuned.score_tolerance_for("Soccer"), 1)
+        self.assertEqual(tuned.score_tolerance_for("Basketball"), 3)
+        self.assertEqual(tuned.score_tolerance_for("Tennis"), 0)
+        self.assertEqual(tuned.score_tolerances_map()["Soccer"], 1)
+
 
 class ForceRecoverTests(unittest.TestCase):
     def test_force_recover_clears_stale_exclude_with_rest(self):

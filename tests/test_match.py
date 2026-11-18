@@ -423,6 +423,19 @@ class LooseNameTests(unittest.TestCase):
         self.assertTrue(parsed_scores_compatible((52, 52), (52, 54)))
         self.assertFalse(parsed_scores_compatible((52, 52), (52, 55)))
         self.assertFalse(parsed_scores_compatible((96, 79), (94, 77)))
+        self.assertFalse(scores_compatible("1-0", "2-0", False, tolerance=0))
+        self.assertTrue(scores_compatible("1-0", "2-0", False, tolerance=1))
+
+    def test_soccer_matcher_requires_exact_scores(self):
+        matcher = EventMatcher(score_tolerances={"Soccer": 0, "Basketball": 2})
+        self.assertEqual(matcher.score_tolerance_for("Soccer"), 0)
+        linked = matcher.match(
+            [
+                q(sport="Soccer", score="1-0"),
+                q(book="pinnacle", sport="Soccer", source_event_id="8", score="2-0"),
+            ]
+        )
+        self.assertEqual(linked, [])
 
     def test_a_score_that_differs_blocks_the_pair(self):
         matcher = EventMatcher()

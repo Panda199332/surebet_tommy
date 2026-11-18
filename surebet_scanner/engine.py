@@ -165,13 +165,14 @@ class SurebetEngine:
         views: list[Surebet] = []
         compared = 0
         for event in matches:
+            tolerance = self.settings.score_tolerance_for(event.sport)
             allowed, flags = _score_gate(
                 event,
                 self.settings.require_score,
-                self.settings.score_tolerance,
+                tolerance,
             )
             if not allowed:
-                reason = _score_reason(event, self.settings.score_tolerance)
+                reason = _score_reason(event, tolerance)
                 stats.drop("scan", reason, event)
                 stats.detail(
                     ("scan", reason, event.id),

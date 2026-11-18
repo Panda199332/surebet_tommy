@@ -1167,6 +1167,37 @@ class EngineTests(unittest.TestCase):
         )
         self.assertEqual(len(lagged.opened), 1)
 
+        # Soccer stays exact: a one-goal lag is a different market moment.
+        soccer_lag = SurebetEngine(Settings()).update(
+            [
+                event(
+                    [
+                        q(sport="Soccer", side=HOME, odds=Decimal("3.40"), score="1-0"),
+                        q(
+                            sport="Soccer",
+                            book="pinnacle",
+                            side=DRAW,
+                            odds=Decimal("3.60"),
+                            source_event_id="2",
+                            score="2-0",
+                        ),
+                        q(
+                            sport="Soccer",
+                            book="soft",
+                            side=AWAY,
+                            odds=Decimal("3.50"),
+                            source_event_id="3",
+                            score="1-0",
+                        ),
+                    ],
+                    sport="Soccer",
+                    scores={"goldbet": "1-0", "pinnacle": "2-0", "soft": "1-0"},
+                )
+            ],
+            NOW,
+        )
+        self.assertEqual(soccer_lag.opened, ())
+
         # Gap above tolerance on one side still refuses.
         too_far = SurebetEngine(Settings()).update(
             [

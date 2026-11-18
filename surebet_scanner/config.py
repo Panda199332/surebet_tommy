@@ -19,6 +19,15 @@ GOLDBET_FETCH_MODES: tuple[str, ...] = (FETCH_BROWSER, FETCH_TLS)
 DEFAULT_GOLDBET_FETCH = FETCH_BROWSER
 DEFAULT_GOLDBET_IMPERSONATE = "chrome"
 
+# Live feeds lag by sport. Soccer: one goal is a different market moment → exact only.
+# Basketball: 1–2 point board lag is common. Tennis: game score must match.
+DEFAULT_SCORE_TOLERANCE = 2
+DEFAULT_SCORE_TOLERANCE_BY_SPORT: dict[str, int] = {
+    "Soccer": 0,
+    "Basketball": 2,
+    "Tennis": 0,
+}
+
 
 def _flag(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
@@ -95,9 +104,12 @@ class Settings:
     max_middle_gap: Decimal | None = Decimal("1")
     max_leg_age: timedelta = timedelta(seconds=10)
     require_score: bool = True
-    # Live feeds lag: allow this many points on one side only (same rule as matching).
-    # 0 keeps the tip gate exact; default 2 matches names.scores_compatible.
-    score_tolerance: int = 2
+    # Fallback when the sport is unknown. Prefer score_tolerance_for(sport).
+    score_tolerance: int = DEFAULT_SCORE_TOLERANCE
+    # Per-sport tip/match lag (one side only). Soccer/Tennis stay exact by default.
+    soccer_score_tolerance: int = 0
+    basketball_score_tolerance: int = 2
+    tennis_score_tolerance: int = 0
     pinnacle_rps: float = 20
     pinnacle_refresh: float = 1.0
     loop_interval: float = 0.05
@@ -140,9 +152,28 @@ class Settings:
     watchdog_dead: timedelta = timedelta(seconds=120)
     watchdog_cooldown: timedelta = timedelta(seconds=180)
 
+    def score_tolerance_for(self, sport: str) -> int:
+        """Points of one-side live lag allowed for this sport when matching or opening tips."""
+        key = (sport or "").strip()
+        if key == "Soccer":
+            return int(self.soccer_score_tolerance)
+        if key == "Basketball":
+            return int(self.basketball_score_tolerance)
+        if key == "Tennis":
+            return int(self.tennis_score_tolerance)
+        return int(self.score_tolerance)
+
+    def score_tolerances_map(self) -> dict[str, int]:
+        """Sport → tolerance table for the matcher (keeps tip and match rules aligned)."""
+        return {
+            "Soccer": int(self.soccer_score_tolerance),
+            "Basketball": int(self.basketball_score_tolerance),
+            "Tennis": int(self.tennis_score_tolerance),
+        }
 
     @classmethod
     def from_env(cls) -> "Settings":
+        fallback = int(_number("SUREBET_SCORE_TOLERANCE", float(DEFAULT_SCORE_TOLERANCE), 0.0, 10.0))
         settings = cls(
             pinnacle_key=os.environ.get("PINNAPI_KEY", ""),
             pinnacle_base=os.environ.get("PINNAPI_BASE", "https://pinnapi.com"),
@@ -166,7 +197,31 @@ class Settings:
             llm_retry_max=int(_number("SUREBET_LLM_RETRY_MAX", 4.0, 0.0, 20.0)),
             llm_min_confidence=_number("SUREBET_LLM_MIN_CONFIDENCE", 0.85, 0.0, 1.0),
             require_score=_flag("SUREBET_REQUIRE_SCORE", True),
-            score_tolerance=int(_number("SUREBET_SCORE_TOLERANCE", 2.0, 0.0, 10.0)),
+            score_tolerance=fallback,
+            soccer_score_tolerance=int(
+                _number(
+                    "SUREBET_SCORE_TOLERANCE_SOCCER",
+                    float(DEFAULT_SCORE_TOLERANCE_BY_SPORT["Soccer"]),
+                    0.0,
+                    10.0,
+                )
+            ),
+            basketball_score_tolerance=int(
+                _number(
+                    "SUREBET_SCORE_TOLERANCE_BASKETBALL",
+                    float(fallback),
+                    0.0,
+                    10.0,
+                )
+            ),
+            tennis_score_tolerance=int(
+                _number(
+                    "SUREBET_SCORE_TOLERANCE_TENNIS",
+                    float(DEFAULT_SCORE_TOLERANCE_BY_SPORT["Tennis"]),
+                    0.0,
+                    10.0,
+                )
+            ),
             pinnacle_confirm=_flag("SUREBET_PINNACLE_CONFIRM", True),
             watchdog_enabled=_flag("SUREBET_WATCHDOG", True),
             block_integer_tips=_flag("SUREBET_BLOCK_INTEGER_TIPS", True),

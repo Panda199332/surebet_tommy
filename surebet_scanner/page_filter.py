@@ -27,6 +27,9 @@ from .models import (
     Surebet,
 )
 
+# Whole lines only push on these markets. Soccer EH prices the draw; ML/DNB/DC have no push line.
+_PUSH_LINE_MARKETS = frozenset({TOTAL, SET_TOTAL, SPREAD, SET_SPREAD, GAME_SPREAD})
+
 BOOKS = ("goldbet", "pinnacle", "bet365")
 PAGE_SPORTS = ("Soccer", "Basketball", "Tennis")
 PAGE_PERIODS = (
@@ -132,9 +135,13 @@ def integer_line_tip(surebet: Surebet) -> bool:
 
     Middles use a `lower-upper` line token; either end being whole counts. The
     engine also flags same-line integers with `push+push` in `structure`.
+    European handicap, 1X2, DNB and DC are not push markets: an integer EH line
+    still has a priced draw, so those tips must stay open.
     """
     if "push+push" in (surebet.structure or ""):
         return True
+    if surebet.market not in _PUSH_LINE_MARKETS:
+        return False
     for token in _line_tokens(surebet):
         if fraction_digits(token) == "0":
             return True

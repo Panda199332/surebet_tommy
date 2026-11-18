@@ -99,6 +99,34 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0].home.casefold(), "ateneo")
 
+    def test_soccer_candidates_are_queued_before_other_sports(self):
+        book = AliasBook()
+        asked = []
+
+        def ask(job):
+            asked.append(job["sport"])
+            return {"same": False, "confidence": 0.9}
+
+        resolver = AliasResolver(book, ask=ask, submit_limit=2)
+        basketball = candidate(
+            event("goldbet", "Lakers", "Celtics", sport="Basketball"),
+            event("pinnacle", "LAL", "BOS", sport="Basketball"),
+            score=0.9,
+        )
+        soccer = candidate(
+            event("goldbet", "Inter", "Milan", sport="Soccer", league="Serie A"),
+            event("pinnacle", "Internazionale", "AC Milan", sport="Soccer", league="Serie A"),
+            score=0.5,
+        )
+        # Basketball scores higher, but Soccer must fill the submit budget first.
+        self.assertEqual(resolver.submit([basketball, soccer]), 2)
+        resolver.start()
+        try:
+            self.assertTrue(drain_until(resolver, 2))
+        finally:
+            resolver.stop()
+        self.assertEqual(asked, ["Soccer", "Soccer"])
+
     def test_a_different_answer_is_kept_and_not_asked_again(self):
         book = AliasBook()
 

@@ -116,9 +116,14 @@ class AliasResolver:
             if len(self._pending) >= self._queue.maxsize:
                 return 0
         queued = 0
+        # Soccer name gaps block FT/1H 1X2·DNB·EH first; ask those before other sports.
         ordered = sorted(
             candidates,
-            key=lambda candidate: (-getattr(candidate, "score", 0.0), getattr(candidate, "sport", "")),
+            key=lambda candidate: (
+                0 if getattr(candidate, "sport", "") == "Soccer" else 1,
+                -getattr(candidate, "score", 0.0),
+                getattr(candidate, "sport", ""),
+            ),
         )
         for candidate in ordered:
             for job in self._jobs(candidate, now):

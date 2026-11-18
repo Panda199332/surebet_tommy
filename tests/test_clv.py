@@ -6,7 +6,19 @@ from decimal import Decimal
 
 from surebet_scanner.clv import ClvBook, _clv_percent, attach_clv_audit, flush_clv_audit, reset_clv_audit
 from surebet_scanner.match import MatchedEvent
-from surebet_scanner.models import OVER, TOTAL, UNDER, GoldbetPick, Leg, Quote, Surebet
+from surebet_scanner.models import (
+    AWAY,
+    DRAW,
+    EUROPEAN_HANDICAP,
+    HOME,
+    OVER,
+    TOTAL,
+    UNDER,
+    GoldbetPick,
+    Leg,
+    Quote,
+    Surebet,
+)
 from surebet_scanner.page_filter import TipGate, integer_line_tip
 from surebet_scanner.web import tip_status, tips
 from surebet_scanner.page_filter import LiveFilter
@@ -100,6 +112,60 @@ class IntegerTipGateTests(unittest.TestCase):
         gate = TipGate(block_integer=True)
         self.assertEqual(gate.reason(tip(line="3"), NOW), "integer_line_blocked")
         self.assertIsNone(gate.reason(tip(line="2.5"), NOW))
+
+    def test_european_handicap_integer_line_is_not_a_push_tip(self):
+        pick = GoldbetPick(sel_id="s", event_id="1", discipline_id="d")
+        row = Surebet(
+            id="Soccer|eh|-1",
+            sport="Soccer",
+            league="Serie A",
+            home="Inter",
+            away="Milan",
+            period="FT",
+            market=EUROPEAN_HANDICAP,
+            line="-1",
+            legs=(
+                Leg(
+                    book="goldbet",
+                    side=HOME,
+                    odds=Decimal("3.10"),
+                    stake=Decimal("0.34"),
+                    received_at=NOW,
+                    source_event_id="1",
+                    home="Inter",
+                    away="Milan",
+                    line="-1",
+                    goldbet=pick,
+                ),
+                Leg(
+                    book="pinnacle",
+                    side=DRAW,
+                    odds=Decimal("3.10"),
+                    stake=Decimal("0.33"),
+                    received_at=NOW,
+                    source_event_id="2",
+                    home="Inter",
+                    away="Milan",
+                    line="-1",
+                ),
+                Leg(
+                    book="betfair",
+                    side=AWAY,
+                    odds=Decimal("3.10"),
+                    stake=Decimal("0.33"),
+                    received_at=NOW,
+                    source_event_id="3",
+                    home="Inter",
+                    away="Milan",
+                    line="-1",
+                ),
+            ),
+            profit=Decimal("0.03"),
+            detected_at=NOW,
+            flags=(),
+        )
+        self.assertFalse(integer_line_tip(row))
+        self.assertIsNone(TipGate(block_integer=True).reason(row, NOW))
 
     def test_tips_endpoint_holds_integer_lines(self):
         payload = tips((tip(line="3"),), [LiveFilter()], NOW, None, TipGate(block_integer=True))
