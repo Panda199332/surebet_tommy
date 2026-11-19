@@ -85,7 +85,7 @@ DETAIL_OPEN = 1.0
 DETAIL_DONE = 5.0
 DETAIL_DONE_BY_SPORT = {
     "Basketball": 1.0,
-    "Tennis": 1.5,
+    "Tennis": 1.0,
     "Soccer": 1.5,
 }
 DETAIL_MISS_CAP = 30.0

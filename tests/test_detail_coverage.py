@@ -123,8 +123,8 @@ class DetailCoverageTests(unittest.TestCase):
             keys_present=markets.ALLOWED["Tennis"],
         )
         self.assertEqual(_detail_age(tennis), DETAIL_DONE_BY_SPORT["Tennis"])
-        self.assertFalse(_needs_detail(tennis, NOW + timedelta(seconds=1.0)))
-        self.assertTrue(_needs_detail(tennis, NOW + timedelta(seconds=1.6)))
+        self.assertFalse(_needs_detail(tennis, NOW + timedelta(seconds=0.5)))
+        self.assertTrue(_needs_detail(tennis, NOW + timedelta(seconds=1.1)))
 
     def test_a_market_the_book_never_sends_is_asked_less_often(self):
         event = SimpleNamespace(detail_at=NOW, missing={("Total", "FT")}, detail_misses=3)
