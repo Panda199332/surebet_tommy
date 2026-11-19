@@ -221,7 +221,7 @@ class Settings:
     def from_env(cls) -> "Settings":
         fallback = int(_number("SUREBET_SCORE_TOLERANCE", float(DEFAULT_SCORE_TOLERANCE), 0.0, 10.0))
         settings = cls(
-            pinnacle_key=os.environ.get("PINNAPI_KEY", "L2BIsNWvL7V5RlPYEgBh7kCwXwqBj1Lp"),
+            pinnacle_key=(os.environ.get("PINNAPI_KEY") or "").strip(),
             pinnacle_base=os.environ.get("PINNAPI_BASE", "https://pinnapi.com"),
             goldbet_path=os.environ.get("GOLDBET_SNAPSHOT", ""),
             goldbet_proxy=os.environ.get("SUREBET_GOLDBET_PROXY", "socks5://127.0.0.1:1080"),
