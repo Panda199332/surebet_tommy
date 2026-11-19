@@ -230,7 +230,7 @@ def keep_any(surebet: Surebet, specs: list[LiveFilter], now: datetime) -> bool:
 
 
 def parse_filter_specs(payload: object) -> list[LiveFilter]:
-    """The enabled filter specs sent by the page. Empty list when it is not an array, so no tips are emitted."""
+    """The enabled filter specs sent by the page. Empty list when none are on."""
     if not isinstance(payload, list):
         return []
     found: list[LiveFilter] = []

@@ -253,7 +253,7 @@ class DropStats:
             return
         self._filters = current
         if not current:
-            self.note("filters none enabled, nothing is built")
+            self.note("filters none enabled, scanning all quotes")
             return
         for index, spec in enumerate(current):
             self.note(

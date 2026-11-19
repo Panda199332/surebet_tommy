@@ -1531,6 +1531,33 @@ class TipGateSettingTests(unittest.TestCase):
             self.from_env(SUREBET_LLM_MIN_CONFIDENCE="2").llm_min_confidence, 1.0
         )
 
+    def test_llm_defaults_to_openrouter_and_keeps_openai(self):
+        from surebet_scanner.config import OPENAI_CHAT_URL, OPENROUTER_CHAT_URL
+
+        defaulted = self.from_env(
+            SUREBET_LLM_PROVIDER="openrouter",
+            OPENROUTER_API_KEY="sk-or-test",
+            OPENAI_API_KEY="sk-openai-test",
+            SUREBET_LLM_MODEL="",
+        )
+        self.assertEqual(defaulted.llm_provider, "openrouter")
+        self.assertEqual(defaulted.llm_key, "sk-or-test")
+        self.assertEqual(defaulted.llm_endpoint, OPENROUTER_CHAT_URL)
+        self.assertEqual(defaulted.llm_model, "openai/gpt-4o-mini")
+        self.assertIn("HTTP-Referer", defaulted.llm_headers or {})
+
+        openai = self.from_env(
+            SUREBET_LLM_PROVIDER="openai",
+            OPENAI_API_KEY="sk-openai-test",
+            OPENROUTER_API_KEY="sk-or-test",
+            SUREBET_LLM_MODEL="",
+        )
+        self.assertEqual(openai.llm_provider, "openai")
+        self.assertEqual(openai.llm_key, "sk-openai-test")
+        self.assertEqual(openai.llm_endpoint, OPENAI_CHAT_URL)
+        self.assertEqual(openai.llm_model, "gpt-4o-mini")
+        self.assertIsNone(openai.llm_headers)
+
     def test_the_switch_leaves_only_the_goldbet_check_on(self):
         from surebet_scanner.scanner import tip_gate
 

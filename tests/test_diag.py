@@ -326,9 +326,10 @@ class BoardAndTipsDropTests(DropBase):
         self.assertEqual(payload["surebets"], [])
         self.assertIn("scope=tips stage=tips reason=min_profit", self.text())
         none = DropStats(window=0)
-        tips(result.opened, [], NOW, none)
+        empty = tips(result.opened, [], NOW, none)
         none.flush()
-        self.assertIn("reason=no_filter_sent", self.text())
+        self.assertEqual(len(empty["surebets"]), len(result.opened))
+        self.assertNotIn("reason=no_filter_sent", self.text())
 
     def test_detail_cap_counts_the_suppressed(self):
         stats = DropStats(window=0, max_details=1)

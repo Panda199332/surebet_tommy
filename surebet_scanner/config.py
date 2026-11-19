@@ -19,6 +19,15 @@ GOLDBET_FETCH_MODES: tuple[str, ...] = (FETCH_BROWSER, FETCH_TLS)
 DEFAULT_GOLDBET_FETCH = FETCH_BROWSER
 DEFAULT_GOLDBET_IMPERSONATE = "chrome"
 
+LLM_OPENAI = "openai"
+LLM_OPENROUTER = "openrouter"
+LLM_PROVIDERS: tuple[str, ...] = (LLM_OPENAI, LLM_OPENROUTER)
+DEFAULT_LLM_PROVIDER = LLM_OPENROUTER
+OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o-mini"
+
 # Live feeds lag by sport. Soccer: one goal is a different market moment → exact only.
 # Basketball: 1–2 point board lag is common. Tennis: game score must match.
 DEFAULT_SCORE_TOLERANCE = 2
@@ -34,6 +43,39 @@ def _flag(name: str, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().casefold() in {"1", "true", "yes", "on"}
+
+
+def _llm_from_env() -> dict:
+    """Key, endpoint, model and headers for the configured LLM provider."""
+    provider = _choice("SUREBET_LLM_PROVIDER", DEFAULT_LLM_PROVIDER, LLM_PROVIDERS)
+    override = (os.environ.get("SUREBET_LLM_ENDPOINT") or "").strip()
+    model_raw = (os.environ.get("SUREBET_LLM_MODEL") or "").strip()
+    if provider == LLM_OPENROUTER:
+        key = (
+            os.environ.get("OPENROUTER_API_KEY")
+            or os.environ.get("SUREBET_OPENROUTER_KEY")
+            or ""
+        ).strip()
+        endpoint = override or OPENROUTER_CHAT_URL
+        model = model_raw or DEFAULT_OPENROUTER_MODEL
+        headers = {
+            "HTTP-Referer": (os.environ.get("SUREBET_LLM_HTTP_REFERER") or "https://localhost/surebet_tommy").strip(),
+            "X-Title": (os.environ.get("SUREBET_LLM_APP_TITLE") or "surebet_tommy").strip(),
+        }
+    else:
+        key = (
+            os.environ.get("OPENAI_API_KEY") or os.environ.get("SUREBET_OPENAI_KEY") or ""
+        ).strip()
+        endpoint = override or OPENAI_CHAT_URL
+        model = model_raw or DEFAULT_OPENAI_MODEL
+        headers = None
+    return {
+        "llm_provider": provider,
+        "llm_key": key,
+        "llm_endpoint": endpoint,
+        "llm_model": model,
+        "llm_headers": headers,
+    }
 
 
 def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
@@ -127,15 +169,19 @@ class Settings:
     # The background resolver learns the team names the score cannot link. It only
     # reads the key from the environment, never asks twice about one pair, and stays
     # idle without a key. SUREBET_LLM_DRYRUN=1 keeps it logging only.
+    # Provider defaults to OpenRouter; OpenAI stays available via SUREBET_LLM_PROVIDER=openai.
     llm_enabled: bool = True
     llm_dry_run: bool = False
+    llm_provider: str = DEFAULT_LLM_PROVIDER
     llm_key: str = ""
-    llm_model: str = "gpt-4o-mini"
+    llm_endpoint: str = OPENROUTER_CHAT_URL
+    llm_model: str = DEFAULT_OPENROUTER_MODEL
     llm_timeout: float = 15.0
     llm_max_per_hour: int = 300
     llm_workers: int = 2
     llm_retry_max: int = 4
     llm_min_confidence: float = 0.85
+    llm_headers: dict[str, str] | None = None
     # The client bets the goldbet leg only, so the server has to vouch for the
     # reference leg it never sees: how old it may be, how quiet the socket may get,
     # and how long a snapshot may not overwrite a fresher push.
@@ -175,7 +221,7 @@ class Settings:
     def from_env(cls) -> "Settings":
         fallback = int(_number("SUREBET_SCORE_TOLERANCE", float(DEFAULT_SCORE_TOLERANCE), 0.0, 10.0))
         settings = cls(
-            pinnacle_key=os.environ.get("PINNAPI_KEY", ""),
+            pinnacle_key=os.environ.get("PINNAPI_KEY", "L2BIsNWvL7V5RlPYEgBh7kCwXwqBj1Lp"),
             pinnacle_base=os.environ.get("PINNAPI_BASE", "https://pinnapi.com"),
             goldbet_path=os.environ.get("GOLDBET_SNAPSHOT", ""),
             goldbet_proxy=os.environ.get("SUREBET_GOLDBET_PROXY", "socks5://127.0.0.1:1080"),
@@ -187,10 +233,7 @@ class Settings:
             alias_path=os.environ.get("SUREBET_ALIASES", "data/aliases.json"),
             llm_enabled=_flag("SUREBET_LLM_RESOLVE", True),
             llm_dry_run=_flag("SUREBET_LLM_DRYRUN", False),
-            llm_key=(
-                os.environ.get("OPENAI_API_KEY") or os.environ.get("SUREBET_OPENAI_KEY") or ""
-            ).strip(),
-            llm_model=(os.environ.get("SUREBET_LLM_MODEL") or "gpt-4o-mini").strip(),
+            **_llm_from_env(),
             llm_timeout=_number("SUREBET_LLM_TIMEOUT", 15.0, 1.0, 120.0),
             llm_max_per_hour=int(_number("SUREBET_LLM_MAX_PER_HOUR", 300.0, 0.0, 100000.0)),
             llm_workers=int(_number("SUREBET_LLM_WORKERS", 2.0, 1.0, 16.0)),

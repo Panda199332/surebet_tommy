@@ -480,6 +480,9 @@ def build(settings: Settings) -> Scanner:
         retry_max=settings.llm_retry_max,
         dry_run=settings.llm_dry_run,
         min_confidence=settings.llm_min_confidence,
+        endpoint=settings.llm_endpoint,
+        headers=settings.llm_headers,
+        provider=settings.llm_provider,
     )
     from .clv import ClvBook
 

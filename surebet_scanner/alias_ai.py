@@ -25,7 +25,9 @@ from .names import tokens
 
 logger = logging.getLogger("surebet")
 
-ENDPOINT = "https://api.openai.com/v1/chat/completions"
+from .config import OPENAI_CHAT_URL, DEFAULT_OPENAI_MODEL
+
+ENDPOINT = OPENAI_CHAT_URL
 REJECT_TTL = 7 * 24 * 3600.0
 # Below this, a "same" answer is treated as unsure and is not written to aliases.
 DEFAULT_MIN_CONFIDENCE = 0.85
@@ -46,7 +48,7 @@ class AliasResolver:
         aliases,
         enabled: bool = True,
         api_key: str = "",
-        model: str = "gpt-4o-mini",
+        model: str = DEFAULT_OPENAI_MODEL,
         timeout: float = 15.0,
         max_per_hour: int = 300,
         workers: int = 2,
@@ -57,11 +59,13 @@ class AliasResolver:
         ask=None,
         clock=None,
         endpoint: str = ENDPOINT,
+        headers: dict[str, str] | None = None,
+        provider: str = "",
     ):
         self.aliases = aliases
         self.enabled = bool(enabled)
         self.api_key = api_key or ""
-        self.model = model or "gpt-4o-mini"
+        self.model = model or DEFAULT_OPENAI_MODEL
         self.timeout = max(1.0, float(timeout))
         self.max_per_hour = max(0, int(max_per_hour))
         self.workers = max(1, int(workers))
@@ -69,7 +73,9 @@ class AliasResolver:
         self.submit_limit = max(1, int(submit_limit))
         self.dry_run = bool(dry_run)
         self.min_confidence = min(1.0, max(0.0, float(min_confidence)))
-        self.endpoint = endpoint
+        self.endpoint = endpoint or ENDPOINT
+        self.headers = dict(headers or {})
+        self.provider = (provider or "").strip()
         self._ask = ask
         self._clock = clock or time.time
         self._queue: queue.Queue = queue.Queue(maxsize=2000)
@@ -274,8 +280,9 @@ class AliasResolver:
             return
         if not self.api_key and self._ask is None:
             logger.info(
-                "alias resolver is idle: set OPENAI_API_KEY in .env "
-                "(SUREBET_LLM_RESOLVE=1, SUREBET_LLM_DRYRUN=0 to store aliases)"
+                "alias resolver is idle: set OPENROUTER_API_KEY or OPENAI_API_KEY in .env "
+                "(SUREBET_LLM_PROVIDER=openrouter|openai, SUREBET_LLM_RESOLVE=1, "
+                "SUREBET_LLM_DRYRUN=0 to store aliases)"
             )
             return
         self._stop.clear()
@@ -287,8 +294,11 @@ class AliasResolver:
             thread.start()
         self._thread = self._threads[0]
         logger.info(
-            "alias resolver started model=%s dry_run=%s min_confidence=%s max_per_hour=%s workers=%s",
+            "alias resolver started provider=%s model=%s endpoint=%s dry_run=%s "
+            "min_confidence=%s max_per_hour=%s workers=%s",
+            self.provider or "custom",
             self.model,
+            self.endpoint,
             self.dry_run,
             self.min_confidence,
             self.max_per_hour,
@@ -460,13 +470,15 @@ class AliasResolver:
                 },
             ],
         }
+        headers = {
+            "authorization": "Bearer " + self.api_key,
+            "content-type": "application/json",
+        }
+        headers.update(self.headers)
         request = urllib.request.Request(
             self.endpoint,
             data=json.dumps(body).encode("utf-8"),
-            headers={
-                "authorization": "Bearer " + self.api_key,
-                "content-type": "application/json",
-            },
+            headers=headers,
             method="POST",
         )
         try:

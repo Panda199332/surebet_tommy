@@ -172,7 +172,11 @@ class PageFilterTests(unittest.TestCase):
         body = tips((foot, ball), specs, NOW)
         self.assertEqual([item["sport"] for item in body["surebets"]], ["Soccer"])
         self.assertEqual(body["compares"], [])
-        self.assertEqual(tips((foot, ball), [], NOW)["surebets"], [])
+        # No enabled filter: every opened surebet is tip-eligible (gate still applies).
+        self.assertEqual(
+            [item["sport"] for item in tips((foot, ball), [], NOW)["surebets"]],
+            ["Soccer", "Basketball"],
+        )
 
     def test_handicap_away_leg_shows_the_opposite_line(self):
         item = surebet(

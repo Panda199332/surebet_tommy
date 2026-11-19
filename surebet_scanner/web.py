@@ -1,7 +1,8 @@
 """Live page served on every address of this computer.
 
 The list API returns the current unfiltered surebets. The enabled filters sent
-by the page apply only to the tips API. Without filters the tips are empty.
+by the page apply only to the tips API. With no enabled filters, tips keep every
+opened surebet that passes the tip gate.
 """
 
 from __future__ import annotations
@@ -51,10 +52,11 @@ def tips(
 
     With `gate_only` the filter is skipped and every opened surebet that the
     gate would allow is returned. The page uses that view to show the prices it
-    could actually send, even before a filter is switched on.
+    could actually send. With an empty filter list the same rule applies: every
+    opened surebet that passes the tip gate is a tip.
     """
     moment = now or datetime.now(timezone.utc)
-    if gate_only:
+    if gate_only or not specs:
         allowed = tuple(surebets)
     else:
         allowed = tuple(item for item in surebets if keep_any(item, specs, moment))
@@ -158,8 +160,8 @@ def _count_tip_drops(surebets: tuple, kept: tuple, specs: list, now: datetime, s
     for item in surebets:
         if item.id in kept_ids:
             continue
+        # Empty specs mean every opened surebet is allowed through the filter stage.
         if not specs:
-            stats.item("tips", "no_filter_sent", item, False, "tips")
             continue
         reasons = [reject_reason(item, spec, now) or "kept" for spec in specs]
         stats.item("tips", "+".join(sorted(set(reasons))), item, False, "tips")
