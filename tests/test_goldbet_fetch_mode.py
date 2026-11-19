@@ -392,6 +392,7 @@ class SourceWiringTests(unittest.TestCase):
     def test_build_passes_the_mode_to_the_source(self):
         settings = Settings(
             books=("goldbet",),
+            soft_source="goldbet",
             goldbet_path="",
             goldbet_proxy="",
             goldbet_fetch="tls",

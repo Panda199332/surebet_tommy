@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.once:
             scanner.run_once()
             return 0
-        page = start_live_page(scanner.sink)
+        page = start_live_page(scanner.sink, port=settings.page_port)
         while True:
             scanner.run_once()
             time.sleep(scanner.sleep_seconds())

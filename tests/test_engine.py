@@ -277,11 +277,21 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(opened.opened[0].market, "Total")
         self.assertEqual(opened.opened[0].period, "FT")
 
-        blocked = [
+        match_winner = SurebetEngine(Settings()).update(
             [
-                q(side=HOME, odds=Decimal("2.10")),
-                q(book="pinnacle", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
+                event(
+                    [
+                        q(side=HOME, odds=Decimal("2.10")),
+                        q(book="pinnacle", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
+                    ]
+                )
             ],
+            NOW,
+        )
+        self.assertEqual(len(match_winner.opened), 1)
+        self.assertEqual({leg.side for leg in match_winner.opened[0].legs}, {HOME, AWAY})
+
+        blocked = [
             [
                 q(period="Q1", side=HOME, odds=Decimal("2.10")),
                 q(book="pinnacle", period="Q1", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
@@ -316,8 +326,9 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(opened.opened, ())
-        self.assertEqual(opened.compared, 0)
+        self.assertEqual(len(opened.opened), 1)
+        self.assertEqual(opened.opened[0].period, "Set2")
+        self.assertEqual(opened.opened[0].market, "Moneyline")
         sets = SurebetEngine(Settings()).update(
             [
                 event(
@@ -652,6 +663,8 @@ class EngineTests(unittest.TestCase):
             )
 
         opened_cases = [
+            ("FT", "Total", Decimal("220.5"), OVER, UNDER),
+            ("FT", "Moneyline", None, HOME, AWAY),
             ("1H", "Total", Decimal("116.5"), OVER, UNDER),
             ("2H", "Total", Decimal("108.5"), OVER, UNDER),
             ("Q1", "Total", Decimal("58.5"), OVER, UNDER),
@@ -664,9 +677,9 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(result.opened[0].market, market)
 
         blocked = [
-            pair("FT", "Total", Decimal("220.5"), OVER, UNDER),
             pair("1H", "Spread", Decimal("-3.5"), HOME, AWAY),
             pair("Q1", "Moneyline", None, HOME, AWAY),
+            pair("1H", "Moneyline", None, HOME, AWAY),
             pair("FT", "HomeTotal", Decimal("117.5"), OVER, UNDER),
             pair("1H", "HomeTotal", Decimal("56.5"), OVER, UNDER),
             matched(

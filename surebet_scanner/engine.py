@@ -8,6 +8,7 @@ from decimal import Decimal
 from bisect import bisect_right
 from itertools import product
 
+from . import markets
 from .config import Settings
 from .expand import collect_cross_market, collect_handicap_middles
 from .match import MatchedEvent
@@ -26,7 +27,6 @@ from .models import (
     ONE_TWO,
     ONE_X,
     OVER,
-    SET_PERIODS,
     SET_SPREAD,
     SET_TOTAL,
     SPREAD,
@@ -45,27 +45,22 @@ _ONE = Decimal(1)
 _TWO = Decimal(2)
 _SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
 _SOCCER_DC_PERIODS = _SOCCER_PERIODS
-_BASKET_TOTAL_PERIODS = frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"})
-_TENNIS_SET_PERIODS = SET_PERIODS
 _NONE: frozenset[str] = frozenset()
-# The markets the screenshots cover, and the periods each one runs in. This is the
-# whole contract with the client: a market outside it is out of scope, not a defect.
-_MARKET_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
-    "Soccer": {
-        TOTAL: _SOCCER_PERIODS,
-        DRAW_NO_BET: _SOCCER_PERIODS,
-        MONEYLINE: _SOCCER_PERIODS,
-        EUROPEAN_HANDICAP: _SOCCER_PERIODS,
-    },
-    "Basketball": {TOTAL: _BASKET_TOTAL_PERIODS},
-    "Tennis": {TOTAL: frozenset({"FT"}), SET_TOTAL: _TENNIS_SET_PERIODS},
-}
 _MARKET_SIDES: dict[str, tuple[str, ...]] = {
     TOTAL: (OVER, UNDER),
     SET_TOTAL: (OVER, UNDER),
     DRAW_NO_BET: (HOME, AWAY),
     MONEYLINE: (HOME, DRAW, AWAY),
     EUROPEAN_HANDICAP: (HOME, DRAW, AWAY),
+}
+# Only soccer prices a draw; the other moneylines are two-way.
+_TWO_WAY_SIDES = (HOME, AWAY)
+# The same-line markets and the periods each one runs in, read from `markets.CONTRACT`
+# so the scanner gate, the page and the engine never disagree. A market outside it
+# is out of scope, not a defect. Double chance has its own DC-01..06 path.
+_MARKET_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
+    sport: {market: periods for market, periods in table.items() if market in _MARKET_SIDES}
+    for sport, table in markets.CONTRACT.items()
 }
 
 
@@ -676,6 +671,8 @@ def _required_sides(sport: str, market: str, period: str) -> tuple[str, ...] | N
     """The sides a market needs on the same line, or None when it is out of scope."""
     if not market_supported(sport, market, period):
         return None
+    if market == MONEYLINE and sport != "Soccer":
+        return _TWO_WAY_SIDES
     return _MARKET_SIDES[market]
 
 

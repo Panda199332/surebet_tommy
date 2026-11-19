@@ -188,7 +188,7 @@ label.off { opacity: .4; }
     </fieldset>
     <fieldset>
       <legend>Markets</legend>
-      <label><input type="checkbox" data-market="1x2" checked> 1X2</label>
+      <label><input type="checkbox" data-market="1x2" checked> 1X2 / Moneyline</label>
       <label><input type="checkbox" data-market="double_chance" checked> Double Chance</label>
       <label><input type="checkbox" data-market="european_handicap" checked> European Handicap</label>
       <label><input type="checkbox" data-market="draw_no_bet" checked> Draw no bet</label>
@@ -229,16 +229,49 @@ const MARKET_LABELS = {
   "DC-06": "Double chance"
 };
 const STORAGE = "surebet-live-filter";
-const SPORT_MARKETS = {
-  Soccer: ["1x2", "double_chance", "european_handicap", "draw_no_bet", "total"],
-  Basketball: ["total"],
-  Tennis: ["total"]
+// The periods each exact market runs in, per sport (markets.CONTRACT).
+const SOCCER_PERIODS = ["FT", "1H", "2H"];
+const SETS = ["Set1", "Set2", "Set3", "Set4", "Set5"];
+const MARKET_PERIODS = {
+  Soccer: {
+    Moneyline: SOCCER_PERIODS,
+    DoubleChance: SOCCER_PERIODS,
+    EuropeanHandicap: SOCCER_PERIODS,
+    DrawNoBet: SOCCER_PERIODS,
+    Total: SOCCER_PERIODS
+  },
+  Basketball: {
+    Moneyline: ["FT"],
+    Total: ["FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4"]
+  },
+  Tennis: {
+    Moneyline: ["FT", ...SETS],
+    Total: ["FT"],
+    SetTotal: SETS
+  }
 };
-const SPORT_PERIODS = {
-  Soccer: ["FT", "1H", "2H"],
-  Basketball: ["1H", "2H", "Q1", "Q2", "Q3", "Q4"],
-  Tennis: ["FT", "Set1", "Set2", "Set3", "Set4", "Set5"]
-};
+for (const table of Object.values(MARKET_PERIODS)) {
+  if (table.DoubleChance) GROUPS.double_chance.forEach(code => { table[code] = table.DoubleChance; });
+  delete table.DoubleChance;
+}
+const GROUP_PERIODS = Object.fromEntries(
+  Object.entries(MARKET_PERIODS).map(([sport, table]) => {
+    const groups = {};
+    for (const [market, periods] of Object.entries(table)) {
+      const group = groupOf(market);
+      if (group) groups[group] = [...new Set([...(groups[group] || []), ...periods])];
+    }
+    const cross = [...new Set(["european_handicap", "draw_no_bet"].flatMap(name => groups[name] || []))];
+    if (cross.length) groups.cross_market = cross;
+    return [sport, groups];
+  })
+);
+const SPORT_MARKETS = Object.fromEntries(
+  Object.entries(GROUP_PERIODS).map(([sport, groups]) => [sport, Object.keys(groups)])
+);
+const SPORT_PERIODS = Object.fromEntries(
+  Object.entries(GROUP_PERIODS).map(([sport, groups]) => [sport, [...new Set(Object.values(groups).flat())]])
+);
 const CROSS_LINKS = ["european_handicap", "draw_no_bet"];
 const form = document.getElementById("filters");
 const list = document.getElementById("list");
@@ -249,13 +282,9 @@ function groupChosen(group, markets) {
   return markets.includes(group);
 }
 
-function sportAllows(sport, group, period) {
-  const markets = SPORT_MARKETS[sport] || [];
-  const periods = SPORT_PERIODS[sport] || [];
-  const fits = group === "cross_market"
-    ? CROSS_LINKS.some(name => markets.includes(name))
-    : markets.includes(group);
-  return fits && periods.includes(period);
+function sportAllows(sport, group, market, period) {
+  if (group === "cross_market") return ((GROUP_PERIODS[sport] || {})[group] || []).includes(period);
+  return ((MARKET_PERIODS[sport] || {})[market] || []).includes(period);
 }
 
 function syncAvailability() {
@@ -300,7 +329,7 @@ function blank(value) {
 function keep(item, spec, now) {
   if (!spec.sports.includes(item.sport) || !spec.periods.includes(item.period)) return false;
   const group = groupOf(item.market);
-  if (!group || !groupChosen(group, spec.markets) || !sportAllows(item.sport, group, item.period)) return false;
+  if (!group || !groupChosen(group, spec.markets) || !sportAllows(item.sport, group, item.market, item.period)) return false;
   const percent = Number(item.profit) * 100;
   if (!blank(spec.minProfit) && percent < Number(spec.minProfit)) return false;
   if (!blank(spec.maxProfit) && percent > Number(spec.maxProfit)) return false;

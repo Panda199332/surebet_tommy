@@ -1333,6 +1333,7 @@ class WireTests(unittest.TestCase):
 
         settings = Settings(
             books=("goldbet",),
+            soft_source="goldbet",
             goldbet_path="",
             goldbet_proxy="http://127.0.0.1:8080",
             pinnacle_key="",

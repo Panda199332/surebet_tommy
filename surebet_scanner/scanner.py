@@ -9,14 +9,16 @@ from datetime import datetime, timedelta, timezone
 
 from . import markets
 from .board import QuoteBoard
-from .config import Settings
+from .alias_ai import AliasResolver
+from .config import SOFT_SOURCE_ODDSAPI, Settings
 from .engine import SurebetEngine
 from .ev import annotate
 from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
-from .alias_ai import AliasResolver
 from .match import AliasBook, EventMatcher
 from .models import MONEYLINE, OVER, TOTAL, UNDER, CycleResult
+from .oddsapi_catalog import OddsApiCatalog
+from .oddsapi_ws import OddsApiWsSource
 from .page_filter import TipGate
 from .pinnacle import PinnacleApi, PinnacleSource
 from .sink import SurebetSink
@@ -72,6 +74,12 @@ class Scanner:
             mark = getattr(source, "set_wanted_ids", None) or getattr(source, "set_matched_ids", None)
             if mark:
                 mark(wanted)
+            note = getattr(source, "note_matches", None)
+            if note:
+                try:
+                    note(matches, self.matcher.unmatched, now)
+                except Exception:
+                    logger.exception("note_matches failed %s", getattr(source, "book", ""))
         listed = self._allowed_matches(matches)
         specs = getattr(self.sink, "specs", ())
         result = self.engine.update(listed, now, specs or None)
@@ -444,6 +452,22 @@ def build(settings: Settings) -> Scanner:
     if "goldbet" in settings.books:
         if settings.goldbet_path:
             sources.append(GoldbetFileSource(settings.goldbet_path))
+        elif settings.soft_source == SOFT_SOURCE_ODDSAPI:
+            sources.append(
+                OddsApiWsSource(
+                    settings.oddsapi_key,
+                    ws_url=settings.oddsapi_ws,
+                    rest_base=settings.oddsapi_rest,
+                    markets=settings.oddsapi_markets,
+                    sports=tuple(
+                        part.strip()
+                        for part in (settings.oddsapi_sports or "").split(",")
+                        if part.strip()
+                    ),
+                    bookie=settings.oddsapi_bookie,
+                    catalog=OddsApiCatalog(),
+                )
+            )
         else:
             sources.append(
                 GoldbetLiveSource(

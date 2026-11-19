@@ -67,6 +67,25 @@ SPORT_MARKETS = {
 }
 SPORT_PERIODS = {sport: markets.periods_of(sport) for sport in PAGE_SPORTS}
 CROSS_LINKS = frozenset({"european_handicap", "draw_no_bet"})
+# The periods each market group really runs in, per sport. A sport that offers a
+# group in one period only (basketball moneyline at full time) never admits it in
+# another, even when that period exists for its other markets.
+GROUP_PERIODS: dict[str, dict[str, frozenset[str]]] = {
+    sport: {
+        name: frozenset(
+            period
+            for market, period in markets.ALLOWED.get(sport, frozenset())
+            if market in group
+        )
+        for name, group in MARKET_GROUPS.items()
+        if name != "cross_market"
+    }
+    for sport in PAGE_SPORTS
+}
+for _table in GROUP_PERIODS.values():
+    _table["cross_market"] = frozenset().union(*(_table[name] for name in CROSS_LINKS))
+    for _name in [name for name, periods in _table.items() if not periods]:
+        del _table[_name]
 _LINE_GROUPS = frozenset({"handicap", "total"})
 _LINE_MARKETS = frozenset().union(*(MARKET_GROUPS[name] for name in _LINE_GROUPS))
 _HUNDRED = Decimal(100)
@@ -190,7 +209,7 @@ def reject_reason(surebet: Surebet, spec: LiveFilter, now: datetime) -> str | No
         return "market_unknown"
     if not _chosen(group, spec.markets):
         return "market"
-    if not _sport_allows(surebet.sport, group, surebet.period):
+    if not _sport_allows(surebet.sport, group, surebet.market, surebet.period):
         return "sport_market_period"
     percent = surebet.profit * _HUNDRED
     if spec.min_profit is not None and percent < spec.min_profit:
@@ -298,10 +317,11 @@ def _chosen(group: str, markets: frozenset[str]) -> bool:
     return group in markets
 
 
-def _sport_allows(sport: str, group: str, period: str) -> bool:
-    offered = SPORT_MARKETS.get(sport, frozenset())
-    fits = bool(offered & CROSS_LINKS) if group == "cross_market" else group in offered
-    return fits and period in SPORT_PERIODS.get(sport, frozenset())
+def _sport_allows(sport: str, group: str, market: str, period: str) -> bool:
+    """The exact market and period must run in this sport, not just its group."""
+    if group == "cross_market":
+        return period in GROUP_PERIODS.get(sport, {}).get(group, frozenset())
+    return markets.allowed(sport, market, period)
 
 
 def _market_group(market: str) -> str | None:

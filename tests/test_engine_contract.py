@@ -41,9 +41,11 @@ SCREENSHOT = {
     ("Soccer", DRAW_NO_BET): {"FT", "1H", "2H"},
     ("Soccer", MONEYLINE): {"FT", "1H", "2H"},
     ("Soccer", EUROPEAN_HANDICAP): {"FT", "1H", "2H"},
-    ("Basketball", TOTAL): {"1H", "2H", "Q1", "Q2", "Q3", "Q4"},
+    ("Basketball", TOTAL): {"FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4"},
+    ("Basketball", MONEYLINE): {"FT"},
     ("Tennis", TOTAL): {"FT"},
     ("Tennis", SET_TOTAL): {"Set1", "Set2", "Set3", "Set4", "Set5"},
+    ("Tennis", MONEYLINE): {"FT", "Set1", "Set2", "Set3", "Set4", "Set5"},
 }
 
 
@@ -131,9 +133,10 @@ class ContractTableTests(unittest.TestCase):
             ("Soccer", TOTAL, "Q1"),
             ("Soccer", SET_TOTAL, "Set1"),
             ("Basketball", MONEYLINE, "Q1"),
+            ("Basketball", MONEYLINE, "1H"),
             ("Basketball", SPREAD, "FT"),
-            ("Basketball", TOTAL, "FT"),
-            ("Tennis", MONEYLINE, "FT"),
+            ("Basketball", TOTAL, "Set1"),
+            ("Tennis", MONEYLINE, "1H"),
             ("Tennis", GAME_SPREAD, "FT"),
             ("Tennis", SET_SPREAD, "Set1"),
             ("Tennis", SET_TOTAL, "FT"),
@@ -177,7 +180,7 @@ class ContractScanTests(unittest.TestCase):
     def test_a_market_outside_the_contract_opens_nothing(self):
         cases = [
             ("Soccer", SPREAD, "FT", q(market=SPREAD, side=HOME, odds=Decimal("2.10"))),
-            ("Basketball", MONEYLINE, "Q1", q(sport="Basketball", market=MONEYLINE, side=HOME)),
+            ("Basketball", MONEYLINE, "Q1", q(sport="Basketball", market=MONEYLINE, period="Q1", side=HOME)),
             ("Tennis", GAME_SPREAD, "FT", q(sport="Tennis", market=GAME_SPREAD, side=HOME)),
         ]
         for sport, market, _period, first in cases:

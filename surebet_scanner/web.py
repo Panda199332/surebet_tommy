@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import socket
 import threading
 from datetime import datetime, timezone
@@ -24,8 +25,20 @@ from .page_filter import TipGate, keep_any, parse_filter_specs, reject_reason
 logger = logging.getLogger("surebet")
 
 HOST = "0.0.0.0"
-PORT = 8765
 _PAGE = Path(__file__).with_name("live_page.html")
+
+
+def _page_port(explicit: int | None = None) -> int:
+    if explicit is not None:
+        return int(explicit)
+    raw = (os.environ.get("SUREBET_PAGE_PORT") or "8765").strip()
+    try:
+        return max(1, min(65535, int(raw)))
+    except ValueError:
+        return 8765
+
+
+PORT = _page_port()
 LATENCY_LOG_PATH = Path("logs") / "latency.log"
 _latency_lock = threading.Lock()
 _latency_logger: logging.Logger | None = None
@@ -340,22 +353,24 @@ class LivePage:
         self.server.server_close()
 
 
-def start_live_page(sink) -> LivePage | None:
+def start_live_page(sink, port: int | None = None) -> LivePage | None:
+    listen_port = _page_port(port)
     handler = _handler(sink)
     try:
-        server = ThreadingHTTPServer((HOST, PORT), handler)
+        server = ThreadingHTTPServer((HOST, listen_port), handler)
     except OSError:
-        logger.warning("could not open the live page. %s:%s", HOST, PORT)
+        logger.warning("could not open the live page. %s:%s", HOST, listen_port)
         return None
     thread = threading.Thread(target=server.serve_forever, name="surebet-page", daemon=True)
     thread.start()
-    for url in _listen_urls():
+    for url in _listen_urls(listen_port):
         logger.info("live page %s", url)
     return LivePage(server, thread)
 
 
-def _listen_urls() -> list[str]:
-    urls = [f"http://127.0.0.1:{PORT}"]
+def _listen_urls(port: int | None = None) -> list[str]:
+    listen_port = _page_port(port)
+    urls = [f"http://127.0.0.1:{listen_port}"]
     seen = {"127.0.0.1"}
     try:
         infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM)
@@ -366,7 +381,7 @@ def _listen_urls() -> list[str]:
         if ip in seen:
             continue
         seen.add(ip)
-        urls.append(f"http://{ip}:{PORT}")
+        urls.append(f"http://{ip}:{listen_port}")
     return urls
 
 

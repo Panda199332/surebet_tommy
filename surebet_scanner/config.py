@@ -37,6 +37,19 @@ DEFAULT_SCORE_TOLERANCE_BY_SPORT: dict[str, int] = {
     "Tennis": 0,
 }
 
+SOFT_SOURCE_GOLDBET = "goldbet"
+SOFT_SOURCE_ODDSAPI = "oddsapi"
+SOFT_SOURCES: tuple[str, ...] = (SOFT_SOURCE_GOLDBET, SOFT_SOURCE_ODDSAPI)
+# This branch defaults soft quotes to Odds-API.io; set SUREBET_SOFT_SOURCE=goldbet for Edge/TLS.
+DEFAULT_SOFT_SOURCE = SOFT_SOURCE_ODDSAPI
+DEFAULT_ODDSAPI_WS = "wss://api.odds-api.io/v3/ws"
+DEFAULT_ODDSAPI_REST = "https://api.odds-api.io/v3"
+# Empty subscribes to every name `oddsapi_map` accepts, and nothing else.
+DEFAULT_ODDSAPI_MARKETS = ""
+DEFAULT_ODDSAPI_SPORTS = "football,basketball,tennis"
+DEFAULT_ODDSAPI_BOOKIE = "Goldbet IT"
+DEFAULT_PAGE_PORT = 8765
+
 
 def _flag(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
@@ -160,6 +173,16 @@ class Settings:
     goldbet_path: str = ""
     goldbet_proxy: str = ""
     goldbet_interval: float = 1.0
+    # Soft book collector: goldbet (Edge/TLS) or oddsapi (Odds-API.io WebSocket).
+    soft_source: str = DEFAULT_SOFT_SOURCE
+    oddsapi_key: str = ""
+    oddsapi_ws: str = DEFAULT_ODDSAPI_WS
+    oddsapi_rest: str = DEFAULT_ODDSAPI_REST
+    oddsapi_markets: str = DEFAULT_ODDSAPI_MARKETS
+    oddsapi_sports: str = DEFAULT_ODDSAPI_SPORTS
+    oddsapi_bookie: str = DEFAULT_ODDSAPI_BOOKIE
+    # Live page + /api/tips bind port (use a second port when comparing two scanners).
+    page_port: int = DEFAULT_PAGE_PORT
     # Integer totals/spreads push; without a push model they leave tips.
     block_integer_tips: bool = True
     clv_sample_after: timedelta = timedelta(seconds=60)
@@ -230,6 +253,22 @@ class Settings:
                 os.environ.get("SUREBET_GOLDBET_TLS_IMPERSONATE", "").strip()
                 or DEFAULT_GOLDBET_IMPERSONATE
             ),
+            soft_source=_choice("SUREBET_SOFT_SOURCE", DEFAULT_SOFT_SOURCE, SOFT_SOURCES),
+            oddsapi_key=(
+                os.environ.get("ODDSAPI_KEY") or os.environ.get("ODDS_API_KEY") or ""
+            ).strip(),
+            oddsapi_ws=(os.environ.get("ODDSAPI_WS_URL") or DEFAULT_ODDSAPI_WS).strip(),
+            oddsapi_rest=(os.environ.get("ODDSAPI_REST_URL") or DEFAULT_ODDSAPI_REST).strip(),
+            oddsapi_markets=(
+                os.environ.get("ODDSAPI_MARKETS") or DEFAULT_ODDSAPI_MARKETS
+            ).strip(),
+            oddsapi_sports=(
+                os.environ.get("ODDSAPI_SPORTS") or DEFAULT_ODDSAPI_SPORTS
+            ).strip(),
+            oddsapi_bookie=(
+                os.environ.get("ODDSAPI_BOOKIE") or DEFAULT_ODDSAPI_BOOKIE
+            ).strip(),
+            page_port=int(_number("SUREBET_PAGE_PORT", float(DEFAULT_PAGE_PORT), 1.0, 65535.0)),
             alias_path=os.environ.get("SUREBET_ALIASES", "data/aliases.json"),
             llm_enabled=_flag("SUREBET_LLM_RESOLVE", True),
             llm_dry_run=_flag("SUREBET_LLM_DRYRUN", False),

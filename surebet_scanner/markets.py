@@ -30,26 +30,35 @@ from .models import (
     TOTAL,
 )
 
-SOCCER_MARKETS = frozenset(
-    {MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET, TOTAL, *DC_CODES}
-)
-BASKETBALL_MARKETS = frozenset({TOTAL})
-TENNIS_MARKETS = frozenset({TOTAL, SET_TOTAL})
-
 SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
-# The screenshots offer the half and the quarter only, not the full time.
-BASKETBALL_PERIODS = frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"})
-TENNIS_PERIODS = frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"})
+BASKETBALL_PERIODS = frozenset({"FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4"})
+SET_ONLY = frozenset({"Set1", "Set2", "Set3", "Set4", "Set5"})
+TENNIS_PERIODS = frozenset({"FT"}) | SET_ONLY
+
+# The periods each market runs in, per sport. Every pair is exact: tennis TOTAL is
+# the games of the match (FT only) and SET_TOTAL the games of one set, so a set
+# total can never meet a match total. Basketball full time includes overtime on
+# both books; its moneyline is two-way, so only full time, where no tie is left.
+CONTRACT: dict[str, dict[str, frozenset[str]]] = {
+    "Soccer": {
+        market: SOCCER_PERIODS
+        for market in (MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET, TOTAL, *DC_CODES)
+    },
+    "Basketball": {
+        TOTAL: BASKETBALL_PERIODS,
+        MONEYLINE: frozenset({"FT"}),
+    },
+    "Tennis": {
+        TOTAL: frozenset({"FT"}),
+        SET_TOTAL: SET_ONLY,
+        MONEYLINE: TENNIS_PERIODS,
+    },
+}
 
 # (market, period) pairs the boards may ever hold, per sport.
 ALLOWED: dict[str, frozenset[tuple[str, str]]] = {
-    "Soccer": frozenset((market, period) for market in SOCCER_MARKETS for period in SOCCER_PERIODS),
-    "Basketball": frozenset(
-        (market, period) for market in BASKETBALL_MARKETS for period in BASKETBALL_PERIODS
-    ),
-    "Tennis": frozenset(
-        (market, period) for market in TENNIS_MARKETS for period in TENNIS_PERIODS
-    ),
+    sport: frozenset((market, period) for market, periods in table.items() for period in periods)
+    for sport, table in CONTRACT.items()
 }
 
 # The text of a derivative market, in the languages the two books use.
