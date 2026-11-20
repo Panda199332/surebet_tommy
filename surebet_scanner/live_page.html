@@ -729,7 +729,7 @@ function noteLatency(data) {
 
 async function tick() {
   try {
-    const response = await fetch("/api/tips?gate_only=1");
+    const response = await fetch("/api/tips?gate_only=0");
     if (!response.ok) throw new Error(String(response.status));
     latest = await response.json();
     render(latest);

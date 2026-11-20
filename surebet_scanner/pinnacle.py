@@ -1099,7 +1099,15 @@ class PinnacleSource:
             pool.shutdown(wait=False)
 
     def poll(self, board: QuoteBoard, now: datetime) -> None:
-        return
+        """Restamp lines the socket has not repeated.
+
+        A live frame arrives only when a price changes, so a quiet line is still
+        the last price. While the socket is open those lines stay inside the age
+        limit. A closed or stale feed is left to age out.
+        """
+        if self.feed_stale or not self.feed.connected:
+            return
+        board.restamp_book(self.book, now)
 
     def handle(self, message: dict, board: QuoteBoard, now: datetime) -> str:
         with self._lock:
@@ -1391,6 +1399,12 @@ class LiveFeed:
                 daemon=True,
             )
             self._refresh.start()
+
+    @property
+    def connected(self) -> bool:
+        """True while a feed socket is open. Silence on it is an unchanged price."""
+        with self._conn_lock:
+            return self._conn is not None
 
     def kick(self) -> None:
         """Closes the open socket so the reader exits and reconnects with a backfill."""

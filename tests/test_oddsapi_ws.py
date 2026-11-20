@@ -140,11 +140,11 @@ class OddsApiWsTests(unittest.TestCase):
         }
         os.environ.pop("SUREBET_SOFT_SOURCE", None)
         os.environ.pop("ODDSAPI_KEY", None)
-        os.environ["SUREBET_PAGE_PORT"] = "8766"
+        os.environ.pop("SUREBET_PAGE_PORT", None)
         try:
             settings = Settings.from_env()
             self.assertEqual(settings.soft_source, "oddsapi")
-            self.assertEqual(settings.page_port, 8766)
+            self.assertEqual(settings.page_port, 8765)
         finally:
             for key, value in previous.items():
                 if value is None:

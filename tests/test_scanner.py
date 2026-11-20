@@ -313,6 +313,31 @@ class BoardAndSourceTests(unittest.TestCase):
         self.assertEqual(board._snaps[("pinnacle", "Soccer")].status, "ok")
         self.assertTrue(board.active(NOW + timedelta(seconds=2), timedelta(seconds=8)))
 
+    def test_an_open_socket_restamps_a_line_the_feed_did_not_repeat(self):
+        event = {
+            "event_id": 1,
+            "home": "Juventus",
+            "away": "Milan",
+            "is_have_odds": True,
+            "periods": {"num_0": {"description": "Game", "money_line": {"home": 1.9, "away": 2.0}}},
+            "state": {"home": {"score": 1}, "away": {"score": 0}},
+        }
+        source = PinnacleSource(ScriptedApi([]), sports=("Soccer",), rps=20)
+        board = QuoteBoard()
+        source.handle(_snapshot([event]), board, NOW)
+        later = NOW + timedelta(seconds=11)
+        self.assertEqual(board.active(later, timedelta(seconds=10)), [])
+        source.feed._conn = object()
+        source.poll(board, later)
+        quotes = board.active(later, timedelta(seconds=10))
+        self.assertEqual(len(quotes), 2)
+        self.assertEqual({quote.received_at for quote in quotes}, {later})
+        source.feed_stale = True
+        source.poll(board, later + timedelta(seconds=11))
+        held = board._snaps[("pinnacle", "Soccer")].quotes
+        self.assertEqual({quote.received_at for quote in held}, {later})
+        source.feed._conn = None
+
     def test_refresh_drops_a_quote_it_did_not_restamp_for_long(self):
         event = {
             "event_id": 1,
