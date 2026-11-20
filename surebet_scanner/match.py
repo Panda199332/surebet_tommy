@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import threading
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -28,6 +31,8 @@ logger = logging.getLogger("surebet")
 AUTO = 0.82
 REVIEW = 0.45
 LEAGUE_BONUS = 0.05
+_SAVE_TRIES = 5
+_SAVE_RETRY_SECONDS = 0.05
 
 _FLIP_SIDE = {"Home": "Away", "Away": "Home", "1X": "X2", "X2": "1X"}
 _FLIP_MARKET = {HOME_TOTAL: AWAY_TOTAL, AWAY_TOTAL: HOME_TOTAL}
@@ -65,8 +70,9 @@ class Unmatched:
     instead of guessed: `no_candidate` (the other book has no event in the sport),
     `name_below_review` (the names are too different to even ask — checked before
     the score), `score_disagree` (the names fit but the scores do not),
-    `pending_alias` (close enough to ask an operator, not close enough to link) and
-    `already_matched` (the counterpart went to another event first).
+    `pending_alias` (close enough to ask an operator, not close enough to link),
+    `alias_conflict` (both books have a learned name for a side and the two disagree)
+    and `already_matched` (the counterpart went to another event first).
     """
 
     event: RawEvent
@@ -131,16 +137,23 @@ class AliasBook:
     weakest tier and only keeps names the matcher linked with a high score. `leagues`
     holds the same three tiers for competition names, and `rejects` keeps the pairs a
     resolver said are not the same team, so they are not asked again.
+
+    `auto` holds the rows saved before names were kept per sport; `auto_sport` holds
+    the rows learned since, keyed by sport, so a short club name learned in one sport
+    never decides a fixture of another.
     """
 
     path: Path | None = None
     manual: dict[tuple[str, str], str] = field(default_factory=dict)
     llm: dict[tuple[str, str], str] = field(default_factory=dict)
     auto: dict[tuple[str, str], str] = field(default_factory=dict)
+    auto_sport: dict[tuple[str, str, str], str] = field(default_factory=dict)
     leagues: dict[tuple[str, str], str] = field(default_factory=dict)
     rejects: dict[tuple[str, str, str, str], float] = field(default_factory=dict)
     pending: list[dict] = field(default_factory=list)
     dirty: bool = False
+    # The scanner and the resolver threads write and save the same book.
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     @classmethod
     def load(cls, path: str | Path | None) -> "AliasBook":
@@ -157,30 +170,46 @@ class AliasBook:
         book.manual = _rows(payload.get("manual"))
         book.llm = _rows(payload.get("llm"))
         book.auto = _rows(payload.get("auto"))
+        book.auto_sport = _sport_rows(payload.get("auto"))
         book.leagues = _rows(payload.get("leagues"))
         book.rejects = _reject_rows(payload.get("rejects"))
         pending = payload.get("pending")
         if isinstance(pending, list):
             book.pending = [row for row in pending if isinstance(row, dict)]
+        merged = merge_qualifier_variants(book)
+        if merged:
+            logger.info("aliases merged %s auto names that differed only by a region code", merged)
         return book
 
-    def lookup(self, book: str, raw: str) -> str | None:
+    def lookup(self, book: str, raw: str, sport: str = "") -> str | None:
+        return self.lookup_tier(book, raw, sport)[0]
+
+    def lookup_tier(self, book: str, raw: str, sport: str = "") -> tuple[str | None, str]:
+        """The canonical name and the tier that gave it, or (None, "")."""
         if (book, raw) in self.manual:
-            return self.manual[(book, raw)]
+            return self.manual[(book, raw)], "manual"
         if (book, raw) in self.llm:
-            return self.llm[(book, raw)]
-        return self.auto.get((book, raw))
+            return self.llm[(book, raw)], "llm"
+        if sport and (sport, book, raw) in self.auto_sport:
+            return self.auto_sport[(sport, book, raw)], "auto"
+        if (book, raw) in self.auto:
+            return self.auto[(book, raw)], "auto"
+        return None, ""
 
     def league_lookup(self, book: str, raw: str) -> str | None:
         return self.leagues.get((book, raw))
 
-    def learn(self, book: str, raw: str, canonical: str) -> None:
+    def learn(self, book: str, raw: str, canonical: str, sport: str = "") -> None:
         if not raw or not canonical:
             return
-        if (book, raw) in self.manual or (book, raw) in self.llm or (book, raw) in self.auto:
-            return
-        self.auto[(book, raw)] = canonical
-        self.dirty = True
+        with self._lock:
+            if self.known(book, raw, sport):
+                return
+            if sport:
+                self.auto_sport[(sport, book, raw)] = canonical
+            else:
+                self.auto[(book, raw)] = canonical
+            self.dirty = True
 
     def learn_llm(self, book: str, raw: str, canonical: str) -> bool:
         """Stores what the resolver learned, below an operator and above a score.
@@ -190,61 +219,80 @@ class AliasBook:
         """
         if not raw or not canonical:
             return False
-        if (book, raw) in self.manual or (book, raw) in self.llm:
-            return False
-        self.llm[(book, raw)] = canonical
-        self.auto.pop((book, raw), None)
-        self.dirty = True
-        return True
+        with self._lock:
+            if (book, raw) in self.manual or (book, raw) in self.llm:
+                return False
+            self.llm[(book, raw)] = canonical
+            self.auto.pop((book, raw), None)
+            for key in [key for key in self.auto_sport if key[1:] == (book, raw)]:
+                del self.auto_sport[key]
+            self.dirty = True
+            return True
 
     def learn_league(self, book: str, raw: str, canonical: str) -> bool:
-        if not raw or not canonical or (book, raw) in self.leagues:
-            return False
-        self.leagues[(book, raw)] = canonical
-        self.dirty = True
-        return True
+        with self._lock:
+            if not raw or not canonical or (book, raw) in self.leagues:
+                return False
+            self.leagues[(book, raw)] = canonical
+            self.dirty = True
+            return True
 
     def reject(self, left: tuple[str, str], right: tuple[str, str], at: float) -> None:
         """Keeps a pair the resolver refused, so it is not asked again within the TTL."""
         key = _pair_key(left, right)
-        if key in self.rejects:
-            return
-        self.rejects[key] = float(at)
-        self.dirty = True
+        with self._lock:
+            if key in self.rejects:
+                return
+            self.rejects[key] = float(at)
+            self.dirty = True
 
     def is_rejected(self, left: tuple[str, str], right: tuple[str, str], now: float, ttl: float) -> bool:
         key = _pair_key(left, right)
         at = self.rejects.get(key)
         return at is not None and now - at < ttl
 
-    def known(self, book: str, raw: str) -> bool:
-        return (book, raw) in self.manual or (book, raw) in self.llm or (book, raw) in self.auto
+    def known(self, book: str, raw: str, sport: str = "") -> bool:
+        return self.lookup_tier(book, raw, sport)[0] is not None
 
     def set_pending(self, rows: list[Pending]) -> None:
         payload = [
             {"sport": row.sport, "left": row.left, "right": row.right, "score": round(row.score, 3)}
             for row in rows[:200]
         ]
-        if payload != self.pending[:200]:
-            self.pending = payload
-            self.dirty = True
+        with self._lock:
+            if payload != self.pending[:200]:
+                self.pending = payload
+                self.dirty = True
 
     def save(self) -> None:
-        if self.path is None or not self.dirty:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        body = {
-            "manual": _dump(self.manual),
-            "llm": _dump(self.llm),
-            "auto": _dump(self.auto),
-            "leagues": _dump(self.leagues),
-            "rejects": _dump_rejects(self.rejects),
-            "pending": self.pending,
-        }
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
-        self.dirty = False
+        """Writes the book atomically; a file Windows holds open is retried, never fatal."""
+        with self._lock:
+            if self.path is None or not self.dirty:
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            body = {
+                "manual": _dump(self.manual),
+                "llm": _dump(self.llm),
+                "auto": _dump(self.auto) + _dump_sport(self.auto_sport),
+                "leagues": _dump(self.leagues),
+                "rejects": _dump_rejects(self.rejects),
+                "pending": self.pending,
+            }
+            tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+            try:
+                tmp.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+                for attempt in range(_SAVE_TRIES):
+                    try:
+                        os.replace(tmp, self.path)
+                        break
+                    except PermissionError:
+                        if attempt == _SAVE_TRIES - 1:
+                            raise
+                        time.sleep(_SAVE_RETRY_SECONDS)
+            except OSError as exc:
+                logger.warning("could not save the aliases file, retrying next cycle (%s)", exc)
+                return
+            self.dirty = False
 
 
 def _rows(value: object) -> dict[tuple[str, str], str]:
@@ -254,6 +302,8 @@ def _rows(value: object) -> dict[tuple[str, str], str]:
     for row in value:
         if not isinstance(row, dict):
             continue
+        if row.get("sport"):
+            continue
         book = row.get("book")
         raw = row.get("raw")
         canonical = row.get("canonical")
@@ -262,11 +312,94 @@ def _rows(value: object) -> dict[tuple[str, str], str]:
     return out
 
 
+def _sport_rows(value: object) -> dict[tuple[str, str, str], str]:
+    out: dict[tuple[str, str, str], str] = {}
+    if not isinstance(value, list):
+        return out
+    for row in value:
+        if not isinstance(row, dict):
+            continue
+        sport = row.get("sport")
+        book = row.get("book")
+        raw = row.get("raw")
+        canonical = row.get("canonical")
+        if sport and book and raw and canonical:
+            out[(str(sport), str(book), str(raw))] = str(canonical)
+    return out
+
+
 def _dump(table: dict[tuple[str, str], str]) -> list[dict]:
     return [
         {"book": book, "raw": raw, "canonical": canonical}
         for (book, raw), canonical in sorted(table.items())
     ]
+
+
+def _dump_sport(table: dict[tuple[str, str, str], str]) -> list[dict]:
+    return [
+        {"sport": sport, "book": book, "raw": raw, "canonical": canonical}
+        for (sport, book, raw), canonical in sorted(table.items())
+    ]
+
+
+# Region codes a book prints after a club name (Brazilian states, and Vasco's "CR"
+# prefix). A learned name that differs from another only by these is the same club.
+REGION_QUALIFIERS = frozenset(
+    {
+        "ac", "al", "ap", "am", "ba", "ce", "df", "es", "go", "ma", "mt", "ms", "mg",
+        "pa", "pb", "pr", "pe", "pi", "rj", "rn", "rs", "ro", "rr", "sc", "sp", "se",
+        "to", "cr",
+    }
+)
+
+
+def _core(canonical: str) -> tuple[str, ...]:
+    words = canonical.split()
+    while words and words[0] in REGION_QUALIFIERS:
+        words = words[1:]
+    while words and words[-1] in REGION_QUALIFIERS:
+        words = words[:-1]
+    return tuple(words)
+
+
+def merge_qualifier_variants(book: AliasBook) -> int:
+    """Gives one canonical to auto names that differ only by a leading or trailing region code.
+
+    `internacional rs` and `internacional` become one name, so an alias learned from
+    two fixtures no longer splits the same club. Only the auto tiers are touched, and
+    a name whose core has no word of four letters is left alone.
+    """
+    groups: dict[tuple[str, tuple[str, ...]], dict[str, int]] = {}
+    tables = (
+        [("", key, value) for key, value in book.auto.items()]
+        + [(key[0], key, value) for key, value in book.auto_sport.items()]
+    )
+    for sport, _, canonical in tables:
+        core = _core(canonical)
+        if not core or not any(len(word) >= 4 for word in core):
+            continue
+        counts = groups.setdefault((sport, core), {})
+        counts[canonical] = counts.get(canonical, 0) + 1
+    chosen: dict[tuple[str, tuple[str, ...]], str] = {}
+    for key, counts in groups.items():
+        if len(counts) > 1:
+            chosen[key] = sorted(counts, key=lambda name: (-counts[name], len(name), name))[0]
+    if not chosen:
+        return 0
+    changed = 0
+    for key, canonical in list(book.auto.items()):
+        target = chosen.get(("", _core(canonical)))
+        if target and target != canonical:
+            book.auto[key] = target
+            changed += 1
+    for key, canonical in list(book.auto_sport.items()):
+        target = chosen.get((key[0], _core(canonical)))
+        if target and target != canonical:
+            book.auto_sport[key] = target
+            changed += 1
+    if changed:
+        book.dirty = True
+    return changed
 
 
 def _pair_key(left: tuple[str, str], right: tuple[str, str]) -> tuple[str, str, str, str]:
@@ -361,10 +494,13 @@ class EventMatcher:
                 rows.append(Unmatched(event, "no_candidate"))
                 continue
             other, value, agree, flipped = near
-            flip = flipped if event.book < other.book else not flipped
-            marker = marker_clash(event, other, flip, self.aliases)
+            marker = marker_clash(event, other, flipped, self.aliases)
             if marker:
                 reason = "marker_mismatch"
+            elif value < AUTO and alias_conflict(event, other, flipped, self.aliases):
+                # Two learned names that disagree are a data problem, not a name that
+                # is too far: it gets its own reason so it is fixed in aliases.json.
+                reason = "alias_conflict"
             elif value < REVIEW:
                 # Names that do not fit must not be blamed on the score: the nearest
                 # candidate is then a different match, and score_disagree was drowning
@@ -377,7 +513,7 @@ class EventMatcher:
             else:
                 reason = "already_matched"
             rows.append(Unmatched(event, reason, other, value))
-            if agree and reason in {"name_below_review", "pending_alias"}:
+            if agree and reason in {"name_below_review", "pending_alias", "alias_conflict"}:
                 self.candidates.append(Candidate(event.sport, event, other, value))
         return rows
 
@@ -462,15 +598,15 @@ class EventMatcher:
         root = next(member for member in cluster.values() if not member.flipped)
         if all(member.flipped for member in cluster.values()):
             root = next(iter(cluster.values()))
-        home_can = self.aliases.lookup(root.event.book, root.event.home) or root.event.home
-        away_can = self.aliases.lookup(root.event.book, root.event.away) or root.event.away
-        home_key = self.aliases.lookup(root.event.book, root.event.home) or " ".join(tokens(root.event.home))
-        away_key = self.aliases.lookup(root.event.book, root.event.away) or " ".join(tokens(root.event.away))
+        home_can = self.aliases.lookup(root.event.book, root.event.home, sport) or root.event.home
+        away_can = self.aliases.lookup(root.event.book, root.event.away, sport) or root.event.away
+        home_key = self._shared_key(sport, cluster, root, "home")
+        away_key = self._shared_key(sport, cluster, root, "away")
         quotes: list[Quote] = []
         scores: dict[str, str] = {}
         for member in cluster.values():
-            self.aliases.learn(member.event.book, _aligned(member, "home"), home_key)
-            self.aliases.learn(member.event.book, _aligned(member, "away"), away_key)
+            self.aliases.learn(member.event.book, _aligned(member, "home"), home_key, sport)
+            self.aliases.learn(member.event.book, _aligned(member, "away"), away_key, sport)
             for quote in member.event.quotes:
                 quotes.append(orient(quote, member.flipped))
             scores[member.event.book] = (
@@ -486,6 +622,28 @@ class EventMatcher:
             quotes=quotes,
             scores=scores,
         )
+
+    def _shared_key(self, sport: str, cluster: dict[str, _Member], root: _Member, side: str) -> str:
+        """The canonical a new name of this side is learned under.
+
+        A name some member already carries is reused, strongest tier first and the
+        root first within a tier, so a club linked twice keeps one canonical instead of
+        one per fixture. Only when no member has one is a new key made from the root.
+        """
+        rank = {"manual": 0, "llm": 1, "auto": 2}
+        members = [root] + [member for member in cluster.values() if member is not root]
+        best: tuple[int, int, str] | None = None
+        for order, member in enumerate(members):
+            canonical, tier = self.aliases.lookup_tier(member.event.book, _aligned(member, side), sport)
+            if canonical is None:
+                continue
+            candidate = (rank[tier], order, canonical)
+            if best is None or candidate < best:
+                best = candidate
+        if best is not None:
+            return best[2]
+        raw = _aligned(root, side)
+        return " ".join(tokens(raw)) or raw.casefold()
 
 
 def orient(quote: Quote, flipped: bool) -> Quote:
@@ -536,13 +694,39 @@ def _name_score(
     aliases: AliasBook,
     sport: str = "",
 ) -> float:
-    alias_a = aliases.lookup(book_a, raw_a)
-    alias_b = aliases.lookup(book_b, raw_b)
+    alias_a, tier_a = aliases.lookup_tier(book_a, raw_a, sport)
+    alias_b, tier_b = aliases.lookup_tier(book_b, raw_b, sport)
     if alias_a and alias_b:
-        return 1.0 if alias_a.casefold() == alias_b.casefold() else 0.0
+        if alias_a.casefold() == alias_b.casefold():
+            return 1.0
+        # Only names a person or the resolver confirmed may say "different club".
+        # A learned auto name is one fixture's guess, so it falls back to the names.
+        if tier_a in _CONFIRMED and tier_b in _CONFIRMED:
+            return 0.0
     left = alias_a or raw_a
     right = alias_b or raw_b
-    return sport_player_score(sport, left, right)
+    score = sport_player_score(sport, left, right)
+    if left != raw_a or right != raw_b:
+        score = max(score, sport_player_score(sport, raw_a, raw_b))
+    return score
+
+
+_CONFIRMED = frozenset({"manual", "llm"})
+
+
+def alias_conflict(left: RawEvent, right: RawEvent, flipped: bool, aliases: AliasBook) -> bool:
+    """Whether a side of the pair has an alias in both books that names two different clubs."""
+    sport = left.sport or right.sport
+    pairs = (
+        (left.home, right.away if flipped else right.home),
+        (left.away, right.home if flipped else right.away),
+    )
+    for name_left, name_right in pairs:
+        alias_left = aliases.lookup(left.book, name_left, sport)
+        alias_right = aliases.lookup(right.book, name_right, sport)
+        if alias_left and alias_right and alias_left.casefold() != alias_right.casefold():
+            return True
+    return False
 
 
 def _combine(home: float, away: float) -> float:
@@ -565,10 +749,13 @@ def marker_clash(left: RawEvent, right: RawEvent, flipped: bool, aliases: AliasB
     A women's match never becomes the men's one of the same club and two age groups of
     one club never become each other, however close the rest of the name reads.
     """
-    left_home = tokens(aliases.lookup(left.book, left.home) or left.home)
-    left_away = tokens(aliases.lookup(left.book, left.away) or left.away)
-    right_home = tokens(aliases.lookup(right.book, right.away if flipped else right.home) or right.home)
-    right_away = tokens(aliases.lookup(right.book, right.home if flipped else right.away) or right.away)
+    sport = left.sport or right.sport
+    left_home = tokens(aliases.lookup(left.book, left.home, sport) or left.home)
+    left_away = tokens(aliases.lookup(left.book, left.away, sport) or left.away)
+    raw_home = right.away if flipped else right.home
+    raw_away = right.home if flipped else right.away
+    right_home = tokens(aliases.lookup(right.book, raw_home, sport) or raw_home)
+    right_away = tokens(aliases.lookup(right.book, raw_away, sport) or raw_away)
     found = {clash(left_home, right_home), clash(left_away, right_away)}
     found.discard("")
     return "+".join(sorted(found))

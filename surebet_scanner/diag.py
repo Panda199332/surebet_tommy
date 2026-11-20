@@ -19,14 +19,19 @@ A scope is "all" without page filters, "filterN" for the Nth enabled filter and
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 drop_logger = logging.getLogger("surebet.drop")
 drop_logger.propagate = False
 DROP_LOG_PATH = Path("logs") / "drop.log"
 FUNNEL_LOG_PATH = Path("logs") / "funnel.log"
+CONSOLE_LOG_PATH = Path("logs") / "surebet.log"
+CONSOLE_LOG_BYTES = 50 * 1024 * 1024
+CONSOLE_LOG_BACKUPS = 5
 _funnel_handler: logging.Handler | None = None
 
 
@@ -63,6 +68,64 @@ def detach_funnel_log() -> None:
         logging.getLogger("surebet").removeHandler(_funnel_handler)
         _funnel_handler.close()
         _funnel_handler = None
+
+
+def attach_console_log(path: Path | None = None) -> None:
+    """Writes every line the terminal shows to a file too, including uncaught tracebacks."""
+    global _console_handler
+    with _drop_lock:
+        if _console_handler is not None:
+            return
+        target = path or CONSOLE_LOG_PATH
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            target, maxBytes=CONSOLE_LOG_BYTES, backupCount=CONSOLE_LOG_BACKUPS, encoding="utf-8"
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(message)s"))
+        logging.getLogger().addHandler(handler)
+        _console_handler = handler
+    _log_uncaught()
+
+
+def detach_console_log() -> None:
+    global _console_handler
+    with _drop_lock:
+        if _console_handler is None:
+            return
+        logging.getLogger().removeHandler(_console_handler)
+        _console_handler.close()
+        _console_handler = None
+
+
+def _log_uncaught() -> None:
+    """Sends tracebacks that would only reach stderr through logging, so the file has them."""
+    if getattr(sys.excepthook, "_surebet", False):
+        return
+    crash = logging.getLogger("surebet")
+    previous_sys = sys.excepthook
+
+    def on_main(kind, value, tb):
+        if not issubclass(kind, KeyboardInterrupt):
+            crash.critical("uncaught exception", exc_info=(kind, value, tb))
+            return
+        previous_sys(kind, value, tb)
+
+    def on_thread(args):
+        if args.exc_type is SystemExit:
+            return
+        name = args.thread.name if args.thread is not None else "?"
+        crash.critical(
+            "uncaught exception in thread %s",
+            name,
+            exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        )
+
+    on_main._surebet = True  # type: ignore[attr-defined]
+    sys.excepthook = on_main
+    threading.excepthook = on_thread
+
+
+_console_handler: logging.Handler | None = None
 _drop_lock = threading.Lock()
 _drop_handler: logging.Handler | None = None
 _quiet_lock = threading.Lock()

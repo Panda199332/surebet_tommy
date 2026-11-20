@@ -2,13 +2,38 @@
   "manual": [
     {
       "book": "goldbet",
+      "raw": "Broska, Florian",
+      "canonical": "florian broska"
+    },
+    {
+      "book": "goldbet",
+      "raw": "CA Penarol",
+      "canonical": "penarol"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Hoole, Casey",
+      "canonical": "casey hoole"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Iona Gaels",
+      "canonical": "iona"
+    },
+    {
+      "book": "goldbet",
       "raw": "Martinica",
       "canonical": "martinique"
     },
     {
-      "book": "pinnacle",
-      "raw": "Martinique",
-      "canonical": "martinique"
+      "book": "goldbet",
+      "raw": "PARANA",
+      "canonical": "parana"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Paranaense PR",
+      "canonical": "athletico paranaense ii"
     },
     {
       "book": "goldbet",
@@ -17,23 +42,13 @@
     },
     {
       "book": "pinnacle",
-      "raw": "MD Baltimore County",
-      "canonical": "umbc"
-    },
-    {
-      "book": "goldbet",
-      "raw": "Iona Gaels",
-      "canonical": "iona"
+      "raw": "Athletico Paranaense II",
+      "canonical": "athletico paranaense ii"
     },
     {
       "book": "pinnacle",
-      "raw": "Iona",
-      "canonical": "iona"
-    },
-    {
-      "book": "goldbet",
-      "raw": "Hoole, Casey",
-      "canonical": "casey hoole"
+      "raw": "CA Penarol",
+      "canonical": "penarol"
     },
     {
       "book": "pinnacle",
@@ -41,9 +56,9 @@
       "canonical": "casey hoole"
     },
     {
-      "book": "goldbet",
-      "raw": "Broska, Florian",
-      "canonical": "florian broska"
+      "book": "pinnacle",
+      "raw": "Club Nacional",
+      "canonical": "nacional"
     },
     {
       "book": "pinnacle",
@@ -51,39 +66,106 @@
       "canonical": "florian broska"
     },
     {
-      "book": "goldbet",
-      "raw": "Paranaense PR",
-      "canonical": "athletico paranaense ii"
+      "book": "pinnacle",
+      "raw": "Iona",
+      "canonical": "iona"
     },
     {
       "book": "pinnacle",
-      "raw": "Athletico Paranaense II",
-      "canonical": "athletico paranaense ii"
+      "raw": "MD Baltimore County",
+      "canonical": "umbc"
     },
     {
-      "book": "goldbet",
-      "raw": "PARANA",
-      "canonical": "parana"
+      "book": "pinnacle",
+      "raw": "Martinique",
+      "canonical": "martinique"
     },
     {
       "book": "pinnacle",
       "raw": "Parana",
       "canonical": "parana"
+    }
+  ],
+  "llm": [
+    {
+      "book": "goldbet",
+      "raw": "Alytaus Patriotai",
+      "canonical": "alytaus patriotai"
     },
     {
       "book": "goldbet",
-      "raw": "CA Penarol",
-      "canonical": "penarol"
+      "raw": "Bkk Radnicki Belgrade",
+      "canonical": "bkk radnicki"
+    },
+    {
+      "book": "goldbet",
+      "raw": "CR Belouizdad",
+      "canonical": "belouizdad"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Envigado FC",
+      "canonical": "envigado"
+    },
+    {
+      "book": "goldbet",
+      "raw": "FC Rosengaard Malmo",
+      "canonical": "rosengard"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Kedainiu Sporto Centras",
+      "canonical": "kedainiu sporto centras"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Kk Nis 1996",
+      "canonical": "nis"
+    },
+    {
+      "book": "goldbet",
+      "raw": "MB Rouissat",
+      "canonical": "mb rouisset"
     },
     {
       "book": "pinnacle",
-      "raw": "CA Penarol",
-      "canonical": "penarol"
+      "raw": "Alytaus Patriotai",
+      "canonical": "alytaus patriotai"
     },
     {
       "book": "pinnacle",
-      "raw": "Club Nacional",
-      "canonical": "nacional"
+      "raw": "BKK Radnicki",
+      "canonical": "bkk radnicki"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Belouizdad",
+      "canonical": "belouizdad"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Envigado",
+      "canonical": "envigado"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Kedainiai BC",
+      "canonical": "kedainiu sporto centras"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "MB Rouisset",
+      "canonical": "mb rouisset"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Nis",
+      "canonical": "nis"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Rosengard",
+      "canonical": "rosengard"
     }
   ],
   "auto": [
@@ -111,6 +193,16 @@
       "book": "goldbet",
       "raw": "AEL Limassol",
       "canonical": "ael limassol"
+    },
+    {
+      "book": "goldbet",
+      "raw": "AL Jazeera Club Amman",
+      "canonical": "al jazeera amman"
+    },
+    {
+      "book": "goldbet",
+      "raw": "AL Karkh",
+      "canonical": "al karkh"
     },
     {
       "book": "goldbet",
@@ -154,6 +246,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Adam Majchrzak",
+      "canonical": "adam majchrzak"
+    },
+    {
+      "book": "goldbet",
       "raw": "Adamson Falcons",
       "canonical": "adamson falcons"
     },
@@ -171,6 +268,11 @@
       "book": "goldbet",
       "raw": "Agamenone, Franco",
       "canonical": "agamenone franco"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Agropecuario",
+      "canonical": "agropecuario"
     },
     {
       "book": "goldbet",
@@ -299,6 +401,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Almagro",
+      "canonical": "almagro"
+    },
+    {
+      "book": "goldbet",
       "raw": "Almazan Valiente, I",
       "canonical": "almazan valiente"
     },
@@ -314,6 +421,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Amelia Honer",
+      "canonical": "amelia honer"
+    },
+    {
+      "book": "goldbet",
       "raw": "America",
       "canonical": "america"
     },
@@ -326,6 +438,11 @@
       "book": "goldbet",
       "raw": "Angelini, L",
       "canonical": "angelini"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Anzoategui FC",
+      "canonical": "anzoategui"
     },
     {
       "book": "goldbet",
@@ -346,6 +463,11 @@
       "book": "goldbet",
       "raw": "Argyrokastriti, M",
       "canonical": "argyrokastriti"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Artnak, Bor",
+      "canonical": "artnak bor"
     },
     {
       "book": "goldbet",
@@ -374,6 +496,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Atletas Kaunas",
+      "canonical": "atletas kaunas"
+    },
+    {
+      "book": "goldbet",
       "raw": "Atletico Grau",
       "canonical": "atletico grau"
     },
@@ -391,6 +518,11 @@
       "book": "goldbet",
       "raw": "Aubriot, A",
       "canonical": "aubriot"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Auburn Tigers",
+      "canonical": "auburn tigers"
     },
     {
       "book": "goldbet",
@@ -431,6 +563,11 @@
       "book": "goldbet",
       "raw": "B.C Otef Darom",
       "canonical": "otef darom"
+    },
+    {
+      "book": "goldbet",
+      "raw": "BC Zalgiris Kaunas II",
+      "canonical": "zalgiris kaunas ii"
     },
     {
       "book": "goldbet",
@@ -521,6 +658,16 @@
       "book": "goldbet",
       "raw": "Barry, M",
       "canonical": "barry"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Barton, Hynek",
+      "canonical": "barton hynek"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Basquete Osasco",
+      "canonical": "basquete osasco"
     },
     {
       "book": "goldbet",
@@ -639,6 +786,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Boca Juniors de Cali",
+      "canonical": "boca juniors de cali"
+    },
+    {
+      "book": "goldbet",
       "raw": "Boehner, L",
       "canonical": "boehner"
     },
@@ -690,7 +842,7 @@
     {
       "book": "goldbet",
       "raw": "Botafogo RJ",
-      "canonical": "botafogo rj"
+      "canonical": "botafogo"
     },
     {
       "book": "goldbet",
@@ -725,7 +877,7 @@
     {
       "book": "goldbet",
       "raw": "Bragantino SP",
-      "canonical": "bragantino sp"
+      "canonical": "bragantino"
     },
     {
       "book": "goldbet",
@@ -849,6 +1001,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "CR Vasco da Gama RJ",
+      "canonical": "cr vasco da gama rj"
+    },
+    {
+      "book": "goldbet",
       "raw": "CS Cartagines",
       "canonical": "cs cartagines"
     },
@@ -861,6 +1018,11 @@
       "book": "goldbet",
       "raw": "CS Maritimo U23",
       "canonical": "cs maritimo u23"
+    },
+    {
+      "book": "goldbet",
+      "raw": "CS Rapid Bucuresti",
+      "canonical": "cs rapid bucuresti"
     },
     {
       "book": "goldbet",
@@ -896,6 +1058,11 @@
       "book": "goldbet",
       "raw": "Carabobo",
       "canonical": "carabobo"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Carel Aubriel Ngounoue",
+      "canonical": "carel aubriel ngounoue"
     },
     {
       "book": "goldbet",
@@ -1134,6 +1301,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Csm Corona Brasov",
+      "canonical": "csm corona brasov"
+    },
+    {
+      "book": "goldbet",
       "raw": "Czarni Sosnowiec",
       "canonical": "czarni sosnowiec"
     },
@@ -1304,6 +1476,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Dominko, Sebastian",
+      "canonical": "dominko sebastian"
+    },
+    {
+      "book": "goldbet",
       "raw": "Dong, C",
       "canonical": "dong"
     },
@@ -1319,6 +1496,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Draxl, Liam",
+      "canonical": "draxl liam"
+    },
+    {
+      "book": "goldbet",
       "raw": "Dreycopp, Ivan",
       "canonical": "dreycopp ivan"
     },
@@ -1326,6 +1508,21 @@
       "book": "goldbet",
       "raw": "Du Pree, Britt",
       "canonical": "du pree britt"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Dubai Basketball",
+      "canonical": "dubai basketball"
+    },
+    {
+      "book": "goldbet",
+      "raw": "EC Pinheiros SP",
+      "canonical": "pinheiros sp"
+    },
+    {
+      "book": "goldbet",
+      "raw": "EC Vitoria BA",
+      "canonical": "vitoria ba"
     },
     {
       "book": "goldbet",
@@ -1574,6 +1771,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Flamengo RJ",
+      "canonical": "flamengo"
+    },
+    {
+      "book": "goldbet",
       "raw": "Flora",
       "canonical": "flora"
     },
@@ -1664,6 +1866,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Gaston, Hugo",
+      "canonical": "gaston hugo"
+    },
+    {
+      "book": "goldbet",
       "raw": "Geerlings Martinez, Ariana",
       "canonical": "geerlings martinez ariana"
     },
@@ -1671,6 +1878,11 @@
       "book": "goldbet",
       "raw": "Geerts, Michael",
       "canonical": "geerts michael"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Ghaz Al-Shamal SC",
+      "canonical": "ghaz al shamal"
     },
     {
       "book": "goldbet",
@@ -1724,6 +1936,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Gogineni, Vignesh",
+      "canonical": "gogineni vignesh"
+    },
+    {
+      "book": "goldbet",
       "raw": "Golden State Warriors",
       "canonical": "golden state warriors"
     },
@@ -1756,6 +1973,11 @@
       "book": "goldbet",
       "raw": "Grammatikopoulou,",
       "canonical": "grammatikopoulou"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Gray, Alastair",
+      "canonical": "gray alastair"
     },
     {
       "book": "goldbet",
@@ -1826,6 +2048,11 @@
       "book": "goldbet",
       "raw": "Haupt, H",
       "canonical": "haupt"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Hay AL Amir Hassan",
+      "canonical": "hay al amir hassan"
     },
     {
       "book": "goldbet",
@@ -1974,6 +2201,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Ilyas Milad Fahim",
+      "canonical": "ilyas milad fahim"
+    },
+    {
+      "book": "goldbet",
       "raw": "Imamura, Masamichi",
       "canonical": "imamura masamichi"
     },
@@ -2069,6 +2301,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Jenna Defalco",
+      "canonical": "jenna defalco"
+    },
+    {
+      "book": "goldbet",
       "raw": "Jeong, B",
       "canonical": "jeong"
     },
@@ -2136,6 +2373,11 @@
       "book": "goldbet",
       "raw": "KF Drita",
       "canonical": "kf drita"
+    },
+    {
+      "book": "goldbet",
+      "raw": "KIF Orebro DFF",
+      "canonical": "kif orebro dff"
     },
     {
       "book": "goldbet",
@@ -2264,6 +2506,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Kozlov, Stefan",
+      "canonical": "kozlov stefan"
+    },
+    {
+      "book": "goldbet",
       "raw": "Krajci, Michal",
       "canonical": "krajci michal"
     },
@@ -2344,6 +2591,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "LKS Lodz",
+      "canonical": "lks lodz"
+    },
+    {
+      "book": "goldbet",
       "raw": "La Clippers",
       "canonical": "la clippers"
     },
@@ -2359,6 +2611,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Labrana, Fernanda",
+      "canonical": "labrana fernanda"
+    },
+    {
+      "book": "goldbet",
       "raw": "Lamens, S",
       "canonical": "lamens"
     },
@@ -2366,6 +2623,11 @@
       "book": "goldbet",
       "raw": "Laron, Maayan",
       "canonical": "laron maayan"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Lazaro Garcia, Andrea",
+      "canonical": "lazaro garcia andrea"
     },
     {
       "book": "goldbet",
@@ -2381,6 +2643,11 @@
       "book": "goldbet",
       "raw": "Lee, Ha Eum",
       "canonical": "lee ha eum"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Lee, Jordan",
+      "canonical": "lee jordan"
     },
     {
       "book": "goldbet",
@@ -2479,6 +2746,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "MC Alger",
+      "canonical": "mc alger"
+    },
+    {
+      "book": "goldbet",
       "raw": "MSK Zilina U19",
       "canonical": "msk zilina u19"
     },
@@ -2486,6 +2758,11 @@
       "book": "goldbet",
       "raw": "MTK Budapest U19",
       "canonical": "mtk budapest u19"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Maccabi Tel-Aviv",
+      "canonical": "maccabi tel aviv"
     },
     {
       "book": "goldbet",
@@ -2549,6 +2826,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Martin, Andres",
+      "canonical": "martin andres"
+    },
+    {
+      "book": "goldbet",
       "raw": "Martineau, Matteo",
       "canonical": "martineau matteo"
     },
@@ -2591,6 +2873,11 @@
       "book": "goldbet",
       "raw": "Mayot, Harold",
       "canonical": "mayot harold"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Mazeikiai M Basket",
+      "canonical": "mazeikiai basket"
     },
     {
       "book": "goldbet",
@@ -2679,6 +2966,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Milavsky, Daniel",
+      "canonical": "milavsky daniel"
+    },
+    {
+      "book": "goldbet",
       "raw": "Miletich, Iannis",
       "canonical": "miletich iannis"
     },
@@ -2691,6 +2983,11 @@
       "book": "goldbet",
       "raw": "Milwaukee Bucks",
       "canonical": "milwaukee bucks"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Minas Tenis Clube MG",
+      "canonical": "minas tenis clube mg"
     },
     {
       "book": "goldbet",
@@ -2794,6 +3091,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Murray State Racers",
+      "canonical": "murray state racers"
+    },
+    {
+      "book": "goldbet",
       "raw": "Mushika, Mio",
       "canonical": "mushika mio"
     },
@@ -2801,6 +3103,11 @@
       "book": "goldbet",
       "raw": "Myawady FC U20",
       "canonical": "myawady u20"
+    },
+    {
+      "book": "goldbet",
+      "raw": "NC State Wolfpack",
+      "canonical": "nc state wolfpack"
     },
     {
       "book": "goldbet",
@@ -2959,6 +3266,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Notre Dame Fighting Irish",
+      "canonical": "notre dame fighting irish"
+    },
+    {
+      "book": "goldbet",
       "raw": "Novak, Kristina",
       "canonical": "novak kristina"
     },
@@ -3011,6 +3323,11 @@
       "book": "goldbet",
       "raw": "Oliynykova, O",
       "canonical": "oliynykova"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Olympique Akbou",
+      "canonical": "olympique akbou"
     },
     {
       "book": "goldbet",
@@ -3146,6 +3463,11 @@
       "book": "goldbet",
       "raw": "Parks, Alycia",
       "canonical": "parks alycia"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Pato Basquete",
+      "canonical": "pato basquete"
     },
     {
       "book": "goldbet",
@@ -3464,6 +3786,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Red Bull Bragantino SP",
+      "canonical": "red bull bragantino sp"
+    },
+    {
+      "book": "goldbet",
       "raw": "Regalado Macias, Fernanda Guadalupe",
       "canonical": "regalado macias fernanda guadalupe"
     },
@@ -3501,6 +3828,11 @@
       "book": "goldbet",
       "raw": "Roasso Kumamoto",
       "canonical": "roasso kumamoto"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Rocha, Henrique",
+      "canonical": "rocha henrique"
     },
     {
       "book": "goldbet",
@@ -3556,6 +3888,16 @@
       "book": "goldbet",
       "raw": "Ryan Ziegann, S",
       "canonical": "ryan ziegann"
+    },
+    {
+      "book": "goldbet",
+      "raw": "SC Corinthians Paulista",
+      "canonical": "corinthians paulista"
+    },
+    {
+      "book": "goldbet",
+      "raw": "SC Internacional RS",
+      "canonical": "internacional"
     },
     {
       "book": "goldbet",
@@ -3655,7 +3997,7 @@
     {
       "book": "goldbet",
       "raw": "Santos SP",
-      "canonical": "santos sp"
+      "canonical": "santos"
     },
     {
       "book": "goldbet",
@@ -3751,6 +4093,11 @@
       "book": "goldbet",
       "raw": "Septemvri Sofia U19",
       "canonical": "septemvri sofia u19"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Serra Branca",
+      "canonical": "serra branca"
     },
     {
       "book": "goldbet",
@@ -3851,6 +4198,11 @@
       "book": "goldbet",
       "raw": "Skalica",
       "canonical": "skalica"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Skk Kotwica Kolobrzeg",
+      "canonical": "skk kotwica kolobrzeg"
     },
     {
       "book": "goldbet",
@@ -4044,6 +4396,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Teodor Davidov",
+      "canonical": "teodor davidov"
+    },
+    {
+      "book": "goldbet",
       "raw": "Terengganu FA U20",
       "canonical": "terengganu fa u20"
     },
@@ -4141,6 +4498,11 @@
       "book": "goldbet",
       "raw": "Travaglia, Stefano",
       "canonical": "travaglia stefano"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Treze",
+      "canonical": "treze"
     },
     {
       "book": "goldbet",
@@ -4291,6 +4653,11 @@
       "book": "goldbet",
       "raw": "Vickery, L",
       "canonical": "vickery"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Vilnius Rytas-2",
+      "canonical": "vilnius rytas"
     },
     {
       "book": "goldbet",
@@ -4459,6 +4826,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Young, Gavin",
+      "canonical": "young gavin"
+    },
+    {
+      "book": "goldbet",
       "raw": "Yuan, Chengyiyi",
       "canonical": "yuan chengyiyi"
     },
@@ -4574,6 +4946,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Adam Majchrzak",
+      "canonical": "adam majchrzak"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Adamson Soaring Falcons",
       "canonical": "adamson falcons"
     },
@@ -4594,6 +4971,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Agropecuario",
+      "canonical": "agropecuario"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Aguilas Doradas",
       "canonical": "aguilas doradas u19"
     },
@@ -4611,6 +4993,11 @@
       "book": "pinnacle",
       "raw": "Al Hussein",
       "canonical": "al hussein u20"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Al Karkh",
+      "canonical": "al karkh"
     },
     {
       "book": "pinnacle",
@@ -4681,6 +5068,11 @@
       "book": "pinnacle",
       "raw": "Alana Subasic",
       "canonical": "subasic alana"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Alastair Gray",
+      "canonical": "gray alastair"
     },
     {
       "book": "pinnacle",
@@ -4794,6 +5186,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Almagro",
+      "canonical": "almagro"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Alvark Tokyo",
       "canonical": "alvark tokyo"
     },
@@ -4806,6 +5203,11 @@
       "book": "pinnacle",
       "raw": "Amanda Carolina Nava Elkin",
       "canonical": "nava elkin amanda carolina"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Amelia Honer",
+      "canonical": "amelia honer"
     },
     {
       "book": "pinnacle",
@@ -4829,6 +5231,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Andrea Lazaro Garcia",
+      "canonical": "lazaro garcia andrea"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Andrej Nedic",
       "canonical": "nedic"
     },
@@ -4836,6 +5243,11 @@
       "book": "pinnacle",
       "raw": "Andres Andrade",
       "canonical": "andrade andres"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Andres Martin",
+      "canonical": "martin andres"
     },
     {
       "book": "pinnacle",
@@ -4871,6 +5283,11 @@
       "book": "pinnacle",
       "raw": "Antonia Stoyanov",
       "canonical": "stoyanov antonia"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Anzoategui",
+      "canonical": "anzoategui"
     },
     {
       "book": "pinnacle",
@@ -4914,6 +5331,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Atletas",
+      "canonical": "atletas kaunas"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Atletico Boca Juniors",
       "canonical": "boca juniors"
     },
@@ -4926,6 +5348,11 @@
       "book": "pinnacle",
       "raw": "Atletico Tucuman",
       "canonical": "atletico tucuman"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Auburn",
+      "canonical": "auburn tigers"
     },
     {
       "book": "pinnacle",
@@ -4969,6 +5396,16 @@
     },
     {
       "book": "pinnacle",
+      "raw": "BC Dubai",
+      "canonical": "dubai basketball"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "BC Zalgiris Kaunas II",
+      "canonical": "zalgiris kaunas ii"
+    },
+    {
+      "book": "pinnacle",
       "raw": "BUL FC",
       "canonical": "bul"
     },
@@ -5006,6 +5443,11 @@
       "book": "pinnacle",
       "raw": "Baraunas",
       "canonical": "baraunas rn"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Basket Osasco",
+      "canonical": "basquete osasco"
     },
     {
       "book": "pinnacle",
@@ -5074,6 +5516,16 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Boca Juniors de Cali",
+      "canonical": "boca juniors de cali"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Bor Artnak",
+      "canonical": "artnak bor"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Boston College",
       "canonical": "boston college eagles"
     },
@@ -5085,7 +5537,7 @@
     {
       "book": "pinnacle",
       "raw": "Botafogo FR RJ",
-      "canonical": "botafogo rj"
+      "canonical": "botafogo"
     },
     {
       "book": "pinnacle",
@@ -5179,6 +5631,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "CS Rapid Bucuresti",
+      "canonical": "cs rapid bucuresti"
+    },
+    {
+      "book": "pinnacle",
       "raw": "CSD Municipal",
       "canonical": "municipal"
     },
@@ -5211,6 +5668,11 @@
       "book": "pinnacle",
       "raw": "Carabobo",
       "canonical": "carabobo"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Carel Aubriel Ngounoue",
+      "canonical": "carel aubriel ngounoue"
     },
     {
       "book": "pinnacle",
@@ -5434,6 +5896,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Corinthians Paulista",
+      "canonical": "corinthians paulista"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Coritiba",
       "canonical": "coritiba"
     },
@@ -5451,6 +5918,11 @@
       "book": "pinnacle",
       "raw": "Cruzeiro",
       "canonical": "cruzeiro basquete"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Csm Corona Brasov",
+      "canonical": "csm corona brasov"
     },
     {
       "book": "pinnacle",
@@ -5486,6 +5958,11 @@
       "book": "pinnacle",
       "raw": "Daniel Merida Aguilar",
       "canonical": "merida daniel"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Daniel Milavsky",
+      "canonical": "milavsky daniel"
     },
     {
       "book": "pinnacle",
@@ -5674,6 +6151,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "EC Pinheiros SP",
+      "canonical": "pinheiros sp"
+    },
+    {
+      "book": "pinnacle",
       "raw": "East Bengal",
       "canonical": "east bengal"
     },
@@ -5746,11 +6228,6 @@
       "book": "pinnacle",
       "raw": "Enugu Rangers International",
       "canonical": "enugu rangers"
-    },
-    {
-      "book": "pinnacle",
-      "raw": "Envigado",
-      "canonical": "envigado"
     },
     {
       "book": "pinnacle",
@@ -5919,6 +6396,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Fernanda Labrana",
+      "canonical": "labrana fernanda"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Fernanda Regalado Macias",
       "canonical": "regalado macias fernanda guadalupe"
     },
@@ -5945,6 +6427,11 @@
     {
       "book": "pinnacle",
       "raw": "Flamengo",
+      "canonical": "flamengo"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Flamengo RJ",
       "canonical": "flamengo"
     },
     {
@@ -6031,6 +6518,16 @@
       "book": "pinnacle",
       "raw": "Ganaderas de Hatillo",
       "canonical": "ganaderas de hatillo"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Gavin Young",
+      "canonical": "young gavin"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Gaz Al Shamal",
+      "canonical": "ghaz al shamal"
     },
     {
       "book": "pinnacle",
@@ -6174,6 +6671,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Hayy Al-Amir Hassan",
+      "canonical": "hay al amir hassan"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Hebei",
       "canonical": "hebei women"
     },
@@ -6186,6 +6688,11 @@
       "book": "pinnacle",
       "raw": "Henri Haupt",
       "canonical": "haupt"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Henrique Rocha",
+      "canonical": "rocha henrique"
     },
     {
       "book": "pinnacle",
@@ -6239,6 +6746,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Hugo Gaston",
+      "canonical": "gaston hugo"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Hugo Grenier",
       "canonical": "grenier hugo"
     },
@@ -6251,6 +6763,11 @@
       "book": "pinnacle",
       "raw": "Hwacheon KSPO",
       "canonical": "hwacheon"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Hynek Barton",
+      "canonical": "barton hynek"
     },
     {
       "book": "pinnacle",
@@ -6296,6 +6813,11 @@
       "book": "pinnacle",
       "raw": "Illawarra Hawks",
       "canonical": "illawarra hawks"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Ilyas Milad Fahim",
+      "canonical": "ilyas milad fahim"
     },
     {
       "book": "pinnacle",
@@ -6454,6 +6976,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Jenna Defalco",
+      "canonical": "jenna defalco"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Jennifer Ruggeri",
       "canonical": "ruggeri"
     },
@@ -6549,6 +7076,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Jordan Lee",
+      "canonical": "lee jordan"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Juan Estevez",
       "canonical": "estevez juan"
     },
@@ -6601,6 +7133,11 @@
       "book": "pinnacle",
       "raw": "Justina Mikulskyte",
       "canonical": "mikulskyte"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "KIF Orebro",
+      "canonical": "kif orebro dff"
     },
     {
       "book": "pinnacle",
@@ -6749,6 +7286,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Kotwica Kolobrzeg",
+      "canonical": "skk kotwica kolobrzeg"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Kristiana Sidorova",
       "canonical": "sidorova kristiana"
     },
@@ -6776,6 +7318,11 @@
       "book": "pinnacle",
       "raw": "Kumamoto Volters",
       "canonical": "kumamoto volters"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "LKS Lodz",
+      "canonical": "lks lodz"
     },
     {
       "book": "pinnacle",
@@ -6871,6 +7418,11 @@
       "book": "pinnacle",
       "raw": "Liam Broady",
       "canonical": "broady liam"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Liam Draxl",
+      "canonical": "draxl liam"
     },
     {
       "book": "pinnacle",
@@ -6984,6 +7536,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "MC Alger",
+      "canonical": "mc alger"
+    },
+    {
+      "book": "pinnacle",
       "raw": "MTK Budapest",
       "canonical": "mtk budapest u19"
     },
@@ -6996,6 +7553,11 @@
       "book": "pinnacle",
       "raw": "Maayan Laron",
       "canonical": "laron maayan"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Maccabi Tel-Aviv",
+      "canonical": "maccabi tel aviv"
     },
     {
       "book": "pinnacle",
@@ -7209,6 +7771,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Mazeikiai M Basket",
+      "canonical": "mazeikiai basket"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Mazidagi Fosfatspor",
       "canonical": "mazidagi fosfatspor"
     },
@@ -7334,6 +7901,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Minas Tenis Clube MG",
+      "canonical": "minas tenis clube mg"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Minnesota Timberwolves",
       "canonical": "minnesota timberwolves"
     },
@@ -7429,8 +8001,18 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Murray State",
+      "canonical": "murray state racers"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Myawady",
       "canonical": "myawady u20"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "NC State",
+      "canonical": "nc state wolfpack"
     },
     {
       "book": "pinnacle",
@@ -7599,6 +8181,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Notre Dame",
+      "canonical": "notre dame fighting irish"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Novak Djokovic",
       "canonical": "djokovic novak"
     },
@@ -7646,6 +8233,11 @@
       "book": "pinnacle",
       "raw": "Olimpia Queens",
       "canonical": "olimpia queens"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Olympique Akbou",
+      "canonical": "olympique akbou"
     },
     {
       "book": "pinnacle",
@@ -7741,6 +8333,11 @@
       "book": "pinnacle",
       "raw": "Parikrma",
       "canonical": "parikrma"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Pato Basquete",
+      "canonical": "pato basquete"
     },
     {
       "book": "pinnacle",
@@ -8224,6 +8821,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Sebastian Dominko",
+      "canonical": "dominko sebastian"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Sebastian Gorzny",
       "canonical": "gorzny sebastian"
     },
@@ -8256,6 +8858,11 @@
       "book": "pinnacle",
       "raw": "Sergio Planella Hernandez",
       "canonical": "planella hernandez sergio"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Serra Branca",
+      "canonical": "serra branca"
     },
     {
       "book": "pinnacle",
@@ -8394,6 +9001,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Stefan Kozlov",
+      "canonical": "kozlov stefan"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Stefan Vujic",
       "canonical": "vujic"
     },
@@ -8466,6 +9078,11 @@
       "book": "pinnacle",
       "raw": "Taylor Fritz",
       "canonical": "fritz taylor"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Teodor Davidov",
+      "canonical": "teodor davidov"
     },
     {
       "book": "pinnacle",
@@ -8564,6 +9181,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Treze",
+      "canonical": "treze"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Tryhoop Okayama",
       "canonical": "tryhoop okayama"
     },
@@ -8644,6 +9266,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Vasco da Gama",
+      "canonical": "cr vasco da gama rj"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Vejle",
       "canonical": "vejle u19"
     },
@@ -8674,8 +9301,18 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Vignesh Gogineni",
+      "canonical": "gogineni vignesh"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Viktoria Hruncakova",
       "canonical": "hruncakova viktoria"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Vilnius Rytas-2",
+      "canonical": "vilnius rytas"
     },
     {
       "book": "pinnacle",
@@ -8691,6 +9328,11 @@
       "book": "pinnacle",
       "raw": "Vitaliy Sachko",
       "canonical": "sachko vitaliy"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Vitoria",
+      "canonical": "vitoria ba"
     },
     {
       "book": "pinnacle",
@@ -8936,6 +9578,1646 @@
       "book": "pinnacle",
       "raw": "Zuzanna Pawlikowska",
       "canonical": "pawlikowska zuzanna"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "Atenienses De Manati",
+      "canonical": "osos de manati"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "Bohemios",
+      "canonical": "bohemios"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "CA 25 de Agosto",
+      "canonical": "25 de agosto"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "CA Goes",
+      "canonical": "goes"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "CA Lanus",
+      "canonical": "lanus"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "College of Charleston Cougars",
+      "canonical": "college of charleston cougars"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "Criollos de Caguas",
+      "canonical": "criollos de caguas"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "Drake Bulldogs",
+      "canonical": "drake bulldogs"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "Louisiana Tech Bulldogs",
+      "canonical": "louisiana tech bulldogs"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "Pollitas de Isabela",
+      "canonical": "pollitas de isabela"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "Robert Morris Colonials",
+      "canonical": "robert morris colonials"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "Toledo Rockets",
+      "canonical": "toledo rockets"
+    },
+    {
+      "sport": "Basketball",
+      "book": "goldbet",
+      "raw": "Tulane Green Waves",
+      "canonical": "tulane green waves"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "Bohemios",
+      "canonical": "bohemios"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "CA 25 de Agosto",
+      "canonical": "25 de agosto"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "CA Goes",
+      "canonical": "goes"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "CA Lanus",
+      "canonical": "lanus"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "College of Charleston",
+      "canonical": "college of charleston cougars"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "Criollos De Caguas",
+      "canonical": "criollos de caguas"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "Drake",
+      "canonical": "drake bulldogs"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "Louisiana Tech",
+      "canonical": "louisiana tech bulldogs"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "Pollitas de Isabela",
+      "canonical": "pollitas de isabela"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "Robert Morris",
+      "canonical": "robert morris colonials"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "Toledo",
+      "canonical": "toledo rockets"
+    },
+    {
+      "sport": "Basketball",
+      "book": "pinnacle",
+      "raw": "Tulane",
+      "canonical": "tulane green waves"
+    },
+    {
+      "sport": "Soccer",
+      "book": "goldbet",
+      "raw": "FC Cincinnati",
+      "canonical": "cincinnati"
+    },
+    {
+      "sport": "Soccer",
+      "book": "goldbet",
+      "raw": "Orlando City SC",
+      "canonical": "orlando city"
+    },
+    {
+      "sport": "Soccer",
+      "book": "goldbet",
+      "raw": "San Juan",
+      "canonical": "san juan"
+    },
+    {
+      "sport": "Soccer",
+      "book": "goldbet",
+      "raw": "Taurinos",
+      "canonical": "taurinos"
+    },
+    {
+      "sport": "Soccer",
+      "book": "pinnacle",
+      "raw": "San Juan",
+      "canonical": "san juan"
+    },
+    {
+      "sport": "Soccer",
+      "book": "pinnacle",
+      "raw": "Taurinos",
+      "canonical": "taurinos"
+    },
+    {
+      "sport": "Tennis",
+      "book": "goldbet",
+      "raw": "Aoi Ito",
+      "canonical": "aoi ito"
+    },
+    {
+      "sport": "Tennis",
+      "book": "goldbet",
+      "raw": "Langmo, Christian",
+      "canonical": "langmo christian"
+    },
+    {
+      "sport": "Tennis",
+      "book": "goldbet",
+      "raw": "Roncadelli, Franco",
+      "canonical": "roncadelli franco"
+    },
+    {
+      "sport": "Tennis",
+      "book": "goldbet",
+      "raw": "Schoolkate, Tristan",
+      "canonical": "schoolkate tristan"
+    },
+    {
+      "sport": "Tennis",
+      "book": "goldbet",
+      "raw": "Shuai Zhang",
+      "canonical": "shuai zhang"
+    },
+    {
+      "sport": "Tennis",
+      "book": "goldbet",
+      "raw": "Tu, Li",
+      "canonical": "tu li"
+    },
+    {
+      "sport": "Tennis",
+      "book": "pinnacle",
+      "raw": "Aoi Ito",
+      "canonical": "aoi ito"
+    },
+    {
+      "sport": "Tennis",
+      "book": "pinnacle",
+      "raw": "Christian Langmo",
+      "canonical": "langmo christian"
+    },
+    {
+      "sport": "Tennis",
+      "book": "pinnacle",
+      "raw": "Franco Roncadelli",
+      "canonical": "roncadelli franco"
+    },
+    {
+      "sport": "Tennis",
+      "book": "pinnacle",
+      "raw": "Li Tu",
+      "canonical": "tu li"
+    },
+    {
+      "sport": "Tennis",
+      "book": "pinnacle",
+      "raw": "Shuai Zhang",
+      "canonical": "shuai zhang"
+    },
+    {
+      "sport": "Tennis",
+      "book": "pinnacle",
+      "raw": "Tristan Schoolkate",
+      "canonical": "schoolkate tristan"
+    }
+  ],
+  "leagues": [],
+  "rejects": [
+    {
+      "left_book": "goldbet",
+      "left_name": "AL Jazeera Club Amman",
+      "right_book": "pinnacle",
+      "right_name": "Al-Akhdoud",
+      "at": 1795110185.312135
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "AL Karkh",
+      "right_book": "pinnacle",
+      "right_name": "Hayy Al-Amir Hassan",
+      "at": 1795108928.0818186
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Amelia Honer",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Dutra da Silva",
+      "at": 1795110178.6207592
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Aoi Ito",
+      "right_book": "pinnacle",
+      "right_name": "Juan Manuel La Serna",
+      "at": 1795135743.6174576
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Aoi Ito",
+      "right_book": "pinnacle",
+      "right_name": "Li Tu",
+      "at": 1795135063.2755558
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Aoi Ito",
+      "right_book": "pinnacle",
+      "right_name": "Olivia Gadecki",
+      "at": 1795135426.7499623
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Aoi Ito",
+      "right_book": "pinnacle",
+      "right_name": "Sebastian Gorzny",
+      "at": 1795135927.7054834
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Arribage T / Olivetti A",
+      "right_book": "pinnacle",
+      "right_name": "Amelia Honer",
+      "at": 1795108979.8206136
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Arribage T / Olivetti A",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Dutra da Silva",
+      "at": 1795110168.9162002
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Arribage T / Olivetti A",
+      "right_book": "pinnacle",
+      "right_name": "Teodor Davidov",
+      "at": 1795110211.3269746
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Atenienses De Manati",
+      "right_book": "pinnacle",
+      "right_name": "CA 25 de Agosto",
+      "at": 1795135641.1879857
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Atletico Nacional Potosi",
+      "right_book": "pinnacle",
+      "right_name": "College of Charleston",
+      "at": 1795135103.9938698
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Azul y Rojo",
+      "right_book": "pinnacle",
+      "right_name": "Robert Morris",
+      "at": 1795135617.6077285
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "BC Zalgiris Kaunas II",
+      "right_book": "pinnacle",
+      "right_name": "Plunge Olimpas",
+      "at": 1795108995.4364665
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Barry C / Ingildsen J",
+      "right_book": "pinnacle",
+      "right_name": "Christian Langmo",
+      "at": 1795136033.3457801
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Barry C / Ingildsen J",
+      "right_book": "pinnacle",
+      "right_name": "Ena Koike",
+      "at": 1795136030.9627407
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Barry C / Ingildsen J",
+      "right_book": "pinnacle",
+      "right_name": "Franco Roncadelli",
+      "at": 1795136094.3184924
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Bautista de la Pena",
+      "right_book": "pinnacle",
+      "right_name": "Liam Draxl",
+      "at": 1795131626.8881712
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Blancaneaux G / Perot R",
+      "right_book": "pinnacle",
+      "right_name": "Juan Manuel La Serna",
+      "at": 1795136095.783849
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Blancaneaux G / Perot R",
+      "right_book": "pinnacle",
+      "right_name": "Olivia Gadecki",
+      "at": 1795136030.8476362
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Blancaneaux G / Perot R",
+      "right_book": "pinnacle",
+      "right_name": "Sebastian Gorzny",
+      "at": 1795136034.1073227
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Boca Juniors de Cali",
+      "right_book": "pinnacle",
+      "right_name": "Serra Branca",
+      "at": 1795130788.8750763
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Bohemios",
+      "right_book": "pinnacle",
+      "right_name": "Criollos De Caguas",
+      "at": 1795135737.1079645
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Boulais J / Trotter J K",
+      "right_book": "pinnacle",
+      "right_name": "Aoi Ito",
+      "at": 1795135532.5318613
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Boulais J / Trotter J K",
+      "right_book": "pinnacle",
+      "right_name": "Juan Manuel La Serna",
+      "at": 1795135541.9962933
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Boulais J / Trotter J K",
+      "right_book": "pinnacle",
+      "right_name": "Li Tu",
+      "at": 1795135550.1103332
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Boulais J / Trotter J K",
+      "right_book": "pinnacle",
+      "right_name": "Olivia Gadecki",
+      "at": 1795135552.8180027
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Boulais J / Trotter J K",
+      "right_book": "pinnacle",
+      "right_name": "Sebastian Gorzny",
+      "at": 1795135621.3313296
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Buffalo Bulls",
+      "right_book": "pinnacle",
+      "right_name": "Robert Morris",
+      "at": 1795135709.9292634
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Butler Bulldogs",
+      "right_book": "pinnacle",
+      "right_name": "Atenienses de Manati",
+      "at": 1795135890.2833152
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "CA 25 de Agosto",
+      "right_book": "pinnacle",
+      "right_name": "Atenienses de Manati",
+      "at": 1795135738.073468
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "CA Goes",
+      "right_book": "pinnacle",
+      "right_name": "Tulane",
+      "at": 1795134964.1749718
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "CA Penarol",
+      "right_book": "pinnacle",
+      "right_name": "Louisiana Tech",
+      "at": 1795134961.8600812
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "CR Belouizdad",
+      "right_book": "pinnacle",
+      "right_name": "Belouizdad",
+      "at": 1795108922.4858873
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "CR Vasco da Gama RJ",
+      "right_book": "pinnacle",
+      "right_name": "Independiente Yumbo",
+      "at": 1795131981.181763
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Camboriu",
+      "right_book": "pinnacle",
+      "right_name": "Anzoategui",
+      "at": 1795130856.0668905
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Camboriu",
+      "right_book": "pinnacle",
+      "right_name": "Boca Juniors de Cali",
+      "at": 1795130885.3139927
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Camboriu",
+      "right_book": "pinnacle",
+      "right_name": "Bragantino",
+      "at": 1795132161.7477555
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Camboriu",
+      "right_book": "pinnacle",
+      "right_name": "Internacional",
+      "at": 1795130798.0890942
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Camboriu",
+      "right_book": "pinnacle",
+      "right_name": "Serra Branca",
+      "at": 1795130791.7607808
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Caravaggio Nova Veneza",
+      "right_book": "pinnacle",
+      "right_name": "Deportivo La Guaira",
+      "at": 1795130856.0668905
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Caravaggio Nova Veneza",
+      "right_book": "pinnacle",
+      "right_name": "Treze",
+      "at": 1795130792.0584297
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Caravaggio Nova Veneza",
+      "right_book": "pinnacle",
+      "right_name": "Union Magdalena",
+      "at": 1795130885.2201014
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Caravaggio Nova Veneza",
+      "right_book": "pinnacle",
+      "right_name": "Vasco da Gama",
+      "at": 1795130798.0890942
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Caravaggio Nova Veneza",
+      "right_book": "pinnacle",
+      "right_name": "Vitoria",
+      "at": 1795132161.8808277
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Club Atletico Nacional Oruro",
+      "right_book": "pinnacle",
+      "right_name": "Drake",
+      "at": 1795135103.9938698
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "College of Charleston Cougars",
+      "right_book": "pinnacle",
+      "right_name": "Tulane",
+      "at": 1795135808.8265607
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Colleu S / Viiala Z",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Milavsky",
+      "at": 1795131627.3444219
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Criollos de Caguas",
+      "right_book": "pinnacle",
+      "right_name": "Bohemios",
+      "at": 1795135640.6938045
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Dante Pagani",
+      "right_book": "pinnacle",
+      "right_name": "Carel Aubriel Ngounoue",
+      "at": 1795110194.5033226
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Dante Pagani",
+      "right_book": "pinnacle",
+      "right_name": "Jenna Defalco",
+      "at": 1795108964.0523126
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Dante Pagani",
+      "right_book": "pinnacle",
+      "right_name": "Pedro Rodrigues-Longobardi",
+      "at": 1795110156.8425164
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Dante Pagani",
+      "right_book": "pinnacle",
+      "right_name": "Valeriya Strakhova",
+      "at": 1795110213.529778
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Demi Tran",
+      "right_book": "pinnacle",
+      "right_name": "Carel Aubriel Ngounoue",
+      "at": 1795110207.306535
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Demi Tran",
+      "right_book": "pinnacle",
+      "right_name": "Ilyas Milad Fahim",
+      "at": 1795109009.715084
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Demi Tran",
+      "right_book": "pinnacle",
+      "right_name": "Jenna Defalco",
+      "at": 1795108957.5864089
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Demi Tran",
+      "right_book": "pinnacle",
+      "right_name": "Pedro Rodrigues-Longobardi",
+      "at": 1795110153.8657372
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Downtown FC",
+      "right_book": "pinnacle",
+      "right_name": "CA Atlanta",
+      "at": 1795108933.8632836
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Downtown FC",
+      "right_book": "pinnacle",
+      "right_name": "KIF Orebro",
+      "at": 1795108938.3616607
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Drake Bulldogs",
+      "right_book": "pinnacle",
+      "right_name": "Louisiana Tech",
+      "at": 1795135809.152298
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "EC Vitoria BA",
+      "right_book": "pinnacle",
+      "right_name": "Sao Paulo",
+      "at": 1795134661.1071408
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Envigado FC",
+      "right_book": "pinnacle",
+      "right_name": "Envigado",
+      "at": 1795130785.290176
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "FC Cincinnati",
+      "right_book": "pinnacle",
+      "right_name": "Deportes Quindio",
+      "at": 1795135538.7452323
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "FC Cincinnati",
+      "right_book": "pinnacle",
+      "right_name": "Fluminense",
+      "at": 1795134952.54329
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "FC Cincinnati",
+      "right_book": "pinnacle",
+      "right_name": "Taurinos",
+      "at": 1795134949.0773618
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "FC Cincinnati",
+      "right_book": "pinnacle",
+      "right_name": "Tigres",
+      "at": 1795135535.0911703
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "FC Rosengaard Malmo",
+      "right_book": "pinnacle",
+      "right_name": "Kaedi",
+      "at": 1795110182.0657744
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "FIU Panthers",
+      "right_book": "pinnacle",
+      "right_name": "Independiente de Oliva",
+      "at": 1795136153.6528149
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Felipe De Dios",
+      "right_book": "pinnacle",
+      "right_name": "Adam Majchrzak",
+      "at": 1795108949.5591881
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Felipe De Dios",
+      "right_book": "pinnacle",
+      "right_name": "Amelia Honer",
+      "at": 1795108956.6051798
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Felipe De Dios",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Dutra da Silva",
+      "at": 1795108943.7060268
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Felipe De Dios",
+      "right_book": "pinnacle",
+      "right_name": "Hugo Gaston",
+      "at": 1795110148.8313127
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Felipe De Dios",
+      "right_book": "pinnacle",
+      "right_name": "Romain Gales",
+      "at": 1795108953.5491812
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Felipe De Dios",
+      "right_book": "pinnacle",
+      "right_name": "Teodor Davidov",
+      "at": 1795110194.0496519
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Felipe De Dios",
+      "right_book": "pinnacle",
+      "right_name": "Veronika Erjavec",
+      "at": 1795110185.312135
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Francisco Crosio",
+      "right_book": "pinnacle",
+      "right_name": "Carel Aubriel Ngounoue",
+      "at": 1795110204.641136
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Francisco Crosio",
+      "right_book": "pinnacle",
+      "right_name": "Pedro Rodrigues-Longobardi",
+      "at": 1795110171.802306
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Ghaz Al-Shamal SC",
+      "right_book": "pinnacle",
+      "right_name": "Al-Jazeera Amman",
+      "at": 1795108925.21641
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Gorzny, Sebastian",
+      "right_book": "pinnacle",
+      "right_name": "Olivia Gadecki",
+      "at": 1795135423.6736493
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Hay AL Amir Hassan",
+      "right_book": "pinnacle",
+      "right_name": "Al Jabalain",
+      "at": 1795110188.0372255
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Heck H / Miyoshi K",
+      "right_book": "pinnacle",
+      "right_name": "Liam Draxl",
+      "at": 1795131634.2014418
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Heliovaara H / Patten H",
+      "right_book": "pinnacle",
+      "right_name": "Carel Aubriel Ngounoue",
+      "at": 1795110210.7347484
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Heliovaara H / Patten H",
+      "right_book": "pinnacle",
+      "right_name": "Jenna Defalco",
+      "at": 1795108975.4085705
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Heliovaara H / Patten H",
+      "right_book": "pinnacle",
+      "right_name": "Pedro Rodrigues-Longobardi",
+      "at": 1795110166.2046797
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Independiente Valle Del Cauca",
+      "right_book": "pinnacle",
+      "right_name": "Independiente Yumbo",
+      "at": 1795130782.682494
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Independiente Valle Del Cauca",
+      "right_book": "pinnacle",
+      "right_name": "Vasco da Gama",
+      "at": 1795131635.7746994
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Ivan Dreycopp",
+      "right_book": "pinnacle",
+      "right_name": "Adam Majchrzak",
+      "at": 1795109017.9333005
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Ivan Dreycopp",
+      "right_book": "pinnacle",
+      "right_name": "Amelia Honer",
+      "at": 1795108964.0523126
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Jenna Defalco",
+      "right_book": "pinnacle",
+      "right_name": "Pedro Rodrigues-Longobardi",
+      "at": 1795110176.236092
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Joao Vitor Scramin Do Lago",
+      "right_book": "pinnacle",
+      "right_name": "Carel Aubriel Ngounoue",
+      "at": 1795110197.345174
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Joao Vitor Scramin Do Lago",
+      "right_book": "pinnacle",
+      "right_name": "Ilyas Milad Fahim",
+      "at": 1795109012.969007
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Joao Vitor Scramin Do Lago",
+      "right_book": "pinnacle",
+      "right_name": "Jenna Defalco",
+      "at": 1795108972.0399935
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Joao Vitor Scramin Do Lago",
+      "right_book": "pinnacle",
+      "right_name": "Pedro Rodrigues-Longobardi",
+      "at": 1795110163.1208775
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "KIF Orebro DFF",
+      "right_book": "pinnacle",
+      "right_name": "AS Douanes",
+      "at": 1795110179.2952635
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "KIF Orebro DFF",
+      "right_book": "pinnacle",
+      "right_name": "KIF Orebro",
+      "at": 1795108928.0818186
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Kedainiu Sporto Centras",
+      "right_book": "pinnacle",
+      "right_name": "Kedainiai BC",
+      "at": 1795108985.8914955
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Kk Nis 1996",
+      "right_book": "pinnacle",
+      "right_name": "Nis",
+      "at": 1795108985.265533
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Kolar, Zdenek",
+      "right_book": "pinnacle",
+      "right_name": "Alastair Gray",
+      "at": 1795108970.3309412
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Kolar, Zdenek",
+      "right_book": "pinnacle",
+      "right_name": "Amelia Honer",
+      "at": 1795110145.7754657
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Kolar, Zdenek",
+      "right_book": "pinnacle",
+      "right_name": "Romain Gales",
+      "at": 1795110152.2486265
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "La Serna, Juan Manuel",
+      "right_book": "pinnacle",
+      "right_name": "Olivia Gadecki",
+      "at": 1795135433.793981
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "La Serna, Juan Manuel",
+      "right_book": "pinnacle",
+      "right_name": "Sebastian Gorzny",
+      "at": 1795135924.7866745
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Labrana, Fernanda",
+      "right_book": "pinnacle",
+      "right_name": "Mauricio Echazu",
+      "at": 1795130795.039417
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Langmo, Christian",
+      "right_book": "pinnacle",
+      "right_name": "Ena Koike",
+      "at": 1795135423.6736493
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Lazaro Garcia, Andrea",
+      "right_book": "pinnacle",
+      "right_name": "Rodrigo Alujas",
+      "at": 1795130795.039417
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Leonardo Suarez",
+      "right_book": "pinnacle",
+      "right_name": "Adam Majchrzak",
+      "at": 1795109014.565584
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Leonardo Suarez",
+      "right_book": "pinnacle",
+      "right_name": "Amelia Honer",
+      "at": 1795108973.7291276
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Leonardo Suarez",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Dutra da Silva",
+      "at": 1795110165.820517
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Leonardo Suarez",
+      "right_book": "pinnacle",
+      "right_name": "Teodor Davidov",
+      "at": 1795110199.618553
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Louisiana Tech Bulldogs",
+      "right_book": "pinnacle",
+      "right_name": "CA Penarol",
+      "at": 1795134953.3194666
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Louisiana Tech Bulldogs",
+      "right_book": "pinnacle",
+      "right_name": "Club Atletico Quilmes",
+      "at": 1795134932.155661
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Louisiana Tech Bulldogs",
+      "right_book": "pinnacle",
+      "right_name": "Drake",
+      "at": 1795135693.4646628
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Lucciana Perez Alarcon",
+      "right_book": "pinnacle",
+      "right_name": "Adam Majchrzak",
+      "at": 1795109011.710364
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Lucciana Perez Alarcon",
+      "right_book": "pinnacle",
+      "right_name": "Amelia Honer",
+      "at": 1795108960.141358
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Lucciana Perez Alarcon",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Dutra da Silva",
+      "at": 1795110155.171981
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Lucciana Perez Alarcon",
+      "right_book": "pinnacle",
+      "right_name": "Teodor Davidov",
+      "at": 1795110208.7730803
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "MC Alger",
+      "right_book": "pinnacle",
+      "right_name": "Al-Akhdoud",
+      "at": 1795109003.8114028
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Mauricio Echazu",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Milavsky",
+      "at": 1795131615.968707
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Mazeikiai M Basket",
+      "right_book": "pinnacle",
+      "right_name": "Suduva-Mantinga",
+      "at": 1795108991.666384
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Miami Hurricanes",
+      "right_book": "pinnacle",
+      "right_name": "Obera Tenis Club",
+      "at": 1795136153.7753196
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Micah Braswell",
+      "right_book": "pinnacle",
+      "right_name": "Carel Aubriel Ngounoue",
+      "at": 1795110199.8171113
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Micah Braswell",
+      "right_book": "pinnacle",
+      "right_name": "Pedro Rodrigues-Longobardi",
+      "at": 1795110169.1332676
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Michiel De Krom",
+      "right_book": "pinnacle",
+      "right_name": "Carel Aubriel Ngounoue",
+      "at": 1795110190.9823465
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Michiel De Krom",
+      "right_book": "pinnacle",
+      "right_name": "Harold Mayot",
+      "at": 1795110148.4389203
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Michiel De Krom",
+      "right_book": "pinnacle",
+      "right_name": "Ilyas Milad Fahim",
+      "at": 1795108945.770837
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Michiel De Krom",
+      "right_book": "pinnacle",
+      "right_name": "Jenna Defalco",
+      "at": 1795108953.1548958
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Michiel De Krom",
+      "right_book": "pinnacle",
+      "right_name": "Micah Braswell",
+      "at": 1795108949.8570194
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Michiel De Krom",
+      "right_book": "pinnacle",
+      "right_name": "Pedro Rodrigues-Longobardi",
+      "at": 1795108942.2934017
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Michiel De Krom",
+      "right_book": "pinnacle",
+      "right_name": "Valeriya Strakhova",
+      "at": 1795110182.4918833
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Murkel Dellien",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Milavsky",
+      "at": 1795131619.9526966
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Northeastern Huskies",
+      "right_book": "pinnacle",
+      "right_name": "Criollos De Caguas",
+      "at": 1795135890.4109912
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Olympique Akbou",
+      "right_book": "pinnacle",
+      "right_name": "Al Jabalain",
+      "at": 1795109005.4490664
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Orlando City SC",
+      "right_book": "pinnacle",
+      "right_name": "Real Cartagena",
+      "at": 1795135535.7809641
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Orlando City SC",
+      "right_book": "pinnacle",
+      "right_name": "Real Cundinamarca",
+      "at": 1795135537.4707792
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Orlando City SC",
+      "right_book": "pinnacle",
+      "right_name": "San Juan",
+      "at": 1795134946.9246664
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Orlando City SC",
+      "right_book": "pinnacle",
+      "right_name": "Sao Paulo",
+      "at": 1795134950.4637454
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Reyes-Varela M A / Stalder R",
+      "right_book": "pinnacle",
+      "right_name": "Christian Langmo",
+      "at": 1795135619.4445946
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Reyes-Varela M A / Stalder R",
+      "right_book": "pinnacle",
+      "right_name": "Ena Koike",
+      "at": 1795135553.3097568
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Reyes-Varela M A / Stalder R",
+      "right_book": "pinnacle",
+      "right_name": "Franco Roncadelli",
+      "at": 1795135540.4303083
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Reyes-Varela M A / Stalder R",
+      "right_book": "pinnacle",
+      "right_name": "Shuai Zhang",
+      "at": 1795135532.3670902
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Reyes-Varela M A / Stalder R",
+      "right_book": "pinnacle",
+      "right_name": "Tristan Schoolkate",
+      "at": 1795135549.916794
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Robert Morris Colonials",
+      "right_book": "pinnacle",
+      "right_name": "CA Goes",
+      "at": 1795136309.647226
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Roca Batalla, Oriol",
+      "right_book": "pinnacle",
+      "right_name": "Bor Artnak",
+      "at": 1795108967.2845154
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Roca Batalla, Oriol",
+      "right_book": "pinnacle",
+      "right_name": "Jenna Defalco",
+      "at": 1795110145.7754657
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Roca Batalla, Oriol",
+      "right_book": "pinnacle",
+      "right_name": "Micah Braswell",
+      "at": 1795110151.0258207
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Rocco Valente",
+      "right_book": "pinnacle",
+      "right_name": "Amelia Honer",
+      "at": 1795108967.8627958
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Rocco Valente",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Dutra da Silva",
+      "at": 1795110160.3087249
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Rocco Valente",
+      "right_book": "pinnacle",
+      "right_name": "Teodor Davidov",
+      "at": 1795110196.8219712
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Rocco Valente",
+      "right_book": "pinnacle",
+      "right_name": "Veronika Erjavec",
+      "at": 1795110216.406796
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Rocha, Henrique",
+      "right_book": "pinnacle",
+      "right_name": "Fernanda Labrana",
+      "at": 1795131030.8061428
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Rocha, Henrique",
+      "right_book": "pinnacle",
+      "right_name": "Jordan Lee",
+      "at": 1795131615.968707
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Rodrigo Alujas",
+      "right_book": "pinnacle",
+      "right_name": "Liam Draxl",
+      "at": 1795131620.9111862
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Romain Gales",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Dutra da Silva",
+      "at": 1795110172.633347
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Romain Gales",
+      "right_book": "pinnacle",
+      "right_name": "Teodor Davidov",
+      "at": 1795110202.8776345
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Roncadelli, Franco",
+      "right_book": "pinnacle",
+      "right_name": "Christian Langmo",
+      "at": 1795135924.7866745
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Roncadelli, Franco",
+      "right_book": "pinnacle",
+      "right_name": "Ena Koike",
+      "at": 1795135433.793981
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "SV Coronie Boys",
+      "right_book": "pinnacle",
+      "right_name": "Bragantino",
+      "at": 1795130959.787872
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "SV Coronie Boys",
+      "right_book": "pinnacle",
+      "right_name": "FC Cincinnati",
+      "at": 1795134938.641233
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "SV Coronie Boys",
+      "right_book": "pinnacle",
+      "right_name": "Fluminense",
+      "at": 1795134942.9585326
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "SV Coronie Boys",
+      "right_book": "pinnacle",
+      "right_name": "Internacional",
+      "at": 1795130965.2204056
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "SV Robinhood",
+      "right_book": "pinnacle",
+      "right_name": "Orlando City",
+      "at": 1795134937.643256
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "SV Robinhood",
+      "right_book": "pinnacle",
+      "right_name": "Sao Paulo",
+      "at": 1795134941.2414708
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "SV Robinhood",
+      "right_book": "pinnacle",
+      "right_name": "Vasco da Gama",
+      "at": 1795130963.9884977
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "SV Robinhood",
+      "right_book": "pinnacle",
+      "right_name": "Vitoria",
+      "at": 1795130962.3372054
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "San Juan",
+      "right_book": "pinnacle",
+      "right_name": "Real Cundinamarca",
+      "at": 1795136091.8418267
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "San Juan",
+      "right_book": "pinnacle",
+      "right_name": "Sao Paulo",
+      "at": 1795136038.4449203
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Schoolkate, Tristan",
+      "right_book": "pinnacle",
+      "right_name": "Christian Langmo",
+      "at": 1795135623.1417866
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Schoolkate, Tristan",
+      "right_book": "pinnacle",
+      "right_name": "Ena Koike",
+      "at": 1795135430.4414465
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Schoolkate, Tristan",
+      "right_book": "pinnacle",
+      "right_name": "Franco Roncadelli",
+      "at": 1795135613.449687
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Schoolkate, Tristan",
+      "right_book": "pinnacle",
+      "right_name": "Shuai Zhang",
+      "at": 1795135610.9465647
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Serra Branca",
+      "right_book": "pinnacle",
+      "right_name": "FC Cincinnati",
+      "at": 1795134992.579853
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Serra Branca",
+      "right_book": "pinnacle",
+      "right_name": "Fluminense",
+      "at": 1795134961.0868585
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Shaita FC",
+      "right_book": "pinnacle",
+      "right_name": "Deportivo Moron",
+      "at": 1795108938.147578
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Shaita FC",
+      "right_book": "pinnacle",
+      "right_name": "Rosengard",
+      "at": 1795108940.829508
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Shuai Zhang",
+      "right_book": "pinnacle",
+      "right_name": "Christian Langmo",
+      "at": 1795135927.7054834
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Shuai Zhang",
+      "right_book": "pinnacle",
+      "right_name": "Ena Koike",
+      "at": 1795135426.9555957
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Shuai Zhang",
+      "right_book": "pinnacle",
+      "right_name": "Franco Roncadelli",
+      "at": 1795135742.928416
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Shuai Zhang",
+      "right_book": "pinnacle",
+      "right_name": "Tristan Schoolkate",
+      "at": 1795135063.4067926
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Sportiva Italiana",
+      "right_book": "pinnacle",
+      "right_name": "Toledo",
+      "at": 1795135616.4888597
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "St. Bonaventure Bonnies",
+      "right_book": "pinnacle",
+      "right_name": "Toledo",
+      "at": 1795135709.9292634
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Taurinos",
+      "right_book": "pinnacle",
+      "right_name": "Deportes Quindio",
+      "at": 1795136092.571527
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Taurinos",
+      "right_book": "pinnacle",
+      "right_name": "Fluminense",
+      "at": 1795136037.6539354
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Toledo Rockets",
+      "right_book": "pinnacle",
+      "right_name": "CA Penarol",
+      "at": 1795136309.5534449
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Tomas Re",
+      "right_book": "pinnacle",
+      "right_name": "Daniel Dutra da Silva",
+      "at": 1795110175.1037896
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Tomas Re",
+      "right_book": "pinnacle",
+      "right_name": "Teodor Davidov",
+      "at": 1795110205.8391204
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Treze",
+      "right_book": "pinnacle",
+      "right_name": "Orlando City",
+      "at": 1795134992.3486643
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Treze",
+      "right_book": "pinnacle",
+      "right_name": "Sao Paulo",
+      "at": 1795134958.609617
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Tu, Li",
+      "right_book": "pinnacle",
+      "right_name": "Aoi Ito",
+      "at": 1795135611.2512994
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Tu, Li",
+      "right_book": "pinnacle",
+      "right_name": "Juan Manuel La Serna",
+      "at": 1795135614.2272437
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Tu, Li",
+      "right_book": "pinnacle",
+      "right_name": "Olivia Gadecki",
+      "at": 1795135430.667613
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Tu, Li",
+      "right_book": "pinnacle",
+      "right_name": "Sebastian Gorzny",
+      "at": 1795135624.1290183
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Tulane Green Waves",
+      "right_book": "pinnacle",
+      "right_name": "CA Goes",
+      "at": 1795134955.8407078
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Tulane Green Waves",
+      "right_book": "pinnacle",
+      "right_name": "College of Charleston",
+      "at": 1795135694.723971
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Tulane Green Waves",
+      "right_book": "pinnacle",
+      "right_name": "Racing Club de Avellaneda",
+      "at": 1795134932.155661
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Union Magdalena",
+      "right_book": "pinnacle",
+      "right_name": "Treze",
+      "at": 1795130788.1248653
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Vito Antonio Darderi",
+      "right_book": "pinnacle",
+      "right_name": "Ilyas Milad Fahim",
+      "at": 1795109016.3042018
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Vito Antonio Darderi",
+      "right_book": "pinnacle",
+      "right_name": "Jenna Defalco",
+      "at": 1795108960.7471561
     }
   ],
   "pending": []

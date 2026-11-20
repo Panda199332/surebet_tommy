@@ -427,7 +427,11 @@ class AliasResolver:
             right_name = str(right_name or "").strip()
             if not left_name or not right_name:
                 continue
-            if self.aliases.known(left.book, left_name) and self.aliases.known(right.book, right_name):
+            if (
+                self.aliases.known(left.book, left_name, left.sport)
+                and self.aliases.known(right.book, right_name, right.sport)
+                and not _disagree(self.aliases, left, left_name, right, right_name)
+            ):
                 continue
             if self.aliases.is_rejected(
                 (left.book, left_name), (right.book, right_name), now, REJECT_TTL
@@ -500,6 +504,13 @@ def job_key(job: dict) -> tuple:
 def _row_key(row: dict) -> tuple:
     """The pair a drained row is about, so its pending slot is released."""
     return (row["left_book"], row["left_name"], row["right_book"], row["right_name"])
+
+
+def _disagree(aliases, left, left_name: str, right, right_name: str) -> bool:
+    """Both names are known but under two different canonicals, so only a resolver can settle it."""
+    left_alias = aliases.lookup(left.book, left_name, left.sport)
+    right_alias = aliases.lookup(right.book, right_name, right.sport)
+    return bool(left_alias and right_alias and left_alias.casefold() != right_alias.casefold())
 
 
 def _retry_after(error: object, default: float) -> float:

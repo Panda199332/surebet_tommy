@@ -7,7 +7,7 @@ import logging
 import time
 
 from .config import Settings, load_env_file
-from .diag import DropStats, attach_drop_log, attach_funnel_log
+from .diag import DropStats, attach_console_log, attach_drop_log, attach_funnel_log
 from .clv import attach_clv_audit
 from .ev_audit import attach_ev_audit
 from .middle_audit import attach_middle_audit
@@ -24,6 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    attach_console_log()
     load_env_file()
     attach_match_log()
     attach_drop_log()
@@ -51,7 +52,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         page = start_live_page(scanner.sink, port=settings.page_port)
         while True:
-            scanner.run_once()
+            try:
+                scanner.run_once()
+            except Exception:
+                # One bad cycle must not end a live session; the next cycle starts clean.
+                logging.getLogger("surebet").exception("scan cycle failed")
             time.sleep(scanner.sleep_seconds())
     except KeyboardInterrupt:
         return 0

@@ -296,6 +296,161 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(unchanged.side, ONE_X)
         self.assertEqual(unchanged.home, "Juventus")
 
+class AliasConflictTests(unittest.TestCase):
+    """Learned names that disagree must not block a fixture the names already link."""
+
+    def vasco_book(self) -> AliasBook:
+        book = AliasBook()
+        book.auto[("goldbet", "CR Vasco da Gama RJ")] = "cr vasco da gama rj"
+        book.auto[("pinnacle", "Vasco da Gama")] = "cr vasco da gama rj"
+        book.auto[("goldbet", "SC Internacional RS")] = "internacional rs"
+        book.auto[("pinnacle", "Internacional")] = "internacional"
+        return book
+
+    def test_conflicting_auto_aliases_fall_back_to_the_names(self):
+        book = self.vasco_book()
+        book.auto[("goldbet", "SC Internacional RS")] = "something else"
+        linked = EventMatcher(book).match(
+            [
+                q(home="CR Vasco da Gama RJ", away="SC Internacional RS", score="1-1"),
+                q(book="pinnacle", source_event_id="9", home="Vasco da Gama", away="Internacional", score="1-1"),
+            ]
+        )
+        self.assertEqual(len(linked), 1)
+
+    def test_confirmed_aliases_that_disagree_still_refuse(self):
+        book = AliasBook()
+        book.manual[("goldbet", "Juventus")] = "juventus"
+        book.manual[("pinnacle", "Juventus")] = "juve stabia"
+        linked = EventMatcher(book).match(
+            [
+                q(home="Juventus", away="Milan"),
+                q(book="pinnacle", source_event_id="9", home="Juventus", away="Milan"),
+            ]
+        )
+        self.assertEqual(linked, [])
+
+    def test_an_unlinked_pair_with_disagreeing_aliases_says_alias_conflict(self):
+        book = AliasBook()
+        book.auto[("goldbet", "Alpha United")] = "alpha"
+        book.auto[("pinnacle", "Beta City")] = "beta"
+        matcher = EventMatcher(book)
+        matcher.match(
+            [
+                q(home="Alpha United", away="Milan"),
+                q(book="pinnacle", source_event_id="9", home="Beta City", away="Milan"),
+            ]
+        )
+        reasons = {row.reason for row in matcher.unmatched}
+        self.assertEqual(reasons, {"alias_conflict"})
+
+    def test_region_code_variants_get_one_canonical_on_load(self):
+        folder = Path(tempfile.mkdtemp())
+        path = folder / "aliases.json"
+        try:
+            path.write_text(
+                json.dumps(
+                    {
+                        "auto": [
+                            {"book": "goldbet", "raw": "SC Internacional RS", "canonical": "internacional rs"},
+                            {"book": "pinnacle", "raw": "Internacional", "canonical": "internacional"},
+                            {"book": "goldbet", "raw": "Internacional", "canonical": "internacional"},
+                            {"book": "goldbet", "raw": "Sport", "canonical": "sp"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            book = AliasBook.load(path)
+            self.assertEqual(book.lookup("goldbet", "SC Internacional RS"), "internacional")
+            self.assertEqual(book.lookup("goldbet", "Sport"), "sp")
+            self.assertTrue(book.dirty)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_learned_names_are_kept_per_sport(self):
+        folder = Path(tempfile.mkdtemp())
+        path = folder / "aliases.json"
+        try:
+            book = AliasBook.load(path)
+            EventMatcher(book).match(
+                [
+                    q(home="Juventus FC", away="Milan"),
+                    q(book="pinnacle", source_event_id="4", home="Juventus", away="Milan"),
+                ]
+            )
+            self.assertEqual(book.lookup("goldbet", "Juventus FC", "Soccer"), "juventus")
+            self.assertIsNone(book.lookup("goldbet", "Juventus FC", "Basketball"))
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertTrue(all(row.get("sport") == "Soccer" for row in saved["auto"]))
+            reloaded = AliasBook.load(path)
+            self.assertEqual(reloaded.lookup("goldbet", "Juventus FC", "Soccer"), "juventus")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_a_new_name_reuses_the_canonical_a_member_already_has(self):
+        book = AliasBook()
+        book.auto_sport[("Soccer", "pinnacle", "Internacional")] = "internacional"
+        EventMatcher(book).match(
+            [
+                q(home="SC Internacional RS", away="Milan"),
+                q(book="pinnacle", source_event_id="9", home="Internacional", away="Milan"),
+            ]
+        )
+        self.assertEqual(book.lookup("goldbet", "SC Internacional RS", "Soccer"), "internacional")
+
+
+class AliasSaveTests(unittest.TestCase):
+    def test_threads_that_learn_and_save_at_once_do_not_break_the_file(self):
+        import threading
+
+        folder = Path(tempfile.mkdtemp())
+        path = folder / "aliases.json"
+        errors: list[BaseException] = []
+        try:
+            book = AliasBook.load(path)
+
+            def work(index: int) -> None:
+                try:
+                    for number in range(60):
+                        book.learn("goldbet", f"team {index} {number}", f"club {index} {number}", "Soccer")
+                        book.reject(("goldbet", f"a{index}{number}"), ("pinnacle", "b"), 1.0)
+                        book.save()
+                except BaseException as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=work, args=(index,)) for index in range(6)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(errors, [])
+            book.save()
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(len(saved["auto"]), 360)
+            self.assertFalse(path.with_suffix(".json.tmp").exists())
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_a_locked_file_is_not_fatal_and_is_saved_later(self):
+        from unittest import mock
+
+        folder = Path(tempfile.mkdtemp())
+        path = folder / "aliases.json"
+        try:
+            book = AliasBook.load(path)
+            book.learn("goldbet", "Juventus FC", "juventus", "Soccer")
+            with mock.patch("surebet_scanner.match.os.replace", side_effect=PermissionError(5, "denied")):
+                with self.assertLogs("surebet", level="WARNING"):
+                    book.save()
+            self.assertTrue(book.dirty)
+            book.save()
+            self.assertFalse(book.dirty)
+            self.assertEqual(AliasBook.load(path).lookup("goldbet", "Juventus FC", "Soccer"), "juventus")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 class UnmatchedReasonTests(unittest.TestCase):
     """Every event no other book took says why, with its closest candidate."""
 

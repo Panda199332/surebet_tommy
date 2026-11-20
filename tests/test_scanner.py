@@ -203,7 +203,7 @@ class BoardAndSourceTests(unittest.TestCase):
         paced.poll(board, NOW)
         self.assertEqual(seen, [])
         paced.backfill(board, NOW)
-        self.assertEqual([url.split("sport_id=")[1][:1] for url, _ in seen], ["1", "2", "3"])
+        self.assertEqual(sorted(url.split("sport_id=")[1][:1] for url, _ in seen), ["1", "2", "3"])
         for url, key in seen:
             self.assertNotIn("since=", url)
             self.assertNotIn("secret", url)
@@ -684,6 +684,7 @@ class BoardAndSourceTests(unittest.TestCase):
         source.backfill(board, NOW + timedelta(seconds=1))
         self.assertEqual(api.calls, 0)
         source.handle({"type": "status", "feed": "live", "stale": False}, board, NOW + timedelta(seconds=1))
+        self.assertTrue(source.wait_backfill())
         self.assertFalse(source.feed_stale)
         self.assertFalse(board._snaps[("pinnacle", "Soccer")].excluded)
         self.assertEqual(api.calls, 1)
@@ -723,6 +724,26 @@ class BoardAndSourceTests(unittest.TestCase):
         source.feed._run()
         self.assertEqual(seen, [False, True])
         self.assertEqual(api.calls, 3)
+
+    def test_reconnect_backfill_does_not_hold_the_socket_thread(self):
+        release = threading.Event()
+
+        class SlowApi(ScriptedApi):
+            def markets(self, sport_id, *, log=True):
+                release.wait(2)
+                return super().markets(sport_id, log=log)
+
+        api = SlowApi([{"events": [], "stale": False}] * 3)
+        source = PinnacleSource(api, sports=("Soccer", "Tennis", "Basketball"), rps=0)
+        started = time.monotonic()
+        source.backfill_later(QuoteBoard())
+        source.backfill_later(QuoteBoard())
+        self.assertLess(time.monotonic() - started, 0.2)
+        self.assertEqual(api.calls, 0)
+        release.set()
+        self.assertTrue(source.wait_backfill())
+        self.assertEqual(api.calls, 3)
+        source.stop()
 
     def test_goldbet_failure_does_not_blank_or_refresh(self):
         folder = Path(tempfile.mkdtemp())
@@ -1121,7 +1142,7 @@ class RawLogTests(unittest.TestCase):
             started = time.monotonic()
             pinnacle_mod.log_raw("ws", {"n": 1})
             self.assertLess(time.monotonic() - started, 0.2)
-            for number in range(40):
+            for number in range(pinnacle_mod._RAW_QUEUE_MAX + 8):
                 pinnacle_mod.log_raw("ws", {"n": number})
             self.assertGreater(pinnacle_mod._raw_dropped, 0)
         finally:

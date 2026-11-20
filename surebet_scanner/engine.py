@@ -132,10 +132,15 @@ class SurebetEngine:
         if current == self._outside:
             return
         self._outside = current
-        if not current:
+        crossed = sorted(item for item in current if item[1] == DOUBLE_CHANCE)
+        outside = sorted(item for item in current if item[1] != DOUBLE_CHANCE)
+        if crossed:
+            listed = ", ".join(f"{sport} {market} {period}" for sport, market, period in crossed)
+            stats.note(f"markets scanned only against Moneyline (DC-01..06, not DC vs DC): {listed}")
+        if not outside:
             stats.note("markets outside the contract: none")
             return
-        listed = ", ".join(f"{sport} {market} {period}" for sport, market, period in sorted(current))
+        listed = ", ".join(f"{sport} {market} {period}" for sport, market, period in outside)
         stats.note(f"markets outside the contract: {listed}")
 
     def _log_closed(self, closed, matches, now) -> None:

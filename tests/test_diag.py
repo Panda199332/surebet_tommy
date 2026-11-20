@@ -339,6 +339,37 @@ class BoardAndTipsDropTests(DropBase):
         self.assertIn("suppressed_details=2", self.text())
 
 
+class ConsoleLogTests(unittest.TestCase):
+    def test_terminal_lines_and_thread_tracebacks_reach_the_file(self):
+        import logging
+        import shutil
+        import sys
+        import threading
+
+        folder = Path(tempfile.mkdtemp())
+        target = folder / "surebet.log"
+        saved_sys, saved_thread = sys.excepthook, threading.excepthook
+        try:
+            diag.attach_console_log(target)
+            logging.getLogger("surebet").warning("pinnacle WebSocket reconnect #1 after 3.2s (closed)")
+
+            def boom():
+                raise RuntimeError("thread blew up")
+
+            worker = threading.Thread(target=boom, name="pinnacle-ws")
+            worker.start()
+            worker.join()
+            diag.detach_console_log()
+            text = target.read_text(encoding="utf-8")
+            self.assertIn("WARNING MainThread pinnacle WebSocket reconnect #1", text)
+            self.assertIn("uncaught exception in thread pinnacle-ws", text)
+            self.assertIn("RuntimeError: thread blew up", text)
+        finally:
+            diag.detach_console_log()
+            sys.excepthook, threading.excepthook = saved_sys, saved_thread
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
 

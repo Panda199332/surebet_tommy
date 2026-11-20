@@ -433,7 +433,7 @@ def wanted_goldbet_ids(matches, unmatched=()) -> set[str]:
     """
     found = matched_goldbet_ids(matches)
     for row in unmatched or ():
-        if row.reason not in {"name_below_review", "pending_alias"}:
+        if row.reason not in {"name_below_review", "pending_alias", "alias_conflict"}:
             continue
         if row.event.book == "goldbet":
             found.add(row.event.source_event_id)
