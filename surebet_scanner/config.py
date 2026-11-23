@@ -179,6 +179,8 @@ class Settings:
     goldbet_interval: float = 1.0
     # Integer totals/spreads push; without a push model they leave tips.
     block_integer_tips: bool = True
+    # Tips only when Goldbet is strictly longer than same-side Pinnacle.
+    require_goldbet_longer: bool = True
     clv_sample_after: timedelta = timedelta(seconds=60)
     goldbet_fetch: str = DEFAULT_GOLDBET_FETCH
     goldbet_tls_impersonate: str = DEFAULT_GOLDBET_IMPERSONATE
@@ -298,6 +300,7 @@ class Settings:
             pinnacle_confirm=_flag("SUREBET_PINNACLE_CONFIRM", True),
             watchdog_enabled=_flag("SUREBET_WATCHDOG", True),
             block_integer_tips=_flag("SUREBET_BLOCK_INTEGER_TIPS", True),
+            require_goldbet_longer=_flag("SUREBET_REQUIRE_GOLDBET_LONGER", True),
         )
         settings = _seconds(settings, "SUREBET_PINNACLE_LEG_MAX_AGE", "pinnacle_leg_max_age", 0.0, 60.0)
         settings = _seconds(settings, "SUREBET_GOLDBET_LEG_MAX_AGE", "goldbet_leg_max_age", 0.0, 60.0)

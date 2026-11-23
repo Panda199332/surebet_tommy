@@ -238,6 +238,9 @@ class SurebetEngine:
                         home=quote.home,
                         away=quote.away,
                         goldbet=quote.goldbet,
+                        line=line_token(quote.line),
+                        market=quote.market,
+                        period=quote.period,
                     )
                     for quote in chosen
                 )
@@ -388,6 +391,9 @@ def _dc_leg(quote: Quote, implied: Decimal) -> Leg:
         home=quote.home,
         away=quote.away,
         goldbet=quote.goldbet,
+        line=line_token(quote.line),
+        market=quote.market,
+        period=quote.period,
     )
 
 

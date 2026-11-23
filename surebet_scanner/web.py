@@ -65,7 +65,7 @@ def tips(
         held: list[tuple[str, object]] = []
         survivors = []
         for item in allowed:
-            reason = gate.reason(item, moment)
+            reason = gate.reason(item, moment, matches)
             if reason is None:
                 survivors.append(item)
             else:
@@ -85,7 +85,7 @@ def tips(
             moment,
             window,
             source="api_tips",
-            tip_gate=gate.reason(item, moment) if gate is not None else None,
+            tip_gate=gate.reason(item, moment, matches) if gate is not None else None,
         )
     return snapshot(kept, (), moment, ev_lookup)
 
@@ -112,9 +112,9 @@ def tip_status(
     item = next((row for row in surebets if row.id == tip_id), None)
     if item is None:
         return {"valid": False, "reason": "not_open"}
-    response = _tip_check(item, odds, moment, gate)
+    response = _tip_check(item, odds, moment, gate, matches)
     if matches is not None:
-        gate_reason = gate.reason(item, moment) if gate is not None else None
+        gate_reason = gate.reason(item, moment, matches) if gate is not None else None
         ev = refresh_ev(
             item,
             matches,
@@ -127,9 +127,9 @@ def tip_status(
     return response
 
 
-def _tip_check(item: Surebet, odds: str, moment: datetime, gate: TipGate | None) -> dict:
+def _tip_check(item: Surebet, odds: str, moment: datetime, gate: TipGate | None, matches=None) -> dict:
     if gate is not None:
-        reason = gate.reason(item, moment)
+        reason = gate.reason(item, moment, matches)
         if reason is not None:
             return {"valid": False, "reason": reason}
     sent = _two_decimals(odds)
@@ -454,7 +454,7 @@ def _handler(sink):
                         None,
                         getattr(sink, "stats", None),
                         getattr(sink, "gate", None),
-                        None if gate_only else getattr(sink, "matches", ()),
+                        getattr(sink, "matches", ()),
                         getattr(sink, "ev_max_age", None),
                         gate_only=gate_only,
                     ),

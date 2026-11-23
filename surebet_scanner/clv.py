@@ -235,7 +235,8 @@ def _clv_percent(taken, closing) -> Decimal | None:
     return (price / close - _ONE) * _HUNDRED
 
 
-def _pinnacle_same_side(matches, tip_id: str, side: str, period: str, market: str, line: str):
+def pinnacle_same_side(matches, tip_id: str, side: str, period: str, market: str, line: str):
+    """Pinnacle quote on the same selection as the Goldbet tip leg, if any."""
     event = _find_event(matches, tip_id)
     if event is None:
         return None
@@ -272,6 +273,10 @@ def _pinnacle_same_side(matches, tip_id: str, side: str, period: str, market: st
         line=best.line,
         source_event_id=best.source_event_id,
     )
+
+
+def _pinnacle_same_side(matches, tip_id: str, side: str, period: str, market: str, line: str):
+    return pinnacle_same_side(matches, tip_id, side, period, market, line)
 
 
 def _side_from_tip(tip_id: str, matches) -> str:

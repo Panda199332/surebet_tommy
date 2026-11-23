@@ -520,6 +520,7 @@ def tip_gate(settings: Settings, pinnacle_source):
     silent = getattr(pinnacle_source, "silent_seconds", None) if pinnacle_source else None
     block_integer = bool(getattr(settings, "block_integer_tips", True))
     goldbet_age = getattr(settings, "goldbet_leg_max_age", timedelta(seconds=3))
+    require_longer = bool(getattr(settings, "require_goldbet_longer", True))
     if not settings.pinnacle_confirm:
         return TipGate(
             max_age=None,
@@ -527,6 +528,7 @@ def tip_gate(settings: Settings, pinnacle_source):
             ws_max_silence=None,
             silent_seconds=None,
             block_integer=block_integer,
+            require_goldbet_longer=require_longer,
         )
     return TipGate(
         max_age=settings.pinnacle_leg_max_age,
@@ -534,5 +536,6 @@ def tip_gate(settings: Settings, pinnacle_source):
         ws_max_silence=settings.pinnacle_ws_max_silence.total_seconds(),
         silent_seconds=silent,
         block_integer=block_integer,
+        require_goldbet_longer=require_longer,
     )
 
