@@ -55,10 +55,12 @@ MARKET_GROUPS = {
     "total": frozenset({TOTAL, SET_TOTAL}),
     "cross_market": frozenset({"CrossMarket"}),
 }
+# Double chance and cross market are always allowed for their sport, without a
+# checkbox. The other groups follow the chosen markets.
+_ALWAYS_GROUPS = frozenset({"double_chance", "cross_market"})
 # What each sport offers on the page. It is read from `markets.ALLOWED`, so the
 # page, the scanner and the parsers can never drift apart: a market outside that
-# table is never shown. A cross market item follows the handicap and draw no bet
-# choices.
+# table is never shown.
 SPORT_MARKETS = {
     sport: frozenset(
         name for name, group in MARKET_GROUPS.items() if group & markets.markets_of(sport)
@@ -66,7 +68,6 @@ SPORT_MARKETS = {
     for sport in PAGE_SPORTS
 }
 SPORT_PERIODS = {sport: markets.periods_of(sport) for sport in PAGE_SPORTS}
-CROSS_LINKS = frozenset({"european_handicap", "draw_no_bet"})
 _LINE_GROUPS = frozenset({"handicap", "total"})
 _LINE_MARKETS = frozenset().union(*(MARKET_GROUPS[name] for name in _LINE_GROUPS))
 _HUNDRED = Decimal(100)
@@ -293,15 +294,16 @@ def fraction_digits(line: str) -> str | None:
 
 
 def _chosen(group: str, markets: frozenset[str]) -> bool:
-    if group == "cross_market":
-        return bool(markets & CROSS_LINKS)
+    if group in _ALWAYS_GROUPS:
+        return True
     return group in markets
 
 
 def _sport_allows(sport: str, group: str, period: str) -> bool:
+    if group == "cross_market":
+        return sport == "Soccer" and period in SPORT_PERIODS.get(sport, frozenset())
     offered = SPORT_MARKETS.get(sport, frozenset())
-    fits = bool(offered & CROSS_LINKS) if group == "cross_market" else group in offered
-    return fits and period in SPORT_PERIODS.get(sport, frozenset())
+    return group in offered and period in SPORT_PERIODS.get(sport, frozenset())
 
 
 def _market_group(market: str) -> str | None:

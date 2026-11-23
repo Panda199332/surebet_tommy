@@ -35,13 +35,13 @@ from surebet_scanner.page_filter import MARKET_GROUPS, SPORT_MARKETS, SPORT_PERI
 
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
 
-# The screenshots the client bets from, written out by hand.
+# The same-market contract. European handicap and Asian handicap are cross-market
+# legs only, so they are not scanned as standalone markets.
 SCREENSHOT = {
-    ("Soccer", TOTAL): {"FT", "1H", "2H"},
-    ("Soccer", DRAW_NO_BET): {"FT", "1H", "2H"},
-    ("Soccer", MONEYLINE): {"FT", "1H", "2H"},
-    ("Soccer", EUROPEAN_HANDICAP): {"FT", "1H", "2H"},
-    ("Basketball", TOTAL): {"1H", "2H", "Q1", "Q2", "Q3", "Q4"},
+    ("Soccer", TOTAL): {"FT", "1H"},
+    ("Soccer", DRAW_NO_BET): {"FT", "1H"},
+    ("Soccer", MONEYLINE): {"FT", "1H"},
+    ("Basketball", TOTAL): {"1H", "Q1", "Q2", "Q3"},
     ("Tennis", TOTAL): {"FT"},
     ("Tennis", SET_TOTAL): {"Set1", "Set2", "Set3", "Set4", "Set5"},
 }
@@ -128,11 +128,15 @@ class ContractTableTests(unittest.TestCase):
     def test_no_other_market_or_period_is_supported(self):
         outside = [
             ("Soccer", SPREAD, "FT"),
+            ("Soccer", EUROPEAN_HANDICAP, "FT"),
+            ("Soccer", TOTAL, "2H"),
             ("Soccer", TOTAL, "Q1"),
             ("Soccer", SET_TOTAL, "Set1"),
             ("Basketball", MONEYLINE, "Q1"),
             ("Basketball", SPREAD, "FT"),
             ("Basketball", TOTAL, "FT"),
+            ("Basketball", TOTAL, "2H"),
+            ("Basketball", TOTAL, "Q4"),
             ("Tennis", MONEYLINE, "FT"),
             ("Tennis", GAME_SPREAD, "FT"),
             ("Tennis", SET_SPREAD, "Set1"),
@@ -164,7 +168,7 @@ class ContractScanTests(unittest.TestCase):
             ("Soccer", TOTAL, "FT", pair("Soccer", TOTAL, "FT")),
             ("Soccer", DRAW_NO_BET, "1H", pair("Soccer", DRAW_NO_BET, "1H", (HOME, AWAY))),
             ("Soccer", MONEYLINE, "FT", triple()),
-            ("Soccer", EUROPEAN_HANDICAP, "2H", triple("Soccer", EUROPEAN_HANDICAP, "2H")),
+            ("Basketball", TOTAL, "Q2", pair("Basketball", TOTAL, "Q2")),
             ("Basketball", TOTAL, "Q3", pair("Basketball", TOTAL, "Q3")),
             ("Tennis", TOTAL, "FT", pair("Tennis", TOTAL, "FT")),
             ("Tennis", SET_TOTAL, "Set2", pair("Tennis", SET_TOTAL, "Set2")),
@@ -177,6 +181,7 @@ class ContractScanTests(unittest.TestCase):
     def test_a_market_outside_the_contract_opens_nothing(self):
         cases = [
             ("Soccer", SPREAD, "FT", q(market=SPREAD, side=HOME, odds=Decimal("2.10"))),
+            ("Soccer", EUROPEAN_HANDICAP, "FT", q(market=EUROPEAN_HANDICAP, side=HOME, odds=Decimal("2.10"))),
             ("Basketball", MONEYLINE, "Q1", q(sport="Basketball", market=MONEYLINE, side=HOME)),
             ("Tennis", GAME_SPREAD, "FT", q(sport="Tennis", market=GAME_SPREAD, side=HOME)),
         ]

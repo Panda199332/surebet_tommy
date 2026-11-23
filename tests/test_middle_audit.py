@@ -22,7 +22,6 @@ from surebet_scanner.models import (
     HOME,
     OVER,
     SET_TOTAL,
-    SPREAD,
     TOTAL,
     UNDER,
     Quote,
@@ -189,32 +188,6 @@ class NormalMiddleTests(AuditBase):
             self.assertEqual(record["settlement"]["simultaneous_hit_low"], low)
             self.assertEqual(record["settlement"]["simultaneous_hit_high"], high)
 
-    def test_handicap_sign_flip(self):
-        quotes = [
-            q(book="pinnacle", sport="Basketball", market=SPREAD, line=D("-12.5"), side=HOME, source_event_id="2"),
-            q(sport="Basketball", market=SPREAD, line=D("-14.5"), side=AWAY),
-        ]
-        SurebetEngine(Settings(max_middle_gap=None)).update(
-            [event(quotes, sport="Basketball")], NOW
-        )
-
-        record = self.one()
-        self.assert_complete(record)
-        self.assertEqual(record["middle_formula"], "handicap_middle = min(outer settlement scenarios)")
-        self.assertEqual(record["reference_team_direction"], "home")
-        self.assertEqual(record["matching"]["handicap_sign_normalization"], "away_line = -key_line")
-        self.assertEqual(record["legs"][0]["line_original"], "-12.5")
-        self.assertEqual(record["legs"][0]["line_normalized"], "-12.5")
-        self.assertEqual(record["legs"][0]["handicap_sign"], "same")
-        self.assertEqual(record["legs"][1]["line_original"], "-14.5")
-        self.assertEqual(record["legs"][1]["line_normalized"], "14.5")
-        self.assertEqual(record["legs"][1]["handicap_sign"], "opposite")
-        self.assertEqual(record["lower_line"], "12.5")
-        self.assertEqual(record["upper_line"], "14.5")
-        self.assertEqual(record["settlement"]["simultaneous_hit_low"], 13)
-        self.assertEqual(record["settlement"]["simultaneous_hit_high"], 14)
-        self.assertEqual(record["settlement"]["middle_verdict"], "middle")
-
     def test_integer_line_push(self):
         quotes = [
             q(book="pinnacle", side=OVER, line=D("2"), source_event_id="2", odds=D("2.1")),
@@ -337,15 +310,6 @@ class RejectedMiddleTests(AuditBase):
 
         record = self.one()
         self.assertEqual(record["settlement"]["rejection_reason"], "total_side_mismatch")
-
-    def test_handicap_side_mismatch(self):
-        quotes = [
-            q(book="pinnacle", side=OVER, line=D("2.5"), market=SPREAD, source_event_id="2", odds=D("2.1")),
-        ]
-        SurebetEngine(Settings()).update([event(quotes)], NOW)
-
-        record = self.one()
-        self.assertEqual(record["settlement"]["rejection_reason"], "handicap_side_mismatch")
 
     def test_stale_quote(self):
         old = NOW - timedelta(seconds=3600)

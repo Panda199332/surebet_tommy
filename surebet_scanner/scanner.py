@@ -90,13 +90,13 @@ class Scanner:
 
         The matcher still sees every quote, so events stay matched and their details
         are still read. Only the comparison and everything after it are narrowed, so
-        a market outside `markets.ALLOWED` can never reach the sink or the page.
+        a market outside `markets.quote_allowed` can never reach the sink or the page.
         """
         listed = []
         for event in matches:
             usable = []
             for quote in event.quotes:
-                if markets.allowed(quote.sport, quote.market, quote.period):
+                if markets.quote_allowed(quote.sport, quote.market, quote.period):
                     usable.append(quote)
                 else:
                     self._note_refused(quote)

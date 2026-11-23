@@ -1,0 +1,25 @@
+{
+  "events": [
+    {
+      "event_id": 1700000001,
+      "type": "matchup",
+      "league": {"name": "Italy - Serie A"},
+      "participants": [
+        {"name": "Juventus", "alignment": "home", "state": {"score": 0}},
+        {"name": "Milan", "alignment": "away", "state": {"score": 0}}
+      ],
+      "markets": [
+        {
+          "type": "spread",
+          "period": 0,
+          "status": "open",
+          "key": "s;0;s",
+          "prices": [
+            {"designation": "home", "points": 0.0, "price": 150},
+            {"designation": "away", "points": 0.0, "price": 150}
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -112,12 +112,17 @@ class PageFilterTests(unittest.TestCase):
         every = LiveFilter()
         self.assertTrue(keep(surebet(market="Moneyline", line=""), every, NOW))
         self.assertTrue(keep(surebet(market="DrawNoBet", line=""), every, NOW))
-        self.assertTrue(keep(surebet(period="2H"), every, NOW))
+        self.assertTrue(keep(surebet(period="1H"), every, NOW))
+        self.assertFalse(keep(surebet(period="2H"), every, NOW))
         self.assertFalse(keep(surebet(period="Q1"), every, NOW))
         self.assertFalse(keep(surebet(market="Spread", line="-1.5"), every, NOW))
         ball = dict(sport="Basketball", home="Lakers", away="Celtics")
         self.assertTrue(keep(surebet(period="Q1", **ball), every, NOW))
+        self.assertTrue(keep(surebet(period="Q2", **ball), every, NOW))
         self.assertTrue(keep(surebet(period="1H", **ball), every, NOW))
+        self.assertFalse(keep(surebet(period="Q4", **ball), every, NOW))
+        self.assertFalse(keep(surebet(period="2H", **ball), every, NOW))
+        self.assertFalse(keep(surebet(period="FT", **ball), every, NOW))
         self.assertFalse(keep(surebet(period="Set1", **ball), every, NOW))
         self.assertFalse(keep(surebet(market="Moneyline", line="", period="Q1", **ball), every, NOW))
         tennis = dict(sport="Tennis", home="A", away="B")
@@ -126,12 +131,18 @@ class PageFilterTests(unittest.TestCase):
         self.assertFalse(keep(surebet(period="1H", **tennis), every, NOW))
         self.assertFalse(keep(surebet(market="Moneyline", line="", **tennis), every, NOW))
 
-    def test_cross_market_follows_handicap_and_draw_no_bet(self):
-        item = surebet(market="CrossMarket", line="")
-        self.assertTrue(keep(item, LiveFilter(markets=frozenset({"draw_no_bet"})), NOW))
-        self.assertTrue(keep(item, LiveFilter(markets=frozenset({"european_handicap"})), NOW))
-        self.assertFalse(keep(item, LiveFilter(markets=frozenset({"total", "1x2"})), NOW))
-        self.assertFalse(keep(surebet(market="CrossMarket", line="", sport="Tennis"), LiveFilter(), NOW))
+    def test_double_chance_and_cross_market_are_always_allowed(self):
+        for market in ("DC-01", "DC-03", "DC-05", "CrossMarket"):
+            with self.subTest(market=market):
+                item = surebet(market=market, line="")
+                self.assertTrue(keep(item, LiveFilter(markets=frozenset()), NOW))
+                self.assertTrue(keep(item, LiveFilter(markets=frozenset({"total"})), NOW))
+        for market in ("DC-02", "DC-04", "DC-06"):
+            with self.subTest(market=market):
+                self.assertFalse(keep(surebet(market=market, line=""), LiveFilter(), NOW))
+        self.assertFalse(
+            keep(surebet(market="CrossMarket", line="", sport="Tennis"), LiveFilter(), NOW)
+        )
 
     def test_enabled_filters_combine_and_an_empty_list_rejects(self):
         soccer = LiveFilter(sports=frozenset({"Soccer"}))

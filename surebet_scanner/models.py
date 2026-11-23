@@ -37,7 +37,7 @@ UNDER = "Under"
 ONE_X = "1X"
 X_TWO = "X2"
 ONE_TWO = "12"
-DC_CODES = ("DC-01", "DC-02", "DC-03", "DC-04", "DC-05", "DC-06")
+DC_CODES = ("DC-01", "DC-03", "DC-05")
 
 PERIODS = frozenset(
     {"FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4", "Set1", "Set2", "Set3", "Set4", "Set5"}

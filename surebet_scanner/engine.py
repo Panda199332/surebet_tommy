@@ -9,7 +9,7 @@ from bisect import bisect_right
 from itertools import product
 
 from .config import Settings
-from .expand import collect_cross_market, collect_handicap_middles
+from .expand import collect_cross_market
 from .match import MatchedEvent
 from .diag import NULL_STATS
 from .middle_audit import log_middle_audit
@@ -43,29 +43,30 @@ from .names import parse_score, parsed_scores_compatible
 
 _ONE = Decimal(1)
 _TWO = Decimal(2)
-_SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
+_SOCCER_PERIODS = frozenset({"FT", "1H"})
 _SOCCER_DC_PERIODS = _SOCCER_PERIODS
-_BASKET_TOTAL_PERIODS = frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"})
+_BASKET_TOTAL_PERIODS = frozenset({"1H", "Q1", "Q2", "Q3"})
 _TENNIS_SET_PERIODS = SET_PERIODS
 _NONE: frozenset[str] = frozenset()
 # The markets the screenshots cover, and the periods each one runs in. This is the
 # whole contract with the client: a market outside it is out of scope, not a defect.
+# European handicap and Asian handicap are cross-market legs only, so they are not
+# scanned as standalone markets here.
 _MARKET_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
     "Soccer": {
         TOTAL: _SOCCER_PERIODS,
         DRAW_NO_BET: _SOCCER_PERIODS,
         MONEYLINE: _SOCCER_PERIODS,
-        EUROPEAN_HANDICAP: _SOCCER_PERIODS,
     },
     "Basketball": {TOTAL: _BASKET_TOTAL_PERIODS},
     "Tennis": {TOTAL: frozenset({"FT"}), SET_TOTAL: _TENNIS_SET_PERIODS},
 }
+_CROSS_ONLY_MARKETS = frozenset({DOUBLE_CHANCE, EUROPEAN_HANDICAP, SPREAD})
 _MARKET_SIDES: dict[str, tuple[str, ...]] = {
     TOTAL: (OVER, UNDER),
     SET_TOTAL: (OVER, UNDER),
     DRAW_NO_BET: (HOME, AWAY),
     MONEYLINE: (HOME, DRAW, AWAY),
-    EUROPEAN_HANDICAP: (HOME, DRAW, AWAY),
 }
 
 
@@ -190,8 +191,10 @@ class SurebetEngine:
                 ]
                 sides = _required_sides(event.sport, key.market, key.period)
                 if sides is None:
-                    # Out of scope rather than lost: the screenshots do not offer it.
-                    self._cycle_outside.add((event.sport, key.market, key.period))
+                    # Cross-market legs are in scope but never scanned alone.
+                    if key.market not in _CROSS_ONLY_MARKETS:
+                        # Out of scope rather than lost: the screenshots do not offer it.
+                        self._cycle_outside.add((event.sport, key.market, key.period))
                     continue
                 by_side: dict[str, list[Quote]] = {side: [] for side in sides}
                 for quote in fresh:
@@ -280,10 +283,9 @@ class SurebetEngine:
                     structure=structure,
                 )
             _collect_middles(event, now, flags, self.settings, self.open, found, views, stats)
-            collect_handicap_middles(event, now, flags, self.settings, self.open, found, views, stats)
             collect_cross_market(event, now, flags, self.settings, self.open, found, views, stats)
             if event.sport == "Soccer":
-                for period in ("FT", "1H", "2H"):
+                for period in ("FT", "1H"):
                     _collect_double_chance(event, period, now, flags, self.settings, self.open, found, views, stats)
         return found, views, compared
 
@@ -323,11 +325,8 @@ def _take_best(target: dict[str, Surebet], item: Surebet) -> None:
 
 _DC_PAIRS = (
     ("DC-01", "goldbet", MONEYLINE, HOME, "pinnacle", DOUBLE_CHANCE, X_TWO),
-    ("DC-02", "pinnacle", MONEYLINE, HOME, "goldbet", DOUBLE_CHANCE, X_TWO),
     ("DC-03", "goldbet", MONEYLINE, DRAW, "pinnacle", DOUBLE_CHANCE, ONE_TWO),
-    ("DC-04", "pinnacle", MONEYLINE, DRAW, "goldbet", DOUBLE_CHANCE, ONE_TWO),
     ("DC-05", "goldbet", MONEYLINE, AWAY, "pinnacle", DOUBLE_CHANCE, ONE_X),
-    ("DC-06", "pinnacle", MONEYLINE, AWAY, "goldbet", DOUBLE_CHANCE, ONE_X),
 )
 
 

@@ -343,22 +343,54 @@ def collect_handicap_middles(event, now, flags, settings, opened, found, views, 
 
 
 
-# --- Cross-market: Soccer 1X2, double chance and European handicap -----------
+# --- Cross-market: Soccer European handicap and draw no bet against Asian handicap
 #
 # Two legs from different markets settle on the same home margin (home goals
 # minus away goals) of one period. Every rule below is authored here, never read
 # from a feed. A European handicap leg with home key h wins Home when
 # margin + h > 0, Draw when it is 0 and Away when it is below 0. The away leg
-# shows the opposite sign of the key. Draw no bet refunds on a draw, and that
-# push is the strict rule: a leg refunded on a draw only counts when the
-# other leg wins there, and DNB_VERIFIED can gate opening. 1X2 with double chance is the DC-01..06
-# path in the engine, so that pair is skipped here.
+# shows the opposite sign of the key. Draw no bet refunds on a draw. The Asian
+# handicap is the Pinnacle leg: its home key h wins Home when margin + h > 0,
+# Away when margin + h < 0, and pushes when margin + h == 0. Only Goldbet
+# European handicap / draw no bet against Pinnacle Asian handicap is allowed;
+# 1X2 with double chance is the DC-01/03/05 path in the engine.
 CROSS_MARKET = "CrossMarket"
-_CROSS_PERIODS = frozenset({"FT", "1H", "2H"})
-_CROSS_MARKETS = frozenset({MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET})
+_CROSS_PERIODS = frozenset({"FT", "1H"})
+_CROSS_MARKETS = frozenset({EUROPEAN_HANDICAP, DRAW_NO_BET, SPREAD})
 # Both books refund a draw no bet stake on a draw (confirmed by the user; the feeds
 # carry no settlement data). Set False to compare DNB pairs without opening them.
 DNB_VERIFIED = True
+
+
+def _cross_book_allowed(quote: Quote) -> bool:
+    """Only the Goldbet leg and the Pinnacle Asian handicap leg may cross."""
+    if quote.market in {EUROPEAN_HANDICAP, DRAW_NO_BET}:
+        return quote.book == "goldbet"
+    if quote.market == SPREAD:
+        return quote.book == "pinnacle"
+    return False
+
+
+def _pair_allowed(first: Quote, second: Quote) -> bool:
+    """The only cross-market pairs in scope."""
+    if first.side == second.side:
+        return False
+    pair = {first.market, second.market}
+    if pair == {EUROPEAN_HANDICAP, SPREAD}:
+        return True
+    if pair == {DRAW_NO_BET, SPREAD}:
+        spread = first if first.market == SPREAD else second
+        return spread.line == 0
+    return False
+
+
+def _both_refunded_allowed(first: Quote, second: Quote) -> bool:
+    """Draw no bet against Asian handicap 0.0 refunds both legs on a draw."""
+    pair = {first.market, second.market}
+    if pair != {DRAW_NO_BET, SPREAD}:
+        return False
+    spread = first if first.market == SPREAD else second
+    return spread.line == 0
 
 
 def _cross_wins(quote: Quote, margin: int) -> bool | None:
@@ -393,17 +425,29 @@ def _cross_wins(quote: Quote, margin: int) -> bool | None:
             return shifted == 0
         if side == AWAY:
             return shifted < 0
+    elif quote.market == SPREAD and quote.line is not None:
+        if not _is_single_line(quote.line):
+            return None
+        shifted = margin + quote.line
+        if side == HOME:
+            return shifted > 0
+        if side == AWAY:
+            return shifted < 0
     return None
 
 
 def _cross_refund(quote: Quote, margin: int) -> bool:
-    """Draw no bet returns the stake on a draw."""
-    return quote.market == DRAW_NO_BET and margin == 0
+    """Draw no bet returns the stake on a draw; a whole Asian line pushes."""
+    if quote.market == DRAW_NO_BET and margin == 0:
+        return True
+    if quote.market == SPREAD and quote.line is not None:
+        return margin + quote.line == 0
+    return False
 
 
 def _cross_token(quote: Quote) -> str:
     """The line the leg is bet on: the key for home and draw, the opposite for away."""
-    if quote.market != EUROPEAN_HANDICAP or quote.line is None:
+    if quote.market not in {EUROPEAN_HANDICAP, SPREAD} or quote.line is None:
         return ""
     return line_token(_away_line(quote.line) if quote.side == AWAY else quote.line)
 
@@ -467,6 +511,9 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
             return
         refunds = tuple(_cross_refund(quote, margin) for quote in chosen)
         if all(refunds):
+            if _both_refunded_allowed(first, second):
+                pushed = True
+                continue
             stats.count("scan", "both_refunded", event.sport, period, CROSS_MARKET, event.id)
             return
         if not any(wins) and not any(refunds):
@@ -568,6 +615,8 @@ def collect_cross_market(event, now, flags, settings, opened, found, views, stat
     for quote in event.quotes:
         if quote.period not in _CROSS_PERIODS or quote.market not in _CROSS_MARKETS:
             continue
+        if not _cross_book_allowed(quote):
+            continue
         if now - quote.received_at > settings.max_leg_age:
             stats.count("scan", "leg_too_old", event.sport, quote.period, quote.market, event.id)
             continue
@@ -583,10 +632,8 @@ def collect_cross_market(event, now, flags, settings, opened, found, views, stat
         for right in keys[index + 1 :]:
             if left[0] != right[0] or left[1] == right[1]:
                 continue
-            if {left[1], right[1]} == {MONEYLINE, DOUBLE_CHANCE}:
-                continue
             chosen = _best_handicap(groups[left], groups[right])
-            if chosen is None:
+            if chosen is None or not _pair_allowed(*chosen):
                 continue
             _cross_view(event, left[0], chosen, now, flags, settings, opened, found, views, stats)
 

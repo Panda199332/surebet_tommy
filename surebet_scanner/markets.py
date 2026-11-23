@@ -27,6 +27,7 @@ from .models import (
     EUROPEAN_HANDICAP,
     MONEYLINE,
     SET_TOTAL,
+    SPREAD,
     TOTAL,
 )
 
@@ -36,19 +37,23 @@ SOCCER_MARKETS = frozenset(
 BASKETBALL_MARKETS = frozenset({TOTAL})
 TENNIS_MARKETS = frozenset({TOTAL, SET_TOTAL})
 
-SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
+SOCCER_PERIODS = frozenset({"FT", "1H"})
 # The screenshots offer the half and the quarter only, not the full time.
-BASKETBALL_PERIODS = frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"})
+BASKETBALL_PERIODS = frozenset({"1H", "Q1", "Q2", "Q3"})
 TENNIS_PERIODS = frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"})
 
-# (market, period) pairs the boards may ever hold, per sport.
+# (market, period) pairs the boards may ever hold, per sport. Tennis Total is
+# full time only; the set total is the only set market.
 ALLOWED: dict[str, frozenset[tuple[str, str]]] = {
-    "Soccer": frozenset((market, period) for market in SOCCER_MARKETS for period in SOCCER_PERIODS),
+    "Soccer": frozenset(
+        (market, period) for market in SOCCER_MARKETS for period in SOCCER_PERIODS
+    ),
     "Basketball": frozenset(
         (market, period) for market in BASKETBALL_MARKETS for period in BASKETBALL_PERIODS
     ),
     "Tennis": frozenset(
-        (market, period) for market in TENNIS_MARKETS for period in TENNIS_PERIODS
+        {(TOTAL, "FT")}
+        | {(SET_TOTAL, period) for period in TENNIS_PERIODS if period != "FT"}
     ),
 }
 
@@ -68,6 +73,17 @@ DENY_LABEL = re.compile(
 def allowed(sport: str, market: str, period: str) -> bool:
     """Whether this sport may ever hold this market and period."""
     return (market, period) in ALLOWED.get(sport, frozenset())
+
+
+def quote_allowed(sport: str, market: str, period: str) -> bool:
+    """Whether a raw quote may reach the engine.
+
+    Soccer Asian handicap is not a standalone market: it is only used as the
+    Pinnacle leg of a cross-market pair. It still has to pass this gate.
+    """
+    if allowed(sport, market, period):
+        return True
+    return sport == "Soccer" and market == SPREAD and period in SOCCER_PERIODS
 
 
 def derivative(text: str) -> bool:

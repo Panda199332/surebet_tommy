@@ -189,10 +189,8 @@ label.off { opacity: .4; }
     <fieldset>
       <legend>Markets</legend>
       <label><input type="checkbox" data-market="1x2" checked> 1X2</label>
-      <label><input type="checkbox" data-market="double_chance" checked> Double Chance</label>
       <label><input type="checkbox" data-market="european_handicap" checked> European Handicap</label>
       <label><input type="checkbox" data-market="draw_no_bet" checked> Draw no bet</label>
-      <label><input type="checkbox" data-market="handicap" checked> Handicap</label>
       <label><input type="checkbox" data-market="total" checked> Total</label>
     </fieldset>
     <fieldset>
@@ -209,7 +207,7 @@ label.off { opacity: .4; }
 <script>
 const GROUPS = {
   "1x2": ["Moneyline"],
-  double_chance: ["DC-01", "DC-02", "DC-03", "DC-04", "DC-05", "DC-06"],
+  double_chance: ["DC-01", "DC-03", "DC-05"],
   european_handicap: ["EuropeanHandicap"],
   draw_no_bet: ["DrawNoBet"],
   handicap: ["Spread", "SetSpread", "GameSpread"],
@@ -222,11 +220,8 @@ const MARKET_LABELS = {
   EuropeanHandicap: "European handicap",
   CrossMarket: "Cross market",
   "DC-01": "Double chance",
-  "DC-02": "Double chance",
   "DC-03": "Double chance",
-  "DC-04": "Double chance",
-  "DC-05": "Double chance",
-  "DC-06": "Double chance"
+  "DC-05": "Double chance"
 };
 const STORAGE = "surebet-live-filter";
 const SPORT_MARKETS = {
@@ -235,27 +230,25 @@ const SPORT_MARKETS = {
   Tennis: ["total"]
 };
 const SPORT_PERIODS = {
-  Soccer: ["FT", "1H", "2H"],
-  Basketball: ["1H", "2H", "Q1", "Q2", "Q3", "Q4"],
+  Soccer: ["FT", "1H"],
+  Basketball: ["1H", "Q1", "Q2", "Q3"],
   Tennis: ["FT", "Set1", "Set2", "Set3", "Set4", "Set5"]
 };
-const CROSS_LINKS = ["european_handicap", "draw_no_bet"];
+const ALWAYS_GROUPS = ["double_chance", "cross_market"];
 const form = document.getElementById("filters");
 const list = document.getElementById("list");
 const status = document.getElementById("status");
 
 function groupChosen(group, markets) {
-  if (group === "cross_market") return CROSS_LINKS.some(name => markets.includes(name));
+  if (ALWAYS_GROUPS.includes(group)) return true;
   return markets.includes(group);
 }
 
 function sportAllows(sport, group, period) {
   const markets = SPORT_MARKETS[sport] || [];
   const periods = SPORT_PERIODS[sport] || [];
-  const fits = group === "cross_market"
-    ? CROSS_LINKS.some(name => markets.includes(name))
-    : markets.includes(group);
-  return fits && periods.includes(period);
+  if (group === "cross_market") return sport === "Soccer" && periods.includes(period);
+  return markets.includes(group) && periods.includes(period);
 }
 
 function syncAvailability() {

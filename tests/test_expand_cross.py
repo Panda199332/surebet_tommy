@@ -12,14 +12,12 @@ from surebet_scanner.match import MatchedEvent
 from surebet_scanner.models import (
     AWAY,
     DOUBLE_CHANCE,
-    DRAW,
     DRAW_NO_BET,
     EUROPEAN_HANDICAP,
     HOME,
     MONEYLINE,
     ONE_X,
     SPREAD,
-    X_TWO,
     Quote,
 )
 from surebet_scanner.page_filter import LiveFilter, keep
@@ -30,7 +28,7 @@ NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
 D = Decimal
 
 
-def q(**kwargs) -> Quote:
+def q(**kwargs):
     base = dict(
         book="goldbet",
         sport="Soccer",
@@ -39,9 +37,9 @@ def q(**kwargs) -> Quote:
         home="Juventus",
         away="Milan",
         period="FT",
-        market=MONEYLINE,
+        market=EUROPEAN_HANDICAP,
         line=None,
-        side=AWAY,
+        side=HOME,
         odds=D("2.5"),
         score="0-0",
         received_at=NOW,
@@ -56,7 +54,7 @@ def run(quotes, sport="Soccer"):
         if quote.book not in books:
             books.append(quote.book)
     matched = MatchedEvent(
-        id=f"{sport}|" + "|".join(f"{book}:1" for book in books),
+        id=f"{sport}|1",
         sport=sport,
         league="Serie A",
         home="Juventus",
@@ -71,187 +69,180 @@ def cross(result):
     return [item for item in result.opened if item.market == "CrossMarket"]
 
 
-def away_win():
-    return q(book="pinnacle", market=MONEYLINE, side=AWAY, odds=D("2.5"))
-
-
 def home_eh(line, odds="2.5", book="goldbet"):
     return q(book=book, market=EUROPEAN_HANDICAP, line=D(line), side=HOME, odds=D(odds))
 
 
-class CrossMarketTests(unittest.TestCase):
-    def test_away_win_with_european_home_plus_one_covers_every_margin(self):
-        # Away wins at margin <= -1; Home +1 wins at margin >= 0. No overlap, no refund.
-        # Stakes 0.5 / 0.5, payout 1.25 on either side, so profit 0.25.
-        items = cross(run([away_win(), home_eh("1")]))
-        self.assertEqual(len(items), 1)
-        item = items[0]
-        self.assertEqual(item.kind, "surebet")
-        self.assertEqual(item.profit, D("0.25"))
-        self.assertEqual(item.structure, "win+lose")
-        self.assertEqual(item.middle_size, D("0"))
-        self.assertEqual({leg.book for leg in item.legs}, {"pinnacle", "goldbet"})
-        by_market = {leg.market: leg for leg in item.legs}
-        self.assertEqual(by_market[MONEYLINE].side, AWAY)
-        self.assertEqual(by_market[MONEYLINE].line, "")
-        self.assertEqual(by_market[EUROPEAN_HANDICAP].side, HOME)
-        self.assertEqual(by_market[EUROPEAN_HANDICAP].line, "1")
-        self.assertEqual(by_market[EUROPEAN_HANDICAP].stake, D("0.5"))
+def away_spread(line, odds="2.5", book="pinnacle", received_at=NOW):
+    return q(
+        book=book,
+        market=SPREAD,
+        line=D(line),
+        side=AWAY,
+        odds=D(odds),
+        received_at=received_at,
+    )
 
-    def test_overlap_reports_win_win_and_keeps_the_away_line_sign(self):
-        # 1X wins at margin >= 0. European Away with key -1 wins at margin <= 0.
-        # Margin 0 wins both: 1.25 + 1.25 - 1 = 1.5. Every other margin pays 1.25, profit 0.25.
-        away_eh = q(book="goldbet", market=EUROPEAN_HANDICAP, line=D("-1"), side=AWAY, odds=D("2.5"))
-        one_x = q(book="pinnacle", market=DOUBLE_CHANCE, side=ONE_X, odds=D("2.5"))
-        items = cross(run([one_x, away_eh]))
-        self.assertEqual(len(items), 1)
-        item = items[0]
+
+class CrossMarketTests(unittest.TestCase):
+    def test_goldbet_european_home_plus_half_against_pinnacle_asian_away(self):
+        # Home +0.5 wins when the margin is 0 or more. Away +0.0 wins when the
+        # margin is below 0 and pushes on 0. Every margin is covered.
+        item = cross(run([home_eh("0.5"), away_spread("0")]))[0]
         self.assertEqual(item.kind, "surebet")
         self.assertEqual(item.profit, D("0.25"))
-        self.assertEqual(item.structure, "win+win")
+        self.assertEqual(item.structure, "win+push")
+        self.assertEqual(item.middle, D("0"))
+        self.assertEqual(item.middle_size, D("0"))
+        self.assertEqual({leg.book for leg in item.legs}, {"goldbet", "pinnacle"})
+        by_market = {leg.market: leg for leg in item.legs}
+        self.assertEqual(by_market[EUROPEAN_HANDICAP].side, HOME)
+        self.assertEqual(by_market[EUROPEAN_HANDICAP].line, "0.5")
+        self.assertEqual(by_market[SPREAD].side, AWAY)
+        self.assertEqual(by_market[SPREAD].line, "0")
+
+    def test_overlap_reports_a_middle_and_keeps_the_away_line_sign(self):
+        # Home +1 wins when the margin is 0 or more. Away -1 wins when the margin
+        # is 1 or less. Both win on 0, and the away leg shows its own line 1.
+        item = cross(run([home_eh("1"), away_spread("-1")]))[0]
+        self.assertEqual(item.kind, "surebet")
+        self.assertEqual(item.profit, D("0.25"))
         self.assertEqual(item.middle, D("1.5"))
         self.assertEqual(item.middle_size, D("1"))
+        self.assertEqual(item.structure, "win+push")
         by_market = {leg.market: leg for leg in item.legs}
-        self.assertEqual(by_market[EUROPEAN_HANDICAP].side, AWAY)
         self.assertEqual(by_market[EUROPEAN_HANDICAP].line, "1")
+        self.assertEqual(by_market[SPREAD].line, "1")
 
-    def test_a_margin_where_both_legs_lose_is_not_a_surebet(self):
-        # Away wins at margin <= -1. Home 0 wins at margin >= 1. Margin 0 loses both.
-        away = q(book="pinnacle", market=MONEYLINE, side=AWAY, odds=D("9"))
-        result = run([away, home_eh("0", odds="9")])
+    def test_a_margin_where_both_lose_opens_nothing(self):
+        # Home +0 loses when the margin is negative. Away +2 loses when the
+        # margin is 2 or more. The margin 1 loses both legs.
+        result = run([home_eh("0"), away_spread("2")])
         self.assertEqual(cross(result), [])
-        self.assertEqual([v for v in result.compares if v.market == "CrossMarket"], [])
+        self.assertEqual([item for item in result.compares if item.market == "CrossMarket"], [])
 
-    def test_same_book_is_excluded(self):
-        away = q(book="goldbet", market=MONEYLINE, side=AWAY, odds=D("2.5"))
-        self.assertEqual(cross(run([away, home_eh("1")])), [])
+    def test_same_book_is_not_a_pair(self):
+        result = run([home_eh("0.5"), away_spread("0", book="goldbet")])
+        self.assertEqual(cross(result), [])
+
+    def test_same_side_is_not_a_pair(self):
+        result = run([home_eh("0.5"), q(book="pinnacle", market=SPREAD, line=D("0"), side=HOME)])
+        self.assertEqual(cross(result), [])
 
     def test_no_profit_is_compared_but_not_opened(self):
-        away = q(book="pinnacle", market=MONEYLINE, side=AWAY, odds=D("1.8"))
-        result = run([away, home_eh("1", odds="1.8")])
+        result = run([home_eh("0.5"), away_spread("0", odds="1.4")])
         self.assertEqual(cross(result), [])
-        views = [v for v in result.compares if v.market == "CrossMarket"]
+        views = [item for item in result.compares if item.market == "CrossMarket"]
         self.assertEqual(len(views), 1)
         self.assertLess(views[0].profit, 0)
 
-    def test_stale_leg_is_excluded(self):
-        old = NOW - timedelta(seconds=3600)
-        away = q(book="pinnacle", market=MONEYLINE, side=AWAY, odds=D("2.5"), received_at=old)
-        self.assertEqual(cross(run([away, home_eh("1")])), [])
+    def test_stale_leg_is_not_a_candidate(self):
+        old = NOW - timedelta(seconds=60)
+        result = run([home_eh("0.5"), away_spread("0", received_at=old)])
+        self.assertEqual(cross(result), [])
 
-    def test_half_line_european_handicap_covers_every_margin(self):
-        # Away wins at margin <= -1. Home +0.5 wins at margin >= 0. A half line never
-        # refunds. Stakes 0.5 / 0.5, payout 1.25, profit 0.25.
-        items = cross(run([away_win(), home_eh("0.5")]))
-        self.assertEqual(len(items), 1)
-        self.assertEqual(items[0].kind, "surebet")
-        self.assertEqual(items[0].profit, D("0.25"))
-        self.assertEqual(items[0].structure, "win+lose")
-
-    def test_double_chance_with_the_away_half_line_handicap(self):
-        # 1X wins at margin >= 0. Away key +0.5 (shown -0.5) wins at margin <= -1.
-        away_eh = q(book="goldbet", market=EUROPEAN_HANDICAP, line=D("0.5"), side=AWAY, odds=D("2.5"))
-        one_x = q(book="pinnacle", market=DOUBLE_CHANCE, side=ONE_X, odds=D("2.5"))
-        items = cross(run([one_x, away_eh]))
-        self.assertEqual(len(items), 1)
-        item = items[0]
-        self.assertEqual(item.profit, D("0.25"))
+    def test_half_line_never_refunds(self):
+        # Home +0.5 and Away +0.5 both settle on whole or half goals only.
+        item = cross(run([home_eh("0.5"), away_spread("0.5")]))[0]
+        self.assertEqual(item.kind, "surebet")
         self.assertEqual(item.structure, "win+lose")
-        by_market = {leg.market: leg for leg in item.legs}
-        self.assertEqual(by_market[EUROPEAN_HANDICAP].line, "-0.5")
 
-    def test_unverified_markets_and_lines_stay_out(self):
-        spread = q(book="goldbet", market=SPREAD, line=D("0.5"), side=HOME, odds=D("2.5"))
-        for other in (home_eh("0.25"), home_eh("0.75"), home_eh("-1.25"), spread):
-            self.assertEqual(cross(run([away_win(), other])), [])
+    def test_quarter_lines_are_not_candidates(self):
+        for first, second in (
+            (home_eh("0.25"), away_spread("0")),
+            (home_eh("0.75"), away_spread("0")),
+            (home_eh("-1.25"), away_spread("0")),
+            (home_eh("0.5"), away_spread("0.25")),
+            (home_eh("0.5"), away_spread("0.75")),
+            (home_eh("0.5"), away_spread("-0.25")),
+        ):
+            with self.subTest(first=first.line, second=second.line):
+                self.assertEqual(cross(run([first, second])), [])
 
-    def test_moneyline_with_double_chance_stays_on_the_engine_path(self):
-        draw = q(book="pinnacle", market=MONEYLINE, side=DRAW, odds=D("5"))
-        one_x = q(book="goldbet", market=DOUBLE_CHANCE, side=ONE_X, odds=D("5"))
-        self.assertEqual(cross(run([draw, one_x])), [])
+    def test_european_handicap_against_draw_no_bet_is_not_a_pair(self):
+        dnb = q(book="goldbet", market=DRAW_NO_BET, line=None, side=HOME)
+        result = run([home_eh("1"), dnb])
+        self.assertEqual(cross(result), [])
+
+    def test_moneyline_and_double_chance_are_not_cross_market(self):
+        quotes = [
+            q(book="pinnacle", market=MONEYLINE, line=None, side=HOME),
+            q(book="goldbet", market=DOUBLE_CHANCE, line=None, side=ONE_X),
+        ]
+        self.assertEqual(cross(run(quotes)), [])
 
     def test_other_sports_are_not_candidates(self):
         quotes = [
-            q(sport="Basketball", book="pinnacle", market=MONEYLINE, side=AWAY),
             q(sport="Basketball", book="goldbet", market=EUROPEAN_HANDICAP, line=D("1"), side=HOME),
+            q(sport="Basketball", book="pinnacle", market=SPREAD, line=D("0"), side=AWAY),
         ]
         self.assertEqual(cross(run(quotes, sport="Basketball")), [])
 
-    def test_page_filter_has_a_cross_market_group(self):
-        item = cross(run([away_win(), home_eh("1")]))[0]
+    def test_page_filter_always_keeps_cross_market(self):
+        item = cross(run([home_eh("0.5"), away_spread("0")]))[0]
         self.assertTrue(keep(item, LiveFilter(), NOW))
-        self.assertFalse(keep(item, LiveFilter(markets=frozenset({"total"})), NOW))
+        self.assertTrue(keep(item, LiveFilter(markets=frozenset()), NOW))
+        self.assertTrue(keep(item, LiveFilter(markets=frozenset({"total"})), NOW))
         self.assertTrue(keep(item, LiveFilter(hide_integer=True, hide_quarter=True), NOW))
 
+
 class DrawNoBetCrossTests(unittest.TestCase):
-    # Home DNB at 3.0 and X2 at 2.2: stakes 11/26 and 15/26. Home win: 33/26 - 1 = 7/26.
-    # Draw: 11/26 refund + 33/26 = 44/26, net 18/26. Away win: 33/26 - 1 = 7/26.
-    def pair(self):
-        dnb = q(book="goldbet", market=DRAW_NO_BET, side=HOME, odds=D("3"))
-        x_two = q(book="pinnacle", market=DOUBLE_CHANCE, side=X_TWO, odds=D("2.2"))
-        return [dnb, x_two]
+    def test_draw_no_bet_against_asian_zero_opens(self):
+        dnb = q(book="goldbet", market=DRAW_NO_BET, line=None, side=HOME)
+        item = cross(run([dnb, away_spread("0")]))[0]
+        self.assertEqual(item.kind, "surebet")
+        self.assertEqual(item.structure, "win+push")
+        self.assertEqual(item.middle, D("0"))
+        self.assertEqual(item.middle_size, D("0"))
+        by_market = {leg.market: leg for leg in item.legs}
+        self.assertEqual(by_market[DRAW_NO_BET].side, HOME)
+        self.assertEqual(by_market[SPREAD].side, AWAY)
 
-    def test_pair_is_compared_but_not_opened_when_the_refund_is_unverified(self):
+    def test_draw_no_bet_against_other_asian_lines_is_not_a_pair(self):
+        dnb = q(book="goldbet", market=DRAW_NO_BET, line=None, side=HOME)
+        for line in ("0.5", "1", "-1"):
+            with self.subTest(line=line):
+                self.assertEqual(cross(run([dnb, away_spread(line)])), [])
+
+    def test_draw_no_bet_can_be_turned_off_for_audit(self):
+        dnb = q(book="goldbet", market=DRAW_NO_BET, line=None, side=HOME)
         with mock.patch.object(expand, "DNB_VERIFIED", False):
-            result = run(self.pair())
+            result = run([dnb, away_spread("0")])
         self.assertEqual(cross(result), [])
-        views = [v for v in result.compares if v.market == "CrossMarket"]
+        views = [item for item in result.compares if item.market == "CrossMarket"]
         self.assertEqual(len(views), 1)
-        self.assertAlmostEqual(float(views[0].profit), 7 / 26, places=9)
-        self.assertEqual(views[0].middle, D("0"))
-        self.assertEqual(views[0].structure, "win+push")
+        self.assertGreater(views[0].profit, 0)
 
-    def test_verified_refund_opens_the_strict_surebet(self):
-        items = cross(run(self.pair()))
-        self.assertEqual(len(items), 1)
-        self.assertEqual(items[0].kind, "surebet")
-        self.assertAlmostEqual(float(items[0].profit), 7 / 26, places=9)
-        self.assertEqual(items[0].structure, "win+push")
-
-    def test_a_draw_that_loses_the_other_leg_is_not_a_surebet(self):
-        # Home DNB refunds on a draw, Away European 0 loses on a draw: net is stake - 1 < 0.
-        dnb = q(book="goldbet", market=DRAW_NO_BET, side=HOME, odds=D("3"))
-        away_eh = q(book="pinnacle", market=EUROPEAN_HANDICAP, line=D("0"), side=AWAY, odds=D("3"))
-        result = run([dnb, away_eh])
-        self.assertEqual(cross(result), [])
-        views = [v for v in result.compares if v.market == "CrossMarket"]
-        self.assertEqual(len(views), 1)
-        self.assertLess(views[0].profit, 0)
 
 class CrossFixtureTests(unittest.TestCase):
-    def test_pinnacle_fixture_parses_and_the_cross_opens(self):
-        # Fixture: Away at American +150 = 2.5. Goldbet European Home +1 at 2.5 is added.
-        # Away wins at margin <= -1, Home +1 wins at margin >= 0. Stakes 0.5 / 0.5,
-        # payout 1.25 on either side, profit 0.25.
+    def test_pinnacle_spread_fixture_parses_and_the_cross_opens(self):
         parsed = parse_pinnacle(
-            json.loads((ROOT / "samples" / "cross_market.json").read_text(encoding="utf-8")),
+            json.loads((ROOT / "samples" / "cross_spread.json").read_text(encoding="utf-8")),
             "Soccer",
             NOW,
         )
         self.assertFalse(parsed.stale)
-        quotes = list(parsed.quotes) + [home_eh("1")]
-        # The fixture also pairs X2 with the same handicap, so pick the Away pair.
-        items = [item for item in cross(run(quotes)) if "Moneyline:Away" in item.line]
+        quotes = list(parsed.quotes) + [home_eh("0.5")]
+        items = cross(run(quotes))
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].kind, "surebet")
         self.assertEqual(items[0].profit, D("0.25"))
-        self.assertEqual(items[0].structure, "win+lose")
-        self.assertEqual({leg.book for leg in items[0].legs}, {"pinnacle", "goldbet"})
+        self.assertEqual(items[0].structure, "win+push")
 
 
 class SinkLogTests(unittest.TestCase):
-    def test_opened_cross_market_logs_its_kind_and_structure(self):
+    def test_opened_cross_is_logged(self):
         import logging
 
         from surebet_scanner.board import QuoteBoard
         from surebet_scanner.sink import SurebetSink
 
-        result = run([away_win(), home_eh("1")])
+        result = run([home_eh("0.5"), away_spread("0")])
         with self.assertLogs("surebet", level=logging.INFO) as logs:
             SurebetSink().publish(result, QuoteBoard(), [], [])
         text = "\n".join(logs.output)
         self.assertIn("surebet Soccer Juventus vs Milan CrossMarket", text)
-        self.assertIn("structure=win+lose", text)
+        self.assertIn("structure=win+push", text)
 
 
 if __name__ == "__main__":

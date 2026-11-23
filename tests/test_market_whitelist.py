@@ -97,15 +97,22 @@ def _scanner() -> Scanner:
 class AllowedMarketsTests(unittest.TestCase):
     def test_only_the_screenshotted_markets_are_allowed(self):
         self.assertTrue(markets.allowed("Soccer", MONEYLINE, "FT"))
-        self.assertTrue(markets.allowed("Soccer", markets.DOUBLE_CHANCE, "2H"))
+        self.assertTrue(markets.allowed("Soccer", markets.DOUBLE_CHANCE, "1H"))
         self.assertTrue(markets.allowed("Soccer", markets.DRAW_NO_BET, "FT"))
+        self.assertTrue(markets.allowed("Soccer", markets.EUROPEAN_HANDICAP, "FT"))
         self.assertTrue(markets.allowed("Basketball", TOTAL, "Q3"))
         self.assertTrue(markets.allowed("Tennis", SET_TOTAL, "Set2"))
         self.assertFalse(markets.allowed("Soccer", SPREAD, "FT"))
+        self.assertTrue(markets.quote_allowed("Soccer", SPREAD, "FT"))
+        self.assertFalse(markets.quote_allowed("Soccer", SPREAD, "2H"))
+        self.assertFalse(markets.allowed("Soccer", TOTAL, "2H"))
         self.assertFalse(markets.allowed("Soccer", TOTAL, "Q1"))
         self.assertFalse(markets.allowed("Basketball", MONEYLINE, "Q2"))
         self.assertFalse(markets.allowed("Basketball", TOTAL, "FT"))
+        self.assertFalse(markets.allowed("Basketball", TOTAL, "2H"))
+        self.assertFalse(markets.allowed("Basketball", TOTAL, "Q4"))
         self.assertFalse(markets.allowed("Tennis", MONEYLINE, "Set1"))
+        self.assertFalse(markets.allowed("Tennis", TOTAL, "Set1"))
         self.assertFalse(markets.allowed("Hockey", TOTAL, "FT"))
 
     def test_the_page_offers_what_the_table_says(self):
@@ -115,8 +122,8 @@ class AllowedMarketsTests(unittest.TestCase):
         )
         self.assertEqual(SPORT_MARKETS["Basketball"], frozenset({"total"}))
         self.assertEqual(SPORT_MARKETS["Tennis"], frozenset({"total"}))
-        self.assertEqual(SPORT_PERIODS["Soccer"], frozenset({"FT", "1H", "2H"}))
-        self.assertEqual(SPORT_PERIODS["Basketball"], frozenset({"1H", "2H", "Q1", "Q2", "Q3", "Q4"}))
+        self.assertEqual(SPORT_PERIODS["Soccer"], frozenset({"FT", "1H"}))
+        self.assertEqual(SPORT_PERIODS["Basketball"], frozenset({"1H", "Q1", "Q2", "Q3"}))
         self.assertEqual(
             SPORT_PERIODS["Tennis"], frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"})
         )
@@ -202,22 +209,23 @@ class ScannerGateTests(unittest.TestCase):
                     _quote(TOTAL, "FT", "2.10"),
                     _quote(SPREAD, "FT", "1.95"),
                     _quote(TOTAL, "1H", "2.05", book="pinnacle"),
+                    _quote(TOTAL, "2H", "2.15"),
                 )
             ]
         )
         self.assertEqual(len(listed), 1)
         self.assertEqual(
             {(quote.market, quote.period) for quote in listed[0].quotes},
-            {(TOTAL, "FT"), (TOTAL, "1H")},
+            {(TOTAL, "FT"), (SPREAD, "FT"), (TOTAL, "1H")},
         )
-        self.assertEqual(scanner._refused, {("Soccer", SPREAD, "FT")})
+        self.assertEqual(scanner._refused, {("Soccer", TOTAL, "2H")})
 
     def test_an_event_with_only_refused_markets_disappears(self):
         scanner = _scanner()
         listed = scanner._allowed_matches(
             [
                 self._event(
-                    _quote(SPREAD, "FT"),
+                    _quote(TOTAL, "2H"),
                     _quote(MONEYLINE, "Set1", sport="Tennis"),
                 )
             ]
@@ -227,11 +235,11 @@ class ScannerGateTests(unittest.TestCase):
     def test_a_refused_market_is_named_once(self):
         scanner = _scanner()
         with self.assertLogs("surebet", level="INFO") as logs:
-            scanner._allowed_matches([self._event(_quote(SPREAD, "FT"))])
-            scanner._allowed_matches([self._event(_quote(SPREAD, "FT"))])
+            scanner._allowed_matches([self._event(_quote(TOTAL, "2H"))])
+            scanner._allowed_matches([self._event(_quote(TOTAL, "2H"))])
         named = [line for line in logs.output if "market out of scope" in line]
         self.assertEqual(len(named), 1)
-        self.assertIn("Spread", named[0])
+        self.assertIn("Total", named[0])
 
 
 if __name__ == "__main__":
