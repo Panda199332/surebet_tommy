@@ -236,6 +236,14 @@ class QuoteBoard:
                         out.append(quote)
             return out
 
+    def snapshot(self, book: str, sport: str) -> Snap | None:
+        """A copy of one book/sport state, for a hub that publishes it elsewhere."""
+        with self._lock:
+            snap = self._snaps.get((book, sport))
+            if snap is None:
+                return None
+            return replace(snap, quotes=list(snap.quotes))
+
     def diagnose(self, now: datetime, max_age: timedelta, stats) -> None:
         """Counts what active() leaves out and why, and measures how old the kept quotes are."""
         ages: dict[str, list] = {}

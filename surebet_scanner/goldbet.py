@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .board import QuoteBoard
 from .diag import log_drop
-from .markets import derivative, goldbet_label
+from .markets import derivative, goldbet_label, soft_allowed
 from .models import (
     AWAY,
     AWAY_TOTAL,
@@ -139,6 +139,10 @@ def parse_goldbet(items: object, received_at: datetime) -> GoldbetParse:
             market = _scoped_spread(sport, extra)
         elif market == TOTAL and sport == "Tennis" and period in SET_PERIODS:
             market = SET_TOTAL
+        if not soft_allowed(sport, market, period):
+            # A market or period the soft book does not carry never becomes a quote.
+            push_unknown(mark_name or outcome)
+            continue
         odds = parse_decimal(item.get("odds"))
         if odds is None:
             continue

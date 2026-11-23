@@ -4,6 +4,7 @@ from unittest import mock
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 from surebet_scanner import expand
 from surebet_scanner.config import Settings
@@ -24,6 +25,7 @@ from surebet_scanner.models import (
 )
 from surebet_scanner.page_filter import LiveFilter, keep
 from surebet_scanner.pinnacle import parse_pinnacle
+from surebet_scanner.scanner import Scanner
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
@@ -210,6 +212,35 @@ class EuropeanHandicapAsianTests(unittest.TestCase):
         gold_asian = q(book="goldbet", market=SPREAD, line=D("0"), side=AWAY, odds=D("2.5"))
         pin_eh = home_eh("1", book="pinnacle")
         self.assertEqual(cross(run([gold_asian, pin_eh])), [])
+
+    def test_the_scanner_gate_keeps_the_pinnacle_asian_leg(self):
+        quotes = [home_eh("1"), asian_away("0")]
+        matched = MatchedEvent(
+            id="Soccer|goldbet:1|pinnacle:1",
+            sport="Soccer",
+            league="Serie A",
+            home="Juventus",
+            away="Milan",
+            quotes=quotes,
+            scores={"goldbet": "0-0", "pinnacle": "0-0"},
+        )
+        scanner = Scanner(
+            Settings(),
+            [],
+            None,
+            SimpleNamespace(stats=SimpleNamespace(enabled=False)),
+            None,
+        )
+        listed = scanner._allowed_matches([matched])
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(
+            {(quote.book, quote.market) for quote in listed[0].quotes},
+            {("goldbet", EUROPEAN_HANDICAP), ("pinnacle", SPREAD)},
+        )
+        items = cross(SurebetEngine(Settings()).update(listed, NOW))
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].profit, D("0.25"))
+        self.assertEqual(items[0].structure, "win+push")
 
 
 class DrawNoBetAsianTests(unittest.TestCase):

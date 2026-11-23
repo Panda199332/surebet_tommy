@@ -175,11 +175,9 @@ label.off { opacity: .4; }
       <legend>Periods</legend>
       <label><input type="checkbox" data-period="FT" checked> Match</label>
       <label><input type="checkbox" data-period="1H" checked> 1st Half</label>
-      <label><input type="checkbox" data-period="2H" checked> 2nd Half</label>
       <label><input type="checkbox" data-period="Q1" checked> 1st Quarter</label>
       <label><input type="checkbox" data-period="Q2" checked> 2nd Quarter</label>
       <label><input type="checkbox" data-period="Q3" checked> 3rd Quarter</label>
-      <label><input type="checkbox" data-period="Q4" checked> 4th Quarter</label>
       <label><input type="checkbox" data-period="Set1" checked> 1st Set</label>
       <label><input type="checkbox" data-period="Set2" checked> 2nd Set</label>
       <label><input type="checkbox" data-period="Set3" checked> 3rd Set</label>
@@ -189,6 +187,7 @@ label.off { opacity: .4; }
     <fieldset>
       <legend>Markets</legend>
       <label><input type="checkbox" data-market="1x2" checked> 1-X-2</label>
+      <label><input type="checkbox" data-market="double_chance" checked> Double Chance</label>
       <label><input type="checkbox" data-market="european_handicap" checked> Handicap</label>
       <label><input type="checkbox" data-market="draw_no_bet" checked> Draw No Bet</label>
       <label><input type="checkbox" data-market="total" checked> Under/Over</label>
@@ -210,7 +209,6 @@ const GROUPS = {
   double_chance: ["DC-01", "DC-02", "DC-03", "DC-04", "DC-05", "DC-06"],
   european_handicap: ["EuropeanHandicap"],
   draw_no_bet: ["DrawNoBet"],
-  handicap: ["Spread", "SetSpread", "GameSpread"],
   total: ["Total", "SetTotal"],
   cross_market: ["CrossMarket"]
 };
@@ -228,7 +226,7 @@ const MARKET_LABELS = {
 };
 const STORAGE = "surebet-live-filter";
 // The periods each exact market runs in, per sport (markets.CONTRACT).
-const SOCCER_PERIODS = ["FT", "1H", "2H"];
+const SOCCER_PERIODS = ["FT", "1H"];
 const SETS = ["Set1", "Set2", "Set3", "Set4", "Set5"];
 const MARKET_PERIODS = {
   Soccer: {
@@ -239,11 +237,9 @@ const MARKET_PERIODS = {
     Total: SOCCER_PERIODS
   },
   Basketball: {
-    Moneyline: ["FT"],
-    Total: ["FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4"]
+    Total: ["1H", "Q1", "Q2", "Q3"]
   },
   Tennis: {
-    Moneyline: ["FT", ...SETS],
     Total: ["FT"],
     SetTotal: SETS
   }
@@ -259,7 +255,7 @@ const GROUP_PERIODS = Object.fromEntries(
       const group = groupOf(market);
       if (group) groups[group] = [...new Set([...(groups[group] || []), ...periods])];
     }
-    const cross = [...new Set(["european_handicap", "draw_no_bet", "handicap"].flatMap(name => groups[name] || []))];
+    const cross = [...new Set(["european_handicap", "draw_no_bet"].flatMap(name => groups[name] || []))];
     if (cross.length) groups.cross_market = cross;
     return [sport, groups];
   })
@@ -270,7 +266,7 @@ const SPORT_MARKETS = Object.fromEntries(
 const SPORT_PERIODS = Object.fromEntries(
   Object.entries(GROUP_PERIODS).map(([sport, groups]) => [sport, [...new Set(Object.values(groups).flat())]])
 );
-const CROSS_LINKS = ["european_handicap", "draw_no_bet", "handicap"];
+const CROSS_LINKS = ["european_handicap", "draw_no_bet"];
 const form = document.getElementById("filters");
 const list = document.getElementById("list");
 const status = document.getElementById("status");

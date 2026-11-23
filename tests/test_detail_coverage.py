@@ -65,17 +65,12 @@ def _total(side, line):
 
 
 class DetailCoverageTests(unittest.TestCase):
-    def test_a_soccer_event_with_a_spread_still_wants_details(self):
+    def test_a_soccer_event_with_a_partial_board_still_wants_details(self):
         event = _soccer_event()
-        spread = any(
-            str(item.get("outcome") or "").split(" ", 1)[0].casefold() in {"home", "away"}
-            for item in event.list_items
-        )
-        self.assertTrue(spread)
         self.assertTrue(_needs_detail(event, NOW))
         self.assertTrue(event.missing)
         self.assertTrue(
-            any(market in {"DoubleChance", "Total", "DrawNoBet", "EuropeanHandicap"} for market, _ in event.missing)
+            any(market in {"Total", "DrawNoBet", "EuropeanHandicap", "Moneyline"} for market, _ in event.missing)
         )
 
     def test_a_fresh_detail_is_not_asked_again_too_soon(self):

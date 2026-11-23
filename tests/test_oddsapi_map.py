@@ -68,23 +68,31 @@ class OddsApiMapTests(unittest.TestCase):
             ("ML HT", "Soccer", (MONEYLINE, "1H")),
             ("Totals", "Soccer", (TOTAL, "FT")),
             ("Totals HT", "Soccer", (TOTAL, "1H")),
-            ("Totals 2H", "Soccer", (TOTAL, "2H")),
-            ("Double Chance", "Soccer", (DOUBLE_CHANCE, "FT")),
             ("Draw No Bet HT", "Soccer", (DRAW_NO_BET, "1H")),
             ("European Handicap", "Soccer", (EUROPEAN_HANDICAP, "FT")),
             ("European Handicap HT", "Soccer", (EUROPEAN_HANDICAP, "1H")),
-            ("European Handicap 2H", "Soccer", (EUROPEAN_HANDICAP, "2H")),
-            ("ML", "Basketball", (MONEYLINE, "FT")),
-            ("Totals", "Basketball", (TOTAL, "FT")),
+            ("Totals HT", "Basketball", (TOTAL, "1H")),
+            ("Totals 2Q", "Basketball", (TOTAL, "Q2")),
             ("Totals 3Q", "Basketball", (TOTAL, "Q3")),
-            ("ML", "Tennis", (MONEYLINE, "FT")),
-            ("ML 2nd Set", "Tennis", (MONEYLINE, "Set2")),
             ("Totals (Games)", "Tennis", (TOTAL, "FT")),
             ("Totals 1st Set", "Tennis", (SET_TOTAL, "Set1")),
+        ]
+        refused = [
+            ("Totals 2H", "Soccer"),
+            ("Double Chance", "Soccer"),
+            ("European Handicap 2H", "Soccer"),
+            ("ML", "Basketball"),
+            ("Totals", "Basketball"),
+            ("Totals 4Q", "Basketball"),
+            ("ML", "Tennis"),
+            ("ML 2nd Set", "Tennis"),
         ]
         for name, sport, wanted in cases:
             with self.subTest(name=name, sport=sport):
                 self.assertEqual(parse_market_name(name, sport), wanted)
+        for name, sport in refused:
+            with self.subTest(name=name, sport=sport):
+                self.assertIsNone(parse_market_name(name, sport))
 
     def test_a_derivative_or_ambiguous_name_never_maps(self):
         refused = [
@@ -140,14 +148,14 @@ class OddsApiMapTests(unittest.TestCase):
         )
         self.assertEqual(parsed.unknown_markets, ("Corners Totals",))
 
-    def test_moneyline_ways_follow_the_sport(self):
+    def test_soccer_moneyline_keeps_three_ways_and_other_sports_have_none(self):
         ball = EventMeta("1", "Basketball", "A", "B")
         two_way = {"id": "1", "markets": [{"name": "ML", "odds": [{"home": "1.75", "away": "1.90"}]}]}
         three_way = {
             "id": "1",
             "markets": [{"name": "ML", "odds": [{"home": "2.10", "draw": "12.0", "away": "2.20"}]}],
         }
-        self.assertEqual({q.side for q in quotes_from_odds_message(two_way, ball, NOW).quotes}, {HOME, AWAY})
+        self.assertEqual(quotes_from_odds_message(two_way, ball, NOW).quotes, ())
         self.assertEqual(quotes_from_odds_message(three_way, ball, NOW).quotes, ())
         soccer = EventMeta("1", "Soccer", "A", "B")
         self.assertEqual(quotes_from_odds_message(two_way, soccer, NOW).quotes, ())
@@ -164,10 +172,12 @@ class OddsApiMapTests(unittest.TestCase):
                 mapped = [sport for sport in ("Soccer", "Basketball", "Tennis") if parse_market_name(name, sport)]
                 self.assertTrue(mapped)
         self.assertIn("Totals (Games)", names)
-        self.assertIn("ML 1st Set", names)
-        self.assertIn("Double Chance HT", names)
+        self.assertIn("Totals 1st Set", names)
+        self.assertIn("Totals 1Q", names)
         self.assertIn("European Handicap", names)
         self.assertIn("European Handicap HT", names)
+        self.assertNotIn("ML 1st Set", names)
+        self.assertNotIn("Double Chance HT", names)
         self.assertNotIn("Spread", names)
 
     def test_every_mapped_pair_is_inside_the_contract(self):

@@ -97,33 +97,52 @@ def _scanner() -> Scanner:
 class AllowedMarketsTests(unittest.TestCase):
     def test_only_the_screenshotted_markets_are_allowed(self):
         self.assertTrue(markets.allowed("Soccer", MONEYLINE, "FT"))
-        self.assertTrue(markets.allowed("Soccer", markets.DOUBLE_CHANCE, "2H"))
+        self.assertTrue(markets.allowed("Soccer", MONEYLINE, "1H"))
+        self.assertTrue(markets.allowed("Soccer", markets.DOUBLE_CHANCE, "1H"))
         self.assertTrue(markets.allowed("Soccer", markets.DRAW_NO_BET, "FT"))
+        self.assertTrue(markets.allowed("Soccer", TOTAL, "1H"))
         self.assertTrue(markets.allowed("Basketball", TOTAL, "Q3"))
+        self.assertTrue(markets.allowed("Basketball", TOTAL, "1H"))
         self.assertTrue(markets.allowed("Tennis", SET_TOTAL, "Set2"))
-        self.assertTrue(markets.allowed("Basketball", TOTAL, "FT"))
-        self.assertTrue(markets.allowed("Basketball", MONEYLINE, "FT"))
-        self.assertTrue(markets.allowed("Tennis", MONEYLINE, "Set1"))
         self.assertTrue(markets.allowed("Tennis", TOTAL, "FT"))
+        # Asian spread is a cross-only leg for Pinnacle, never a board market.
         self.assertFalse(markets.allowed("Soccer", SPREAD, "FT"))
+        self.assertTrue(markets.cross_only("pinnacle", "Soccer", SPREAD, "FT"))
+        self.assertFalse(markets.cross_only("goldbet", "Soccer", SPREAD, "FT"))
+        self.assertFalse(markets.allowed("Soccer", TOTAL, "2H"))
         self.assertFalse(markets.allowed("Soccer", TOTAL, "Q1"))
+        self.assertFalse(markets.allowed("Basketball", MONEYLINE, "FT"))
         self.assertFalse(markets.allowed("Basketball", MONEYLINE, "Q2"))
-        self.assertFalse(markets.allowed("Basketball", MONEYLINE, "1H"))
+        self.assertFalse(markets.allowed("Basketball", TOTAL, "FT"))
+        self.assertFalse(markets.allowed("Basketball", TOTAL, "2H"))
+        self.assertFalse(markets.allowed("Basketball", TOTAL, "Q4"))
+        self.assertFalse(markets.allowed("Tennis", MONEYLINE, "FT"))
+        self.assertFalse(markets.allowed("Tennis", MONEYLINE, "Set1"))
         # A set total is the games of one set, a match total the games of the match.
         self.assertFalse(markets.allowed("Tennis", TOTAL, "Set1"))
         self.assertFalse(markets.allowed("Tennis", SET_TOTAL, "FT"))
         self.assertFalse(markets.allowed("Hockey", TOTAL, "FT"))
+
+    def test_the_soft_book_never_quotes_the_pinnacle_only_markets(self):
+        self.assertTrue(markets.soft_allowed("Soccer", MONEYLINE, "FT"))
+        self.assertTrue(markets.soft_allowed("Soccer", markets.EUROPEAN_HANDICAP, "1H"))
+        self.assertTrue(markets.soft_allowed("Soccer", TOTAL, "1H"))
+        self.assertFalse(markets.soft_allowed("Soccer", markets.DOUBLE_CHANCE, "FT"))
+        self.assertFalse(markets.soft_allowed("Soccer", SPREAD, "FT"))
+        self.assertFalse(markets.soft_allowed("Basketball", MONEYLINE, "FT"))
+        self.assertFalse(markets.soft_allowed("Basketball", TOTAL, "Q4"))
+        self.assertFalse(markets.soft_allowed("Tennis", MONEYLINE, "FT"))
 
     def test_the_page_offers_what_the_table_says(self):
         self.assertEqual(
             SPORT_MARKETS["Soccer"],
             frozenset({"1x2", "double_chance", "european_handicap", "draw_no_bet", "total"}),
         )
-        self.assertEqual(SPORT_MARKETS["Basketball"], frozenset({"1x2", "total"}))
-        self.assertEqual(SPORT_MARKETS["Tennis"], frozenset({"1x2", "total"}))
-        self.assertEqual(SPORT_PERIODS["Soccer"], frozenset({"FT", "1H", "2H"}))
+        self.assertEqual(SPORT_MARKETS["Basketball"], frozenset({"total"}))
+        self.assertEqual(SPORT_MARKETS["Tennis"], frozenset({"total"}))
+        self.assertEqual(SPORT_PERIODS["Soccer"], frozenset({"FT", "1H"}))
         self.assertEqual(
-            SPORT_PERIODS["Basketball"], frozenset({"FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4"})
+            SPORT_PERIODS["Basketball"], frozenset({"1H", "Q1", "Q2", "Q3"})
         )
         self.assertEqual(
             SPORT_PERIODS["Tennis"], frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"})
@@ -231,6 +250,23 @@ class ScannerGateTests(unittest.TestCase):
             ]
         )
         self.assertEqual(listed, [])
+
+    def test_a_pinnacle_spread_stays_as_a_cross_leg(self):
+        scanner = _scanner()
+        listed = scanner._allowed_matches(
+            [
+                self._event(
+                    _quote(SPREAD, "FT", "1.95", book="pinnacle"),
+                    _quote(markets.EUROPEAN_HANDICAP, "FT", "2.10"),
+                )
+            ]
+        )
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(
+            {(quote.book, quote.market) for quote in listed[0].quotes},
+            {("pinnacle", SPREAD), ("goldbet", markets.EUROPEAN_HANDICAP)},
+        )
+        self.assertEqual(scanner._refused, set())
 
     def test_a_refused_market_is_named_once(self):
         scanner = _scanner()

@@ -1,20 +1,15 @@
-"""Handicap middles with different home and away lines.
+"""Cross-market pairs that settle on one home margin.
 
-The engine keeps its own same-line path. This module only adds the handicap
-pairs where the home leg and the away leg open a band. The home leg is the
-lower line and the away leg is the higher line. A whole line pushes when the
-margin equals it, so the pushed stake is refunded while the other leg pays.
-A quarter line is split in two and stays out.
-
-The line key is the home line on both books. Goldbet keys the away side by its
-own away line, so the away line is the opposite sign there. Pinnacle keys the
-away side by the same home line, so the away line is the opposite sign too.
+Goldbet's European handicap / DNB may meet Pinnacle's Asian handicap, and the
+1X2 / double chance / European handicap legs may meet each other. A quarter line
+is split in two and stays out; a whole line pushes and is settled per margin.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
 
+from . import markets
 from .diag import NULL_STATS
 from .middle_audit import log_middle_audit
 from .models import (
@@ -23,12 +18,10 @@ from .models import (
     DRAW,
     DRAW_NO_BET,
     EUROPEAN_HANDICAP,
-    GAME_SPREAD,
     HOME,
     MONEYLINE,
     ONE_TWO,
     ONE_X,
-    SET_SPREAD,
     SPREAD,
     X_TWO,
     Leg,
@@ -38,19 +31,12 @@ from .models import (
 )
 
 _ONE = Decimal(1)
-# A European handicap has a draw outcome, so the band between the two lines
-# loses both legs and never pays. Only the two-way Asian handicaps are listed.
-_HANDICAP_MARKETS = frozenset({SPREAD, SET_SPREAD, GAME_SPREAD})
 
 
 def _is_single_line(line: Decimal) -> bool:
     """A whole or half line settles in one step; a quarter line is split."""
     doubled = line * 2
     return doubled == doubled.to_integral_value()
-
-
-def _is_whole_line(line: Decimal) -> bool:
-    return line == line.to_integral_value()
 
 
 def _away_line(line: Decimal) -> Decimal:
@@ -78,271 +64,6 @@ def _best_handicap(home: list[Quote], away: list[Quote]) -> tuple[Quote, Quote] 
     return winner
 
 
-def _leg(quote: Quote, implied: Decimal) -> Leg:
-    """The leg shows its own line: the key for the home side, the opposite for away."""
-    line = quote.line if quote.side == HOME else _away_line(quote.line)
-    return Leg(
-        book=quote.book,
-        side=quote.side,
-        odds=quote.odds,
-        stake=(_ONE / quote.odds) / implied,
-        received_at=quote.received_at,
-        source_event_id=quote.source_event_id,
-        home=quote.home,
-        away=quote.away,
-        goldbet=quote.goldbet,
-        line=line_token(line),
-        market=quote.market,
-        period=quote.period,
-    )
-
-
-def _settle(quote: Quote, margin: int) -> str:
-    """Settle one handicap leg at the given home margin."""
-    if quote.side == HOME:
-        threshold = -quote.line
-        if margin > threshold:
-            return "win"
-        if margin == threshold:
-            return "push"
-        return "lose"
-    if quote.side == AWAY:
-        threshold = _away_line(quote.line)
-        if margin < threshold:
-            return "win"
-        if margin == threshold:
-            return "push"
-        return "lose"
-    return "lose"
-
-
-def _net(quote: Quote, margin: int) -> Decimal:
-    status = _settle(quote, margin)
-    if status == "win":
-        return quote.odds
-    if status == "push":
-        return _ONE
-    return Decimal(0)
-
-
-def _profit(home: Quote, away: Quote, home_stake: Decimal, away_stake: Decimal, margin: int) -> Decimal:
-    return _net(home, margin) * home_stake + _net(away, margin) * away_stake - _ONE
-
-
-def _surebet(event, identity, period, market, line, legs, profit, detected, flags, middle, middle_size) -> Surebet:
-    return Surebet(
-        id=identity,
-        sport=event.sport,
-        league=event.league,
-        home=event.home,
-        away=event.away,
-        period=period,
-        market=market,
-        line=line,
-        legs=legs,
-        profit=profit,
-        detected_at=detected,
-        flags=flags,
-        kind="middle",
-        middle=middle,
-        middle_size=middle_size,
-    )
-
-
-def _floor(value: Decimal) -> int:
-    return int(value.to_integral_value(rounding="ROUND_FLOOR"))
-
-
-def _ceil(value: Decimal) -> int:
-    return int(value.to_integral_value(rounding="ROUND_CEILING"))
-
-
-def _handicap_view(
-    event,
-    period,
-    market,
-    home_line,
-    away_line,
-    chosen,
-    now,
-    flags,
-    settings,
-    opened,
-    found,
-    views,
-    stats=NULL_STATS,
-) -> None:
-    """The band is the middle, so the two outer margins are the lowest."""
-    home, away = chosen
-    implied = _ONE / home.odds + _ONE / away.odds
-    home_stake = (_ONE / home.odds) / implied
-    away_stake = (_ONE / away.odds) / implied
-    lower = -home_line
-    upper = _away_line(away_line)
-    if lower >= upper:
-        return
-    middle_margin = _floor(lower) + 1
-    if middle_margin >= upper:
-        return
-    middle = _profit(home, away, home_stake, away_stake, middle_margin)
-    scenarios = [
-        _profit(home, away, home_stake, away_stake, _ceil(lower) - 1),
-        _profit(home, away, home_stake, away_stake, _floor(upper) + 1),
-    ]
-    if _is_whole_line(lower):
-        scenarios.append(_profit(home, away, home_stake, away_stake, int(lower)))
-    if _is_whole_line(upper):
-        scenarios.append(_profit(home, away, home_stake, away_stake, int(upper)))
-    profit = min(scenarios)
-    size = upper - lower
-    line = f"{line_token(lower)}-{line_token(upper)}"
-    identity = f"{event.id}|{period}|{market}|{line}"
-    if settings.max_middle_gap is not None and size > settings.max_middle_gap:
-        stats.count("scan", "middle_gap_too_large", event.sport, period, market, identity)
-        log_middle_audit(
-            None,
-            event,
-            home,
-            away,
-            lower,
-            upper,
-            profit,
-            middle,
-            size,
-            now,
-            source="scanner",
-            reason="middle_gap_too_large",
-            market_kind="handicap",
-        )
-        return
-    legs = (_leg(home, implied), _leg(away, implied))
-    item = _surebet(event, identity, period, market, line, legs, profit, now, flags, middle, size)
-    views.append(item)
-    reason = None
-    if profit <= 0:
-        reason = "not_profitable"
-    elif profit < settings.min_profit:
-        reason = "below_min_profit"
-    log_middle_audit(
-        item,
-        event,
-        home,
-        away,
-        lower,
-        upper,
-        profit,
-        middle,
-        size,
-        now,
-        source="scanner",
-        reason=reason,
-        market_kind="handicap",
-    )
-    if profit <= 0:
-        stats.count("scan", "not_profitable", event.sport, period, market, identity)
-        return
-    if profit < settings.min_profit:
-        stats.item("scan", "below_min_profit", views[-1])
-        return
-    previous = opened.get(identity)
-    detected = previous.detected_at if previous else now
-    found[identity] = _surebet(
-        event, identity, period, market, line, legs, profit, detected, flags, middle, size
-    )
-
-
-def collect_handicap_middles(event, now, flags, settings, opened, found, views, stats=NULL_STATS) -> None:
-    """Collect the handicap pairs where the home and away lines open a band."""
-    grouped: dict[tuple[str, str], dict[str, dict[Decimal, list[Quote]]]] = {}
-    for quote in event.quotes:
-        if quote.market not in _HANDICAP_MARKETS or quote.line is None:
-            continue
-        if quote.side not in {HOME, AWAY}:
-            log_middle_audit(
-                None,
-                event,
-                quote,
-                None,
-                _away_line(quote.line),
-                None,
-                None,
-                None,
-                None,
-                now,
-                source="scanner",
-                reason="handicap_side_mismatch",
-                market_kind="handicap",
-            )
-            continue
-        if now - quote.received_at > settings.max_leg_age:
-            stats.count("scan", "leg_too_old", event.sport, quote.period, quote.market, event.id)
-            log_middle_audit(
-                None,
-                event,
-                quote,
-                None,
-                _away_line(quote.line),
-                None,
-                None,
-                None,
-                None,
-                now,
-                source="scanner",
-                reason="leg_too_old",
-                market_kind="handicap",
-            )
-            continue
-        if not _is_single_line(quote.line):
-            stats.count("scan", "quarter_line_unsupported", event.sport, quote.period, quote.market, event.id)
-            log_middle_audit(
-                None,
-                event,
-                quote,
-                None,
-                _away_line(quote.line),
-                None,
-                None,
-                None,
-                None,
-                now,
-                source="scanner",
-                reason="quarter_line_unsupported",
-                market_kind="handicap",
-            )
-            continue
-        sides = grouped.setdefault((quote.period, quote.market), {})
-        sides.setdefault(quote.side, {}).setdefault(quote.line, []).append(quote)
-    for (period, market), sides in grouped.items():
-        home = sides.get(HOME)
-        away = sides.get(AWAY)
-        if not home or not away:
-            continue
-        for home_line in sorted(home):
-            for away_line in sorted(away):
-                upper = _away_line(away_line)
-                if -home_line >= upper:
-                    continue
-                chosen = _best_handicap(home[home_line], away[away_line])
-                if chosen is None:
-                    continue
-                _handicap_view(
-                    event,
-                    period,
-                    market,
-                    home_line,
-                    away_line,
-                    chosen,
-                    now,
-                    flags,
-                    settings,
-                    opened,
-                    found,
-                    views,
-                    stats,
-                )
-
-
-
 # --- Cross-market: Soccer 1X2, double chance, European handicap, Asian spread ---
 #
 # Two legs from different markets settle on the same home margin (home goals
@@ -355,7 +76,7 @@ def collect_handicap_middles(event, now, flags, settings, opened, found, views, 
 # DNB may pair with Pinnacle Asian; DNB only with Asian 0. 1X2 with double
 # chance is the DC-01..06 path in the engine, so that pair is skipped here.
 CROSS_MARKET = "CrossMarket"
-_CROSS_PERIODS = frozenset({"FT", "1H", "2H"})
+_CROSS_PERIODS = markets.CROSS_PERIODS
 _CROSS_MARKETS = frozenset({MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET, SPREAD})
 # Both books refund a draw no bet stake on a draw (confirmed by the user; the feeds
 # carry no settlement data). Set False to compare DNB pairs without opening them.
@@ -591,6 +312,11 @@ def _cross_pair_allowed(left: tuple, right: tuple, left_quotes: list[Quote], rig
     markets = {left[1], right[1]}
     if markets == {MONEYLINE, DOUBLE_CHANCE}:
         return False
+    if DOUBLE_CHANCE in markets:
+        # Goldbet does not quote a double chance: it is always the Pinnacle leg.
+        dc_quotes = left_quotes if left[1] == DOUBLE_CHANCE else right_quotes
+        if any(quote.book != "pinnacle" for quote in dc_quotes):
+            return False
     if SPREAD not in markets:
         return True
     if left[1] == SPREAD:

@@ -86,7 +86,7 @@ class OddsApiWsTests(unittest.TestCase):
                 "type": "updated",
                 "id": "1",
                 "bookie": "Goldbet IT",
-                "markets": [{"name": "Totals", "odds": [{"hdp": 160.5, "over": "1.85", "under": "1.90"}]}],
+                "markets": [{"name": "Totals HT", "odds": [{"hdp": 80.5, "over": "1.85", "under": "1.90"}]}],
             },
             board,
             NOW,

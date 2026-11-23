@@ -2087,8 +2087,8 @@ def _has_money_pair(items: list[dict], period: str) -> bool:
 
 
 def _needed_keys(sport: str) -> frozenset[tuple[str, str]]:
-    """The markets and periods the boards may hold for a sport, read from one table."""
-    return markets.ALLOWED.get(sport, frozenset())
+    """The markets and periods the soft book may hold for a sport."""
+    return markets.SOFT_ALLOWED.get(sport, frozenset())
 
 
 def _present_keys(event, now: datetime) -> frozenset[tuple[str, str]]:
@@ -2131,7 +2131,7 @@ def _needs_detail(event, now: datetime) -> bool:
     Missing markets are always asked for (after the open wait). Complete events are
     asked again on a sport cadence: basketball and tennis totals only arrive on the
     detail payload, and their prices go stale within a second or two if the loop
-    stops once every ALLOWED market is present.
+    stops once every soft-book market is present.
     """
     missing = _missing_keys(event, now)
     event.missing = missing

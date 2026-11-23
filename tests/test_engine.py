@@ -254,7 +254,7 @@ class EngineTests(unittest.TestCase):
         implied = Decimal(1) / Decimal("2.10") + Decimal(1) / Decimal("2.20")
         self.assertEqual(sure.profit, Decimal(1) / implied - 1)
 
-    def test_only_full_time_moneyline_opens(self):
+    def test_only_contract_periods_open(self):
         opened = self.engine.update(
             [
                 event(
@@ -277,21 +277,11 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(opened.opened[0].market, "Total")
         self.assertEqual(opened.opened[0].period, "FT")
 
-        match_winner = SurebetEngine(Settings()).update(
-            [
-                event(
-                    [
-                        q(side=HOME, odds=Decimal("2.10")),
-                        q(book="pinnacle", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
-                    ]
-                )
-            ],
-            NOW,
-        )
-        self.assertEqual(len(match_winner.opened), 1)
-        self.assertEqual({leg.side for leg in match_winner.opened[0].legs}, {HOME, AWAY})
-
         blocked = [
+            [
+                q(side=HOME, odds=Decimal("2.10")),
+                q(book="pinnacle", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
+            ],
             [
                 q(period="Q1", side=HOME, odds=Decimal("2.10")),
                 q(book="pinnacle", period="Q1", side=AWAY, odds=Decimal("2.10"), source_event_id="2"),
@@ -314,7 +304,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(result.opened, ())
             self.assertEqual(result.compared, 0)
 
-    def test_tennis_set_moneyline_opens_on_the_same_set(self):
+    def test_tennis_set_total_opens_and_set_moneyline_is_out_of_contract(self):
         opened = self.engine.update(
             [
                 event(
@@ -326,9 +316,8 @@ class EngineTests(unittest.TestCase):
             ],
             NOW,
         )
-        self.assertEqual(len(opened.opened), 1)
-        self.assertEqual(opened.opened[0].period, "Set2")
-        self.assertEqual(opened.opened[0].market, "Moneyline")
+        self.assertEqual(opened.opened, ())
+        self.assertEqual(opened.compared, 0)
         sets = SurebetEngine(Settings()).update(
             [
                 event(
@@ -663,12 +652,10 @@ class EngineTests(unittest.TestCase):
             )
 
         opened_cases = [
-            ("FT", "Total", Decimal("220.5"), OVER, UNDER),
-            ("FT", "Moneyline", None, HOME, AWAY),
             ("1H", "Total", Decimal("116.5"), OVER, UNDER),
-            ("2H", "Total", Decimal("108.5"), OVER, UNDER),
             ("Q1", "Total", Decimal("58.5"), OVER, UNDER),
-            ("Q4", "Total", Decimal("52.5"), OVER, UNDER),
+            ("Q2", "Total", Decimal("55.5"), OVER, UNDER),
+            ("Q3", "Total", Decimal("53.5"), OVER, UNDER),
         ]
         for period, market, line, side_a, side_b in opened_cases:
             result = SurebetEngine(Settings()).update([pair(period, market, line, side_a, side_b)], NOW)
@@ -677,6 +664,10 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(result.opened[0].market, market)
 
         blocked = [
+            pair("FT", "Total", Decimal("220.5"), OVER, UNDER),
+            pair("2H", "Total", Decimal("108.5"), OVER, UNDER),
+            pair("Q4", "Total", Decimal("52.5"), OVER, UNDER),
+            pair("FT", "Moneyline", None, HOME, AWAY),
             pair("1H", "Spread", Decimal("-3.5"), HOME, AWAY),
             pair("Q1", "Moneyline", None, HOME, AWAY),
             pair("1H", "Moneyline", None, HOME, AWAY),
@@ -1336,15 +1327,13 @@ class EngineTests(unittest.TestCase):
                     [
                         leg("goldbet", MONEYLINE, HOME, "2.20"),
                         leg("pinnacle", DOUBLE_CHANCE, X_TWO, "2.20", "9"),
-                        leg("pinnacle", MONEYLINE, HOME, "2.20", "9"),
-                        leg("goldbet", DOUBLE_CHANCE, X_TWO, "2.20"),
                     ]
                 )
             ],
             NOW,
         )
-        self.assertEqual({item.market for item in both.compares}, {"DC-01", "DC-02"})
-        self.assertEqual({item.market for item in both.opened}, {"DC-01", "DC-02"})
+        self.assertEqual({item.market for item in both.compares}, {"DC-01"})
+        self.assertEqual({item.market for item in both.opened}, {"DC-01"})
 
         only_first = SurebetEngine(Settings()).update(
             [matched([leg("goldbet", MONEYLINE, HOME, "2.20"), leg("pinnacle", DOUBLE_CHANCE, X_TWO, "2.20", "9")])],
@@ -1378,18 +1367,14 @@ class EngineTests(unittest.TestCase):
                     [
                         leg("goldbet", MONEYLINE, DRAW, "2.20"),
                         leg("pinnacle", DOUBLE_CHANCE, ONE_TWO, "2.20", "9"),
-                        leg("pinnacle", MONEYLINE, DRAW, "2.20", "9"),
-                        leg("goldbet", DOUBLE_CHANCE, ONE_TWO, "2.20"),
                         leg("goldbet", MONEYLINE, AWAY, "2.20"),
                         leg("pinnacle", DOUBLE_CHANCE, ONE_X, "2.20", "9"),
-                        leg("pinnacle", MONEYLINE, AWAY, "2.20", "9"),
-                        leg("goldbet", DOUBLE_CHANCE, ONE_X, "2.20"),
                     ]
                 )
             ],
             NOW,
         )
-        self.assertEqual({item.market for item in rest.compares}, {"DC-03", "DC-04", "DC-05", "DC-06"})
+        self.assertEqual({item.market for item in rest.compares}, {"DC-03", "DC-05"})
         draw = next(item for item in rest.opened if item.market == "DC-03")
         self.assertEqual([(leg.book, leg.side) for leg in draw.legs], [("goldbet", "Draw"), ("pinnacle", "12")])
 

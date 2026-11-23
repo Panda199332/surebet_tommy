@@ -10,7 +10,7 @@ from itertools import product
 
 from . import markets
 from .config import Settings
-from .expand import collect_cross_market, collect_handicap_middles
+from .expand import collect_cross_market
 from .match import MatchedEvent
 from .diag import NULL_STATS
 from .middle_audit import log_middle_audit
@@ -43,7 +43,7 @@ from .names import parse_score, parsed_scores_compatible
 
 _ONE = Decimal(1)
 _TWO = Decimal(2)
-_SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
+_SOCCER_PERIODS = frozenset({"FT", "1H"})
 _SOCCER_DC_PERIODS = _SOCCER_PERIODS
 _NONE: frozenset[str] = frozenset()
 _MARKET_SIDES: dict[str, tuple[str, ...]] = {
@@ -191,7 +191,13 @@ class SurebetEngine:
                 sides = _required_sides(event.sport, key.market, key.period)
                 if sides is None:
                     # Out of scope rather than lost: the screenshots do not offer it.
-                    self._cycle_outside.add((event.sport, key.market, key.period))
+                    # A Pinnacle spread is a cross-market leg, not a lost market.
+                    cross_leg = any(
+                        markets.cross_only(quote.book, event.sport, key.market, key.period)
+                        for quote in rows
+                    )
+                    if not cross_leg:
+                        self._cycle_outside.add((event.sport, key.market, key.period))
                     continue
                 by_side: dict[str, list[Quote]] = {side: [] for side in sides}
                 for quote in fresh:
@@ -280,10 +286,9 @@ class SurebetEngine:
                     structure=structure,
                 )
             _collect_middles(event, now, flags, self.settings, self.open, found, views, stats)
-            collect_handicap_middles(event, now, flags, self.settings, self.open, found, views, stats)
             collect_cross_market(event, now, flags, self.settings, self.open, found, views, stats)
             if event.sport == "Soccer":
-                for period in ("FT", "1H", "2H"):
+                for period in ("FT", "1H"):
                     _collect_double_chance(event, period, now, flags, self.settings, self.open, found, views, stats)
         return found, views, compared
 
@@ -323,11 +328,8 @@ def _take_best(target: dict[str, Surebet], item: Surebet) -> None:
 
 _DC_PAIRS = (
     ("DC-01", "goldbet", MONEYLINE, HOME, "pinnacle", DOUBLE_CHANCE, X_TWO),
-    ("DC-02", "pinnacle", MONEYLINE, HOME, "goldbet", DOUBLE_CHANCE, X_TWO),
     ("DC-03", "goldbet", MONEYLINE, DRAW, "pinnacle", DOUBLE_CHANCE, ONE_TWO),
-    ("DC-04", "pinnacle", MONEYLINE, DRAW, "goldbet", DOUBLE_CHANCE, ONE_TWO),
     ("DC-05", "goldbet", MONEYLINE, AWAY, "pinnacle", DOUBLE_CHANCE, ONE_X),
-    ("DC-06", "pinnacle", MONEYLINE, AWAY, "goldbet", DOUBLE_CHANCE, ONE_X),
 )
 
 

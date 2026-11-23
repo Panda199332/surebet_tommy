@@ -12,7 +12,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Iterable
 
-from .markets import derivative
+from .markets import derivative, soft_allowed
 from .models import (
     AWAY,
     DOUBLE_CHANCE,
@@ -55,35 +55,21 @@ _MARKET_PERIOD: dict[str, dict[str, tuple[str, str]]] = {
     "Soccer": {
         "ml": (MONEYLINE, "FT"),
         "ml ht": (MONEYLINE, "1H"),
-        "ml 2h": (MONEYLINE, "2H"),
         "totals": (TOTAL, "FT"),
         "totals ht": (TOTAL, "1H"),
-        "totals 2h": (TOTAL, "2H"),
-        "double chance": (DOUBLE_CHANCE, "FT"),
-        "double chance ht": (DOUBLE_CHANCE, "1H"),
-        "double chance 2h": (DOUBLE_CHANCE, "2H"),
         "draw no bet": (DRAW_NO_BET, "FT"),
         "draw no bet ht": (DRAW_NO_BET, "1H"),
-        "draw no bet 2h": (DRAW_NO_BET, "2H"),
         "european handicap": (EUROPEAN_HANDICAP, "FT"),
         "european handicap ht": (EUROPEAN_HANDICAP, "1H"),
-        "european handicap 2h": (EUROPEAN_HANDICAP, "2H"),
     },
     "Basketball": {
-        # Two-way and including overtime, like the Pinnacle match lines.
-        "ml": (MONEYLINE, "FT"),
-        "totals": (TOTAL, "FT"),
         "totals ht": (TOTAL, "1H"),
-        "totals 2h": (TOTAL, "2H"),
         "totals 1q": (TOTAL, "Q1"),
         "totals 2q": (TOTAL, "Q2"),
         "totals 3q": (TOTAL, "Q3"),
-        "totals 4q": (TOTAL, "Q4"),
     },
     "Tennis": {
-        "ml": (MONEYLINE, "FT"),
         "totals (games)": (TOTAL, "FT"),
-        **{f"ml {word} set": (MONEYLINE, period) for word, period in _SET_ORDINALS},
         **{f"totals {word} set": (SET_TOTAL, period) for word, period in _SET_ORDINALS},
     },
 }
@@ -187,7 +173,11 @@ def parse_market_name(name: object, sport: str) -> tuple[str, str] | None:
     text = " ".join(str(name or "").split())
     if derivative(text):
         return None
-    return _MARKET_PERIOD.get(sport, {}).get(text.casefold())
+    parsed = _MARKET_PERIOD.get(sport, {}).get(text.casefold())
+    if parsed is None:
+        return None
+    market, period = parsed
+    return parsed if soft_allowed(sport, market, period) else None
 
 
 def quotes_from_odds_message(

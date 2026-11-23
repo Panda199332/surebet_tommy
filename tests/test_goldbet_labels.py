@@ -159,32 +159,42 @@ class AcceptedNamesTests(unittest.TestCase):
         cases = {
             "Under/Over": ("total", markets.ANY_PERIOD, "match"),
             "Under/Over 1° Tempo": ("total", "1H", "match"),
-            "Under/Over 2° Tempo": ("total", "2H", "match"),
             "1X2": ("money", "FT", "match"),
             "1X2 Primo Tempo": ("money", "1H", "match"),
-            "1X2 Secondo Tempo": ("money", "2H", "match"),
-            "Doppia Chance": ("double", "FT", "match"),
             "Draw No Bet": ("dnb", "FT", "match"),
             "1X2 Handicap": ("european", "FT", "match"),
             "1X2 Hand": ("european", "FT", "match"),
             "1X2 Handicap 1° Tempo": ("european", "1H", "match"),
-            "1X2 Handicap 2° Tempo": ("european", "2H", "match"),
         }
+        refused = [
+            "Under/Over 2° Tempo",
+            "1X2 Secondo Tempo",
+            "Doppia Chance",
+            "1X2 Handicap 2° Tempo",
+        ]
         for name, expected in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(markets.goldbet_label("Soccer", name), expected)
+        for name in refused:
+            with self.subTest(name=name):
+                self.assertIsNone(markets.goldbet_label("Soccer", name))
 
     def test_basketball_names_keep_their_quarter_and_half(self):
         cases = {
             "Under/Over 1° Quarto": ("total", "Q1", "match"),
             "Under/Over 3° Quarto": ("total", "Q3", "match"),
-            "Under/Over 4° Quarto": ("total", "Q4", "match"),
             "Over/Under 1° Tempo": ("total", "1H", "match"),
-            "Over/Under 2° Tempo": ("total", "2H", "match"),
         }
+        refused = [
+            "Under/Over 4° Quarto",
+            "Over/Under 2° Tempo",
+        ]
         for name, expected in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(markets.goldbet_label("Basketball", name), expected)
+        for name in refused:
+            with self.subTest(name=name):
+                self.assertIsNone(markets.goldbet_label("Basketball", name))
 
     def test_tennis_names_keep_their_games_and_sets(self):
         cases = {
@@ -257,13 +267,13 @@ class AcceptedNamesTests(unittest.TestCase):
 
     def test_a_quarter_total_reaches_a_quote_as_a_quarter_total(self):
         items, refused = markets_to_items(
-            {"m": _total("Under/Over 4° Quarto", line="36.5")}, _event("Basketball")
+            {"m": _total("Under/Over 3° Quarto", line="36.5")}, _event("Basketball")
         )
         self.assertEqual(refused, [])
         quotes = parse_goldbet({"ok": True, "items": items}, NOW).quotes
         self.assertEqual(
             {(quote.market, quote.period, quote.side, quote.key.line) for quote in quotes},
-            {(TOTAL, "Q4", "Over", "36.5"), (TOTAL, "Q4", "Under", "36.5")},
+            {(TOTAL, "Q3", "Over", "36.5"), (TOTAL, "Q3", "Under", "36.5")},
         )
 
     def test_the_full_market_list_survives_a_soccer_payload(self):
@@ -295,12 +305,12 @@ class AcceptedNamesTests(unittest.TestCase):
             ),
         }
         items, refused = markets_to_items(container, _event("Soccer"))
-        self.assertEqual(refused, [])
+        self.assertEqual(refused, ["Doppia Chance"])
         found = {
             quote.market for quote in parse_goldbet({"ok": True, "items": items}, NOW).quotes
         }
         self.assertEqual(
-            found, {TOTAL, MONEYLINE, DOUBLE_CHANCE, DRAW_NO_BET, EUROPEAN_HANDICAP}
+            found, {TOTAL, MONEYLINE, DRAW_NO_BET, EUROPEAN_HANDICAP}
         )
 
 
@@ -346,7 +356,10 @@ class ParserPayloadTests(unittest.TestCase):
     def test_the_leo_sample_reports_only_the_name_it_cannot_read(self):
         payload = json.loads((ROOT / "samples" / "goldbet_leo.json").read_text(encoding="utf-8"))
         parsed = parse_leo(payload)
-        self.assertEqual(parsed.unknown_labels, ["Mercato Sconosciuto"])
+        self.assertEqual(
+            parsed.unknown_labels,
+            ["Handicap", "Doppia Chance", "Mercato Sconosciuto"],
+        )
 
 
 if __name__ == "__main__":

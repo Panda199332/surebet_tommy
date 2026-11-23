@@ -115,23 +115,21 @@ class PageFilterTests(unittest.TestCase):
         every = LiveFilter()
         self.assertTrue(keep(surebet(market="Moneyline", line=""), every, NOW))
         self.assertTrue(keep(surebet(market="DrawNoBet", line=""), every, NOW))
-        self.assertTrue(keep(surebet(period="2H"), every, NOW))
+        self.assertFalse(keep(surebet(period="2H"), every, NOW))
         self.assertFalse(keep(surebet(period="Q1"), every, NOW))
         self.assertFalse(keep(surebet(market="Spread", line="-1.5"), every, NOW))
         ball = dict(sport="Basketball", home="Lakers", away="Celtics")
         self.assertTrue(keep(surebet(period="Q1", **ball), every, NOW))
         self.assertTrue(keep(surebet(period="1H", **ball), every, NOW))
-        self.assertTrue(keep(surebet(period="FT", **ball), every, NOW))
-        self.assertTrue(keep(surebet(market="Moneyline", line="", period="FT", **ball), every, NOW))
+        self.assertFalse(keep(surebet(period="FT", **ball), every, NOW))
+        self.assertFalse(keep(surebet(period="Q4", **ball), every, NOW))
+        self.assertFalse(keep(surebet(market="Moneyline", line="", period="FT", **ball), every, NOW))
         self.assertFalse(keep(surebet(period="Set1", **ball), every, NOW))
-        # Full time exists for basketball, but its moneyline runs at full time only.
-        self.assertFalse(keep(surebet(market="Moneyline", line="", period="Q1", **ball), every, NOW))
-        self.assertFalse(keep(surebet(market="Moneyline", line="", period="1H", **ball), every, NOW))
         tennis = dict(sport="Tennis", home="A", away="B")
         self.assertTrue(keep(surebet(period="FT", **tennis), every, NOW))
         self.assertTrue(keep(surebet(market="SetTotal", period="Set2", **tennis), every, NOW))
-        self.assertTrue(keep(surebet(market="Moneyline", line="", **tennis), every, NOW))
-        self.assertTrue(keep(surebet(market="Moneyline", line="", period="Set1", **tennis), every, NOW))
+        self.assertFalse(keep(surebet(market="Moneyline", line="", **tennis), every, NOW))
+        self.assertFalse(keep(surebet(market="Moneyline", line="", period="Set1", **tennis), every, NOW))
         self.assertFalse(keep(surebet(period="1H", **tennis), every, NOW))
         # A match total never sits in a set, a set total never at full time.
         self.assertFalse(keep(surebet(market="Total", period="Set2", **tennis), every, NOW))
@@ -149,15 +147,14 @@ class PageFilterTests(unittest.TestCase):
             "ball_ft_ml": surebet(market="Moneyline", line="", **ball),
         }
         cases = [
-            (LiveFilter(markets=frozenset({"total"}), periods=frozenset({"FT"})), {"soccer_ft_total", "ball_ft_total"}),
+            (LiveFilter(markets=frozenset({"total"}), periods=frozenset({"FT"})), {"soccer_ft_total"}),
             (LiveFilter(markets=frozenset({"total"}), periods=frozenset({"1H", "Q2"})), {"soccer_1h_total", "ball_q2_total"}),
-            (LiveFilter(markets=frozenset({"1x2"})), {"soccer_ft_1x2", "ball_ft_ml"}),
+            (LiveFilter(markets=frozenset({"1x2"})), {"soccer_ft_1x2"}),
             (
                 LiveFilter(markets=frozenset({"1x2"}), sports=frozenset({"Basketball"})),
-                {"ball_ft_ml"},
+                set(),
             ),
             (LiveFilter(markets=frozenset({"double_chance"})), {"soccer_ft_dc"}),
-            (LiveFilter(markets=frozenset({"handicap"})), set()),
         ]
         for spec, wanted in cases:
             with self.subTest(markets=sorted(spec.markets), periods=sorted(spec.periods)):
@@ -174,7 +171,7 @@ class PageFilterTests(unittest.TestCase):
         start = page.index("const MARKET_PERIODS = {")
         block = page[start : page.index("\n};", start)]
         named = {
-            "SOCCER_PERIODS": ["FT", "1H", "2H"],
+            "SOCCER_PERIODS": ["FT", "1H"],
             "SETS": ["Set1", "Set2", "Set3", "Set4", "Set5"],
             "...SETS": ["Set1", "Set2", "Set3", "Set4", "Set5"],
         }
@@ -213,16 +210,16 @@ class PageFilterTests(unittest.TestCase):
         self.assertFalse(keep(surebet(market="SetTotal", period="FT", **tennis), totals, NOW))
 
     def test_group_periods_follow_the_contract(self):
-        self.assertEqual(GROUP_PERIODS["Basketball"]["1x2"], frozenset({"FT"}))
+        self.assertNotIn("1x2", GROUP_PERIODS["Basketball"])
+        self.assertEqual(GROUP_PERIODS["Basketball"]["total"], frozenset({"1H", "Q1", "Q2", "Q3"}))
         self.assertEqual(GROUP_PERIODS["Tennis"]["total"], frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"}))
         self.assertNotIn("cross_market", GROUP_PERIODS["Tennis"])
-        self.assertEqual(GROUP_PERIODS["Soccer"]["cross_market"], frozenset({"FT", "1H", "2H"}))
+        self.assertEqual(GROUP_PERIODS["Soccer"]["cross_market"], frozenset({"FT", "1H"}))
 
-    def test_cross_market_follows_handicap_and_draw_no_bet(self):
+    def test_cross_market_follows_european_handicap_and_draw_no_bet(self):
         item = surebet(market="CrossMarket", line="")
         self.assertTrue(keep(item, LiveFilter(markets=frozenset({"draw_no_bet"})), NOW))
         self.assertTrue(keep(item, LiveFilter(markets=frozenset({"european_handicap"})), NOW))
-        self.assertTrue(keep(item, LiveFilter(markets=frozenset({"handicap"})), NOW))
         self.assertFalse(keep(item, LiveFilter(markets=frozenset({"total", "1x2"})), NOW))
         self.assertFalse(keep(surebet(market="CrossMarket", line="", sport="Tennis"), LiveFilter(), NOW))
 

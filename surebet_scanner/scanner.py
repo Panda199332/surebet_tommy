@@ -10,13 +10,13 @@ from datetime import datetime, timedelta, timezone
 from . import markets
 from .board import QuoteBoard
 from .alias_ai import AliasResolver
-from .config import SOFT_SOURCE_ODDSAPI, Settings
+from .config import PINNACLE_SOURCE_HUB, SOFT_SOURCE_ODDSAPI, Settings
 from .engine import SurebetEngine
 from .ev import annotate
 from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
 from .match import AliasBook, EventMatcher
-from .models import MONEYLINE, OVER, TOTAL, UNDER, CycleResult
+from .models import OVER, TOTAL, UNDER, CycleResult
 from .oddsapi_catalog import OddsApiCatalog
 from .oddsapi_ws import OddsApiWsSource
 from .page_filter import TipGate
@@ -24,7 +24,6 @@ from .pinnacle import PinnacleApi, PinnacleSource
 from .sink import SurebetSink
 
 logger = logging.getLogger("surebet")
-_QUARTER_PERIODS = frozenset({"Q1", "Q2", "Q3", "Q4"})
 # Which sports say where their events went, and how often at most.
 FUNNEL_SPORTS = frozenset({"Basketball"})
 FUNNEL_SECONDS = 10.0
@@ -40,7 +39,6 @@ class Scanner:
         self.resolver = resolver
         self.board = QuoteBoard()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self._quarter_seen: dict[tuple, str] = {}
         self._refused: set[tuple[str, str, str]] = set()
         self._funnel_at: dict[str, object] = {}
         self._health_ok_at: float | None = None
@@ -85,7 +83,6 @@ class Scanner:
         result = self.engine.update(listed, now, specs or None)
         result = annotate(result, listed, now, self.settings.max_leg_age)
         computed = clock()
-        self._log_quarter_moneyline(quotes, matches, result)
         self._log_line_ladder(listed)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
         self._sample_clv(matches, now)
@@ -104,7 +101,9 @@ class Scanner:
         for event in matches:
             usable = []
             for quote in event.quotes:
-                if markets.allowed(quote.sport, quote.market, quote.period):
+                if markets.allowed(quote.sport, quote.market, quote.period) or markets.cross_only(
+                    quote.book, quote.sport, quote.market, quote.period
+                ):
                     usable.append(quote)
                 else:
                     self._note_refused(quote)
@@ -363,49 +362,6 @@ class Scanner:
                 logger.exception("watchdog recover failed %s", book)
             self._book_dead_at[book] = mono
 
-    def _log_quarter_moneyline(self, quotes, matches, result) -> None:
-        """Logs only basketball quarter moneylines from the live board, per stage when the content changes."""
-        current: dict[tuple, str] = {}
-        for quote in quotes:
-            if not _is_quarter_moneyline(quote):
-                continue
-            key = ("parse", quote.book, quote.source_event_id, quote.period, quote.side)
-            current[key] = (
-                f"step={quote.book}-parse #{quote.source_event_id} {quote.home}/{quote.away} "
-                f"{quote.period} {quote.market} {quote.side} {quote.odds} score={quote.score}"
-            )
-        for event in matches:
-            rows = [quote for quote in event.quotes if _is_quarter_moneyline(quote)]
-            if not rows:
-                continue
-            key = ("match", event.id)
-            current[key] = (
-                f"step=match {event.id} {event.home}/{event.away} scores={event.scores} "
-                f"quotes={len(rows)}"
-            )
-            for quote in rows:
-                quote_key = ("match-quote", event.id, quote.book, quote.period, quote.side)
-                current[quote_key] = (
-                    f"step=match #{quote.source_event_id} {quote.book} {quote.home}/{quote.away} "
-                    f"{quote.period} {quote.market} {quote.side} {quote.odds} score={quote.score}"
-                )
-        for row in result.compares:
-            if row.sport != "Basketball" or row.market != MONEYLINE or row.period not in _QUARTER_PERIODS:
-                continue
-            legs = ",".join(f"{leg.book} {leg.side} {leg.odds}" for leg in row.legs)
-            current[("compare", row.id)] = (
-                f"step=compare {row.period} {row.market} profit={row.profit} legs={legs}"
-            )
-        for row in result.opened:
-            if row.sport != "Basketball" or row.market != MONEYLINE or row.period not in _QUARTER_PERIODS:
-                continue
-            current[("open", row.id)] = f"step=open {row.period} {row.market} profit={row.profit}"
-        for key, line in current.items():
-            if self._quarter_seen.get(key) != line:
-                logger.info("%s", line)
-        self._quarter_seen = current
-
-
     def close(self) -> None:
         if self.resolver is not None:
             self.resolver.stop()
@@ -442,10 +398,6 @@ def wanted_goldbet_ids(matches, unmatched=()) -> set[str]:
     return found
 
 
-def _is_quarter_moneyline(quote) -> bool:
-    return quote.sport == "Basketball" and quote.market == MONEYLINE and quote.period in _QUARTER_PERIODS
-
-
 def build(settings: Settings) -> Scanner:
     sources = []
     pinnacle_source = None
@@ -478,7 +430,17 @@ def build(settings: Settings) -> Scanner:
                 )
             )
     if "pinnacle" in settings.books:
-        if settings.pinnacle_key:
+        if settings.pinnacle_source == PINNACLE_SOURCE_HUB:
+            from .market_contract import contract_hash
+            from .pinnacle_client import PinnacleHubSource
+
+            pinnacle_source = PinnacleHubSource(
+                settings.pinnacle_hub_url,
+                contract=contract_hash(),
+                token=settings.pinnacle_hub_token,
+            )
+            sources.append(pinnacle_source)
+        elif settings.pinnacle_key:
             api = PinnacleApi(settings.pinnacle_base, settings.pinnacle_key)
             pinnacle_source = PinnacleSource(
                 api,

@@ -47,7 +47,7 @@ from surebet_scanner.goldbet_live import (
     write_proxy_extension,
 )
 from surebet_scanner import markets as market_table
-from surebet_scanner.models import AWAY, DRAW, HOME, OVER, UNDER
+from surebet_scanner.models import AWAY, DRAW, HOME, OVER, TOTAL, UNDER
 from surebet_scanner.scanner import build
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,13 +78,13 @@ def _handicap_detail():
         "as": 0,
         "mktWbD": {
             "h": {
-                "mn": "Handicap",
+                "mn": "Under/Over 1° Tempo",
                 "ms": {
                     "line": {
-                        "sl": "-1.5",
+                        "sl": "1.5",
                         "asl": [
-                            {"sn": "1", "ov": 1.8, "ms": 1, "sNL": ""},
-                            {"sn": "2", "ov": 2.0, "ms": 1, "sNL": ""},
+                            {"sn": "Over", "ov": 1.8, "ms": 1, "sNL": ""},
+                            {"sn": "Under", "ov": 2.0, "ms": 1, "sNL": ""},
                         ],
                     }
                 },
@@ -134,7 +134,10 @@ class ParserTests(unittest.TestCase):
     def test_leo_keeps_main_lines_and_drops_locked_short_and_unknown(self):
         parsed = parse_leo(_load("goldbet_leo.json"))
         self.assertEqual(parsed.bad_names, ["Solo Nome"])
-        self.assertEqual(parsed.unknown_labels, ["Mercato Sconosciuto"])
+        self.assertEqual(
+            parsed.unknown_labels,
+            ["Handicap", "Doppia Chance", "Mercato Sconosciuto"],
+        )
         self.assertEqual(len(parsed.events), 1)
         event = parsed.events[0]
         self.assertEqual((event.home, event.away, event.score, event.sport), ("Juventus", "Milan", "1-0", "Soccer"))
@@ -147,9 +150,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(over.odds, Decimal("1.950"))
         self.assertEqual(over.key.line, "2.5")
         self.assertFalse(any(quote.side == "Under" for quote in quotes.quotes))
-        spreads = [quote for quote in quotes.quotes if quote.market == "Spread"]
-        self.assertEqual({quote.side for quote in spreads}, {HOME, AWAY})
-        self.assertTrue(all(quote.key.line == "-1.5" for quote in spreads))
+        self.assertFalse(any(quote.market == "Spread" for quote in quotes.quotes))
         self.assertTrue(all(quote.score == "1-0" for quote in quotes.quotes))
         self.assertTrue(all(quote.odds > 1 for quote in quotes.quotes))
 
@@ -159,17 +160,17 @@ class ParserTests(unittest.TestCase):
                 "leo": [
                     {
                         "enm": "Home - Away",
-                        "snm": "basket",
-                        "sid": "2",
+                        "snm": "calcio",
+                        "sid": "1",
                         "eid": "31",
-                        "tdsc": "NBA",
+                        "tdsc": "Serie A",
                         "tid": 99,
                         "hs": 10,
                         "as": 8,
                         "scrbrd": {"t1": "Home Club", "t2": "Away Club", "mS1": 10, "mS2": 8},
                         "mktWbG": {
                             "ml": {
-                                "mn": "Testa A Testa",
+                                "mn": "1X2",
                                 "ms": {
                                     "0": {
                                         "sl": 0,
@@ -194,30 +195,30 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(home.goldbet.mark_type_id, "44")
         self.assertEqual(home.goldbet.sel_name, "1")
         self.assertEqual(home.goldbet.spread_id, "0")
-        self.assertEqual(home.goldbet.mark_name, "Testa A Testa")
+        self.assertEqual(home.goldbet.mark_name, "1X2")
         self.assertEqual(home.goldbet.event_id, "31")
-        self.assertEqual(home.goldbet.discipline_id, "2")
+        self.assertEqual(home.goldbet.discipline_id, "1")
         self.assertEqual(home.goldbet.tournament_id, "99")
         self.assertEqual(home.goldbet.aams_id, "")
         self.assertEqual(home.goldbet.event_name, "Home - Away")
-        self.assertEqual(home.goldbet.sport_name, "basket")
+        self.assertEqual(home.goldbet.sport_name, "calcio")
         self.assertEqual(home.goldbet.first_team, "Home Club")
         self.assertEqual(home.goldbet.second_team, "Away Club")
-        self.assertEqual(home.goldbet.league_name, "NBA")
+        self.assertEqual(home.goldbet.league_name, "Serie A")
         detail = apply_detail(
             event,
             {
                 "eid": "31",
-                "sid": "2",
+                "sid": "1",
                 "aid": "AAMS1",
                 "tid": 99,
                 "enm": "Home - Away",
-                "snm": "basket",
-                "tdsc": "NBA",
+                "snm": "calcio",
+                "tdsc": "Serie A",
                 "scrbrd": {"t1": "Home Club", "t2": "Away Club", "mS1": 12, "mS2": 9},
                 "mktWbD": {
                     "ml": {
-                        "mn": "Testa A Testa",
+                        "mn": "1X2",
                         "ms": {
                             "0": {
                                 "asl": [
@@ -236,7 +237,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(home.goldbet.odds_id, "220")
         self.assertEqual(home.odds, Decimal("1.850"))
 
-    def test_full_time_double_chance_keeps_three_sides(self):
+    def test_goldbet_double_chance_is_not_a_soft_market(self):
         parsed = parse_leo(
             {
                 "leo": [
@@ -274,19 +275,14 @@ class ParserTests(unittest.TestCase):
                 ]
             }
         )
-        # Both teams to score is not on any board, and the allowlist says so out loud
-        # instead of reading the name as a Double Chance.
-        self.assertEqual(parsed.unknown_labels, ["Gol/No Gol"])
-        quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
+        # Goldbet does not quote a double chance: Pinnacle supplies the DC leg of
+        # DC-01/03/05, so these names are refused and reported.
         self.assertEqual(
-            {(quote.market, quote.side, quote.period) for quote in quotes.quotes},
-            {
-                ("DoubleChance", "1X", "FT"),
-                ("DoubleChance", "X2", "FT"),
-                ("DoubleChance", "12", "FT"),
-                ("DoubleChance", "1X", "1H"),
-            },
+            parsed.unknown_labels,
+            ["Doppia Chance", "Doppia Chance 1° Tempo", "Gol/No Gol"],
         )
+        quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
+        self.assertEqual(quotes.quotes, [])
 
     def test_soccer_half_and_team_totals_keep_their_own_keys(self):
         parsed = parse_leo(
@@ -350,8 +346,9 @@ class ParserTests(unittest.TestCase):
         self.assertIn(("1H", "Moneyline", "Draw", ""), found)
         self.assertIn(("1H", "Moneyline", "Away", ""), found)
         self.assertIn(("1H", "Total", "Over", "1.5"), found)
-        self.assertIn(("FT", "HomeTotal", "Over", "0.5"), found)
-        self.assertIn(("1H", "AwayTotal", "Under", "0.5"), found)
+        # Team totals are outside the Goldbet contract.
+        self.assertNotIn(("FT", "HomeTotal", "Over", "0.5"), found)
+        self.assertNotIn(("1H", "AwayTotal", "Under", "0.5"), found)
         # The book sends the full time three way handicap as "1X2 Hand"; the positive
         # line arrives with a plus sign and is kept as a plain number.
         self.assertIn(("FT", "EuropeanHandicap", "Home", "1"), found)
@@ -447,7 +444,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(again.odds, Decimal("1.95"))
         self.assertEqual(again.received_at, NOW)
 
-    def test_tennis_match_winner_is_full_time_moneyline(self):
+    def test_tennis_moneyline_and_handicap_are_not_soft_markets(self):
         parsed = parse_leo(
             {
                 "leo": [
@@ -483,15 +480,7 @@ class ParserTests(unittest.TestCase):
             }
         )
         quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
-        self.assertEqual(
-            {(quote.market, quote.side, quote.period, quote.odds) for quote in quotes.quotes},
-            {
-                ("Moneyline", "Home", "FT", Decimal("1.350")),
-                ("Moneyline", "Away", "FT", Decimal("3.050")),
-                ("Moneyline", "Home", "Set2", Decimal("1.800")),
-                ("Moneyline", "Away", "Set2", Decimal("1.900")),
-            },
-        )
+        self.assertEqual(quotes.quotes, [])
 
     def test_scoreboard_uses_match_points_and_tennis_sets(self):
         soccer = parse_leo(
@@ -558,19 +547,13 @@ class ParserTests(unittest.TestCase):
         self.assertIsNotNone(applied)
         score, items, labels = applied
         self.assertEqual(score, "1-1")
-        self.assertEqual(labels, [])
+        self.assertEqual(labels, ["Handicap Set", "Handicap Giochi", "Vincitore"])
         quotes = parse_goldbet({"ok": True, "items": items}, NOW)
-        games = [quote for quote in quotes.quotes if quote.market == "GameSpread"]
-        sets = [quote for quote in quotes.quotes if quote.market == "SetSpread"]
-        self.assertTrue(games and sets)
-        self.assertTrue(all(quote.key.line == "-1.5" for quote in games + sets))
-        self.assertNotEqual(games[0].key, sets[0].key)
-        self.assertFalse(any(quote.market == "Spread" for quote in quotes.quotes))
+        self.assertFalse(any(quote.market in {"Spread", "GameSpread", "SetSpread", "Moneyline"} for quote in quotes.quotes))
         totals = [quote for quote in quotes.quotes if quote.side == OVER]
         self.assertEqual(len(totals), 1)
         self.assertEqual(totals[0].key.line, "22.5")
-        sets = [quote for quote in quotes.quotes if quote.period == "Set1"]
-        self.assertEqual({quote.side for quote in sets}, {HOME, AWAY})
+        self.assertEqual({quote.side for quote in quotes.quotes}, {OVER, UNDER})
         self.assertTrue(all(quote.score == "1-1" for quote in quotes.quotes))
 
     def test_tennis_total_sets_and_player_games_stay_out_of_the_full_time_total(self):
@@ -679,12 +662,12 @@ class ParserTests(unittest.TestCase):
         )
         quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
         spreads = [quote for quote in quotes.quotes if quote.market == "Spread"]
-        self.assertEqual({(quote.side, quote.key.line) for quote in spreads}, {(HOME, "-0.5"), (AWAY, "-0.5")})
+        self.assertEqual(spreads, [])
         self.assertFalse(any(quote.market in {"GameSpread", "SetSpread"} for quote in quotes.quotes))
         european = [quote for quote in quotes.quotes if quote.market == "EuropeanHandicap"]
         self.assertEqual(
             {(quote.side, quote.key.line) for quote in european},
-            {(HOME, "-1"), (DRAW, "-1"), (AWAY, "-1"), (HOME, "-2"), (DRAW, "-2"), (AWAY, "-2")},
+            {(HOME, "-1"), (DRAW, "-1"), (AWAY, "-1")},
         )
 
     def test_half_and_quarter_follow_description(self):
@@ -701,36 +684,26 @@ class ParserTests(unittest.TestCase):
                         "as": 18,
                         "mktWbG": {
                             "q": {
-                                "mn": "Money Line",
+                                "mn": "Under/Over 1° Quarto",
                                 "ms": {
                                     "a": {
+                                        "sl": 58.5,
                                         "asl": [
-                                            {"sn": "1", "ov": 1.8, "ms": 1, "sNL": "1st Quarter"},
-                                            {"sn": "2", "ov": 2.0, "ms": 1, "sNL": "1st Quarter"},
-                                        ]
+                                            {"sn": "Over", "ov": 1.8, "ms": 1},
+                                            {"sn": "Under", "ov": 2.0, "ms": 1},
+                                        ],
                                     }
                                 },
                             },
                             "h": {
-                                "mn": "DNB 1° Tempo",
+                                "mn": "Under/Over 1° Tempo",
                                 "ms": {
                                     "a": {
+                                        "sl": 115.5,
                                         "asl": [
-                                            {"sn": "1", "ov": 1.8, "ms": 1, "sNL": ""},
-                                            {"sn": "2", "ov": 1.9, "ms": 1, "sNL": ""},
-                                        ]
-                                    }
-                                },
-                            },
-                            "three": {
-                                "mn": "1X2 1° Tempo",
-                                "ms": {
-                                    "a": {
-                                        "asl": [
-                                            {"sn": "1", "ov": 2.2, "ms": 1, "sNL": ""},
-                                            {"sn": "X", "ov": 3.1, "ms": 1, "sNL": ""},
-                                            {"sn": "2", "ov": 2.4, "ms": 1, "sNL": ""},
-                                        ]
+                                            {"sn": "Over", "ov": 1.8, "ms": 1},
+                                            {"sn": "Under", "ov": 1.9, "ms": 1},
+                                        ],
                                     }
                                 },
                             },
@@ -740,16 +713,11 @@ class ParserTests(unittest.TestCase):
             }
         ).events[0]
         quotes = parse_goldbet({"ok": True, "items": event.list_items}, NOW).quotes
-        self.assertEqual({quote.period for quote in quotes if quote.sport == "Basketball"}, {"Q1", "1H"})
-        quarter = [quote for quote in quotes if quote.period == "Q1"]
-        self.assertEqual({quote.market for quote in quarter}, {"Moneyline"})
-        self.assertEqual({quote.side for quote in quarter}, {"Home", "Away"})
-        half = [quote for quote in quotes if quote.period == "1H"]
-        self.assertEqual({quote.side for quote in half}, {"Home", "Away"})
-        self.assertFalse(any(quote.side == "Draw" for quote in quotes))
+        self.assertEqual({(quote.period, quote.market) for quote in quotes}, {("Q1", TOTAL), ("1H", TOTAL)})
+        self.assertEqual({quote.side for quote in quotes}, {OVER, UNDER})
         self.assertTrue(all(quote.score == "20-18" for quote in quotes))
 
-    def test_basketball_dnb_and_team_totals_skip_three_way_lines(self):
+    def test_basketball_dnb_spread_and_team_totals_stay_out(self):
         parsed = parse_leo(
             {
                 "leo": [
@@ -831,17 +799,10 @@ class ParserTests(unittest.TestCase):
         )
         quotes = parse_goldbet({"ok": True, "items": parsed.events[0].list_items}, NOW)
         found = {(quote.period, quote.market, quote.side, quote.key.line) for quote in quotes.quotes}
-        self.assertIn(("FT", "Moneyline", "Home", ""), found)
-        self.assertIn(("2H", "Moneyline", "Away", ""), found)
-        self.assertIn(("1H", "Total", "Over", "115.5"), found)
-        self.assertIn(("2H", "Spread", "Home", "-3.5"), found)
-        self.assertIn(("Q4", "Total", "Under", "36.5"), found)
-        self.assertIn(("Q3", "Spread", "Away", "-2.5"), found)
-        self.assertIn(("FT", "HomeTotal", "Over", "117.5"), found)
-        self.assertIn(("FT", "AwayTotal", "Under", "121.5"), found)
-        self.assertFalse(any(quote.side == "Draw" for quote in quotes.quotes))
-        self.assertFalse(any(quote.market == "HomeTotal" and quote.period == "1H" for quote in quotes.quotes))
-        self.assertFalse(any(quote.period == "Q1" for quote in quotes.quotes))
+        self.assertEqual(
+            found,
+            {("1H", "Total", "Over", "115.5"), ("1H", "Total", "Under", "115.5")},
+        )
 
 
 class SourceTests(unittest.TestCase):
@@ -851,8 +812,7 @@ class SourceTests(unittest.TestCase):
         source.ingest_leo(_load("goldbet_leo.json"))
         source.publish(NOW)
         source.poll(board, NOW)
-        self.assertEqual(len(board.active(NOW, timedelta(seconds=8))), 6)
-        self.assertTrue(any(quote.market == "DoubleChance" and quote.side == "1X" for quote in board.active(NOW, timedelta(seconds=8))))
+        self.assertEqual(len(board.active(NOW, timedelta(seconds=8))), 3)
         self.assertEqual(board._snaps[("goldbet", "Soccer")].last_success, NOW)
 
         source.mark_failed()
@@ -860,7 +820,7 @@ class SourceTests(unittest.TestCase):
         snap = board._snaps[("goldbet", "Soccer")]
         self.assertEqual(snap.status, "failed")
         self.assertEqual(snap.last_success, NOW)
-        self.assertEqual(len(board.active(NOW + timedelta(seconds=1), timedelta(seconds=8))), 6)
+        self.assertEqual(len(board.active(NOW + timedelta(seconds=1), timedelta(seconds=8))), 3)
         self.assertEqual(board.active(NOW + timedelta(seconds=9), timedelta(seconds=8)), [])
 
     def test_a_fresh_overview_miss_keeps_the_book(self):
@@ -880,7 +840,7 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(source._fail_gen, 0)
         source.poll(board, clock["now"])
         self.assertEqual(board._snaps[("goldbet", "Soccer")].status, "ok")
-        self.assertEqual(len(board.active(clock["now"], timedelta(seconds=8))), 6)
+        self.assertEqual(len(board.active(clock["now"], timedelta(seconds=8))), 3)
 
     def test_a_stale_overview_miss_marks_the_book(self):
         clock = {"now": NOW}
@@ -921,25 +881,26 @@ class SourceTests(unittest.TestCase):
                     "hs": 20,
                     "as": 18,
                     "mktWbG": {
-                        "m": {
-                            "mn": "Testa A Testa",
+                        "half": {
+                            "mn": "Under/Over 1° Tempo",
                             "ms": {
-                                "a": {
+                                "115.5": {
+                                    "sl": 115.5,
                                     "asl": [
-                                        {"sn": "1", "ov": 1.8, "ms": 1},
-                                        {"sn": "2", "ov": 2.0, "ms": 1},
-                                    ]
+                                        {"sn": "Over", "ov": 1.9, "ms": 1},
+                                        {"sn": "Under", "ov": 1.9, "ms": 1},
+                                    ],
                                 }
                             },
                         },
-                        "h": {
-                            "mn": "Testa A Testa Handicap",
+                        "q1": {
+                            "mn": "Under/Over 1° Quarto",
                             "ms": {
-                                "line": {
-                                    "sl": "-5.5",
+                                "58.5": {
+                                    "sl": 58.5,
                                     "asl": [
-                                        {"sn": "1", "ov": 1.9, "ms": 1},
-                                        {"sn": "2", "ov": 1.9, "ms": 1},
+                                        {"sn": "Over", "ov": 1.9, "ms": 1},
+                                        {"sn": "Under", "ov": 1.9, "ms": 1},
                                     ],
                                 }
                             },
@@ -994,7 +955,7 @@ class SourceTests(unittest.TestCase):
         source.refresh_missing_spreads(session)
         self.assertEqual(session.detail_jobs, [])
 
-    def test_detail_adds_only_the_missing_spread(self):
+    def test_detail_adds_a_missing_market(self):
         clock = {"now": NOW + timedelta(seconds=2)}
         source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: clock["now"])
         source.ingest_leo(_moneyline_leo())
@@ -1015,18 +976,10 @@ class SourceTests(unittest.TestCase):
         source.poll(board, clock["now"])
         quotes = board.active(clock["now"], timedelta(seconds=8))
         self.assertTrue(any(quote.market == "Moneyline" and quote.odds == Decimal("2.100") for quote in quotes))
-        spreads = [quote for quote in quotes if quote.market == "Spread"]
-        self.assertEqual({quote.side for quote in spreads}, {HOME, AWAY})
-        self.assertTrue(all(quote.key.line == "-1.5" for quote in spreads))
+        half_total = [quote for quote in quotes if quote.period == "1H" and quote.market == TOTAL]
+        self.assertEqual({quote.side for quote in half_total}, {OVER, UNDER})
+        self.assertTrue(all(quote.key.line == "1.5" for quote in half_total))
         self.assertTrue(all(quote.received_at == clock["now"] for quote in quotes))
-        source.refresh_missing_spreads(session)
-        self.assertEqual(session.calls, [[{"sid": "1", "eid": "10"}]])
-        source.ingest_leo(_moneyline_leo())
-        source.refresh_missing_spreads(session)
-        self.assertEqual(session.calls, [[{"sid": "1", "eid": "10"}]])
-        clock["now"] = clock["now"] + DETAIL_REFRESH
-        source.refresh_missing_spreads(session)
-        self.assertEqual(session.calls, [[{"sid": "1", "eid": "10"}], [{"sid": "1", "eid": "10"}]])
 
     def test_tennis_detail_is_requested_when_the_winner_prices_are_missing(self):
         source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)

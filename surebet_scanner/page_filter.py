@@ -18,28 +18,23 @@ from .models import (
     DC_CODES,
     DRAW_NO_BET,
     EUROPEAN_HANDICAP,
-    GAME_SPREAD,
     MONEYLINE,
-    SET_SPREAD,
     SET_TOTAL,
-    SPREAD,
     TOTAL,
     Surebet,
 )
 
 # Whole lines only push on these markets. Soccer EH prices the draw; ML/DNB/DC have no push line.
-_PUSH_LINE_MARKETS = frozenset({TOTAL, SET_TOTAL, SPREAD, SET_SPREAD, GAME_SPREAD})
+_PUSH_LINE_MARKETS = frozenset({TOTAL, SET_TOTAL})
 
 BOOKS = ("goldbet", "pinnacle", "bet365")
 PAGE_SPORTS = ("Soccer", "Basketball", "Tennis")
 PAGE_PERIODS = (
     "FT",
     "1H",
-    "2H",
     "Q1",
     "Q2",
     "Q3",
-    "Q4",
     "Set1",
     "Set2",
     "Set3",
@@ -51,14 +46,13 @@ MARKET_GROUPS = {
     "double_chance": frozenset(DC_CODES),
     "european_handicap": frozenset({EUROPEAN_HANDICAP}),
     "draw_no_bet": frozenset({DRAW_NO_BET}),
-    "handicap": frozenset({SPREAD, SET_SPREAD, GAME_SPREAD}),
     "total": frozenset({TOTAL, SET_TOTAL}),
     "cross_market": frozenset({"CrossMarket"}),
 }
 # What each sport offers on the page. It is read from `markets.ALLOWED`, so the
 # page, the scanner and the parsers can never drift apart: a market outside that
-# table is never shown. A cross market item follows the handicap and draw no bet
-# choices.
+# table is never shown. A cross market item follows the European handicap and
+# draw no bet choices.
 SPORT_MARKETS = {
     sport: frozenset(
         name for name, group in MARKET_GROUPS.items() if group & markets.markets_of(sport)
@@ -66,7 +60,7 @@ SPORT_MARKETS = {
     for sport in PAGE_SPORTS
 }
 SPORT_PERIODS = {sport: markets.periods_of(sport) for sport in PAGE_SPORTS}
-CROSS_LINKS = frozenset({"european_handicap", "draw_no_bet", "handicap"})
+CROSS_LINKS = frozenset({"european_handicap", "draw_no_bet"})
 # The periods each market group really runs in, per sport. A sport that offers a
 # group in one period only (basketball moneyline at full time) never admits it in
 # another, even when that period exists for its other markets.
@@ -86,7 +80,7 @@ for _table in GROUP_PERIODS.values():
     _table["cross_market"] = frozenset().union(*(_table[name] for name in CROSS_LINKS))
     for _name in [name for name, periods in _table.items() if not periods]:
         del _table[_name]
-_LINE_GROUPS = frozenset({"handicap", "total"})
+_LINE_GROUPS = frozenset({"total"})
 _LINE_MARKETS = frozenset().union(*(MARKET_GROUPS[name] for name in _LINE_GROUPS))
 _HUNDRED = Decimal(100)
 

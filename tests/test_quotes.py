@@ -24,13 +24,9 @@ class QuoteTests(unittest.TestCase):
     def test_goldbet_sample_maps_main_lines(self):
         payload = json.loads((ROOT / "samples" / "goldbet_live.json").read_text(encoding="utf-8"))
         parsed = parse_goldbet(payload, NOW)
-        self.assertEqual(parsed.unknown_labels, ["Goal Yes"])
-        self.assertEqual(len(parsed.quotes), 7)
-        spreads = [quote for quote in parsed.quotes if quote.market == SPREAD]
-        self.assertEqual(len(spreads), 2)
-        self.assertEqual(spreads[0].key, spreads[1].key)
-        self.assertEqual({quote.side for quote in spreads}, {HOME, AWAY})
-        self.assertEqual(spreads[0].key.line, "-1.5")
+        self.assertEqual(parsed.unknown_labels, ["Home -1.5", "Away +1.5", "Goal Yes"])
+        self.assertEqual(len(parsed.quotes), 5)
+        self.assertFalse(any(quote.market == SPREAD for quote in parsed.quotes))
         odds = {quote.odds for quote in parsed.quotes}
         self.assertNotIn(Decimal("1.000"), odds)
         self.assertNotIn(Decimal("1"), odds)

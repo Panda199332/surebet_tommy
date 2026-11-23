@@ -27,31 +27,33 @@ from .models import (
     EUROPEAN_HANDICAP,
     MONEYLINE,
     SET_TOTAL,
+    SPREAD,
     TOTAL,
 )
 
-SOCCER_PERIODS = frozenset({"FT", "1H", "2H"})
-BASKETBALL_PERIODS = frozenset({"FT", "1H", "2H", "Q1", "Q2", "Q3", "Q4"})
+SOCCER_PERIODS = frozenset({"FT", "1H"})
+BASKETBALL_PERIODS = frozenset({"1H", "Q1", "Q2", "Q3"})
 SET_ONLY = frozenset({"Set1", "Set2", "Set3", "Set4", "Set5"})
-TENNIS_PERIODS = frozenset({"FT"}) | SET_ONLY
 
 # The periods each market runs in, per sport. Every pair is exact: tennis TOTAL is
 # the games of the match (FT only) and SET_TOTAL the games of one set, so a set
-# total can never meet a match total. Basketball full time includes overtime on
-# both books; its moneyline is two-way, so only full time, where no tie is left.
+# total can never meet a match total. Basketball carries only the first half and
+# the first three quarters, and neither basketball nor tennis carries a moneyline.
 CONTRACT: dict[str, dict[str, frozenset[str]]] = {
     "Soccer": {
-        market: SOCCER_PERIODS
-        for market in (MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET, TOTAL, *DC_CODES)
+        MONEYLINE: SOCCER_PERIODS,
+        DOUBLE_CHANCE: SOCCER_PERIODS,
+        EUROPEAN_HANDICAP: SOCCER_PERIODS,
+        DRAW_NO_BET: SOCCER_PERIODS,
+        TOTAL: SOCCER_PERIODS,
+        **{code: SOCCER_PERIODS for code in DC_CODES},
     },
     "Basketball": {
         TOTAL: BASKETBALL_PERIODS,
-        MONEYLINE: frozenset({"FT"}),
     },
     "Tennis": {
         TOTAL: frozenset({"FT"}),
         SET_TOTAL: SET_ONLY,
-        MONEYLINE: TENNIS_PERIODS,
     },
 }
 
@@ -72,6 +74,33 @@ DENY_LABEL = re.compile(
     r"rigori|penalt|shootout",
     re.IGNORECASE,
 )
+
+# Cross-market pairs that settle on the same home margin. Goldbet's European
+# handicap / DNB may meet Pinnacle's Asian handicap, so a Pinnacle spread quote
+# is allowed through the scanner gate for those periods even though it is never a
+# market of its own.
+CROSS_PERIODS = frozenset({"FT", "1H"})
+CROSS_ONLY_BOOKS = frozenset({("pinnacle", "Soccer", SPREAD)})
+
+# The soft book quotes every board market except the ones only the reference book
+# carries: Pinnacle's double chance is the other leg of DC-01/03/05, and the DC
+# page codes are item labels rather than book markets.
+_SOFT_DENY = frozenset({DOUBLE_CHANCE, *DC_CODES})
+SOFT_ALLOWED: dict[str, frozenset[tuple[str, str]]] = {
+    sport: frozenset((market, period) for market, period in allowed if market not in _SOFT_DENY)
+    for sport, allowed in ALLOWED.items()
+}
+
+
+def cross_only(book: str, sport: str, market: str, period: str) -> bool:
+    """Whether this quote exists only as one leg of a cross-market pair."""
+    return period in CROSS_PERIODS and (book, sport, market) in CROSS_ONLY_BOOKS
+
+
+def soft_allowed(sport: str, market: str, period: str) -> bool:
+    """Whether the soft book (Goldbet) may quote this market and period."""
+    return (market, period) in SOFT_ALLOWED.get(sport, frozenset())
+
 
 
 def allowed(sport: str, market: str, period: str) -> bool:
@@ -102,13 +131,9 @@ ANY_PERIOD = "*"
 GROUP_SET = "group"
 
 _TOTAL = "total"
-_HOME_TOTAL = "home_total"
-_AWAY_TOTAL = "away_total"
 _MONEY = "money"
-_DOUBLE = "double"
 _DNB = "dnb"
 _EUROPEAN = "european"
-_SPREAD = "spread"
 
 # The ordinal marks the book uses for halves and quarters ("1°", "1º", "1ª") read as
 # separators: NFKD would turn "º" into a plain "o" before anything else could.
@@ -138,7 +163,7 @@ def _quarterly(
     kind: str, scope: str, spellings: tuple[str, ...], word: str = "quarto"
 ) -> dict[str, tuple[str, str, str]]:
     table: dict[str, tuple[str, str, str]] = {}
-    for number, period in enumerate(("Q1", "Q2", "Q3", "Q4"), start=1):
+    for number, period in enumerate(("Q1", "Q2", "Q3"), start=1):
         for spelling in spellings:
             table[normalize_label(f"{spelling} {number} {word}")] = (kind, period, scope)
     return table
@@ -153,8 +178,8 @@ def _sets(kind: str, scope: str, spellings: tuple[str, ...]) -> dict[str, tuple[
 
 
 _SOCCER_LABELS = {
-    # Bare Under/Over reads the period from selection labels (else FT). Named
-    # half markets keep an explicit period so a 1° Tempo row cannot become FT.
+    # Bare Under/Over reads the period from selection labels (else FT). A 2nd half
+    # selection is detected and then dropped by `soft_allowed`, never read as FT.
     **_entries(_TOTAL, ANY_PERIOD, SCOPE_MATCH, "Under/Over", "Over/Under", "U/O"),
     **_entries(
         _TOTAL,
@@ -166,22 +191,8 @@ _SOCCER_LABELS = {
         "Under/Over Primo Tempo",
         "U/O 1T",
     ),
-    **_entries(
-        _TOTAL,
-        "2H",
-        SCOPE_MATCH,
-        "Under/Over 2° Tempo",
-        "Over/Under 2° Tempo",
-        "U/O 2° Tempo",
-        "Under/Over Secondo Tempo",
-        "U/O 2T",
-    ),
     **_entries(_MONEY, "FT", SCOPE_MATCH, "1X2", "Esito Finale", "Esito Finale 1X2"),
     **_entries(_MONEY, "1H", SCOPE_MATCH, "1X2 Primo Tempo"),
-    **_entries(_MONEY, "2H", SCOPE_MATCH, "1X2 Secondo Tempo"),
-    **_entries(_DOUBLE, "FT", SCOPE_MATCH, "Doppia Chance"),
-    **_entries(_DOUBLE, "1H", SCOPE_MATCH, "Doppia Chance 1° Tempo", "DC 1° Tempo"),
-    **_entries(_DOUBLE, "2H", SCOPE_MATCH, "Doppia Chance 2° Tempo", "DC 2° Tempo"),
     # Only the full time Draw No Bet is a market of the book. The half and the team
     # spellings ("Vincente A 0 ...") carry Si/No selections, so they cannot answer the
     # home and away sides the contract asks for and are not written down here.
@@ -190,46 +201,16 @@ _SOCCER_LABELS = {
     # it is the long name cut short, and every live payload of the day spelled it so.
     **_entries(_EUROPEAN, "FT", SCOPE_MATCH, "1X2 Handicap", "Handicap 1X2", "1X2 Hand"),
     **_entries(_EUROPEAN, "1H", SCOPE_MATCH, "1X2 Handicap 1° Tempo"),
-    **_entries(_EUROPEAN, "2H", SCOPE_MATCH, "1X2 Handicap 2° Tempo"),
-    **_entries(_SPREAD, ANY_PERIOD, SCOPE_MATCH, "Handicap"),
-    **_entries(_HOME_TOTAL, "FT", SCOPE_MATCH, "Under/Over Casa", "U/O Casa"),
-    **_entries(_HOME_TOTAL, "1H", SCOPE_MATCH, "Under/Over Casa 1° Tempo", "U/O Casa 1°T"),
-    **_entries(_HOME_TOTAL, "2H", SCOPE_MATCH, "Under/Over Casa 2° Tempo", "U/O Casa 2°T"),
-    **_entries(_AWAY_TOTAL, "FT", SCOPE_MATCH, "Under/Over Ospite", "U/O Ospite"),
-    **_entries(
-        _AWAY_TOTAL, "1H", SCOPE_MATCH, "Under/Over Ospite 1° Tempo", "U/O Ospite 1°T"
-    ),
-    **_entries(
-        _AWAY_TOTAL, "2H", SCOPE_MATCH, "Under/Over Ospite 2° Tempo", "U/O Ospite 2°T"
-    ),
 }
 
 _BASKETBALL_LABELS = {
-    **_entries(_TOTAL, "FT", SCOPE_MATCH, "U/O", "Under/Over", "Over/Under"),
     **_entries(_TOTAL, "1H", SCOPE_MATCH, "Under/Over 1° Tempo", "Over/Under 1° Tempo"),
-    **_entries(_TOTAL, "2H", SCOPE_MATCH, "Under/Over 2° Tempo", "Over/Under 2° Tempo"),
     **_quarterly(_TOTAL, SCOPE_MATCH, ("Under/Over", "Over/Under")),
-    **_entries(_MONEY, ANY_PERIOD, SCOPE_MATCH, "Testa A Testa", "Money Line"),
-    **_entries(_MONEY, "1H", SCOPE_MATCH, "Testa A Testa 1° Tempo", "DNB 1° Tempo"),
-    **_entries(_MONEY, "2H", SCOPE_MATCH, "Testa A Testa 2° Tempo", "DNB 2° Tempo"),
-    **_entries(_MONEY, "FT", SCOPE_MATCH, "DNB"),
-    **_quarterly(_MONEY, SCOPE_MATCH, ("Testa A Testa",)),
-    **_entries(_SPREAD, ANY_PERIOD, SCOPE_MATCH, "Testa A Testa Handicap"),
-    **_entries(_SPREAD, "1H", SCOPE_MATCH, "T/T Handicap 1° Tempo"),
-    **_entries(_SPREAD, "2H", SCOPE_MATCH, "T/T Handicap 2° Tempo"),
-    **_quarterly(_SPREAD, SCOPE_MATCH, ("T/T Handicap",)),
-    **_entries(_HOME_TOTAL, "FT", SCOPE_MATCH, "U/O Casa", "Under/Over Casa"),
-    **_entries(_AWAY_TOTAL, "FT", SCOPE_MATCH, "U/O Ospite", "Under/Over Ospite"),
 }
 
 _TENNIS_LABELS = {
     **_entries(_TOTAL, "FT", SCOPE_GAME, "Numero Totale Giochi", "Under/Over Giochi"),
     **_sets(_TOTAL, SCOPE_GAME, ("U/O Giochi Set", "U/O Game Set")),
-    **_entries(_MONEY, "FT", SCOPE_MATCH, "Vincente Incontro (escl. ritiro)"),
-    **_entries(_MONEY, ANY_PERIOD, SCOPE_MATCH, "Vincitore"),
-    **_entries(_MONEY, GROUP_SET, SCOPE_MATCH, "Vincente (escl. ritiro) Set"),
-    **_entries(_SPREAD, ANY_PERIOD, SCOPE_SET, "Handicap Set"),
-    **_entries(_SPREAD, ANY_PERIOD, SCOPE_GAME, "Handicap Giochi"),
 }
 
 # The only names that become an item, per sport. Everything else is refused, and the
