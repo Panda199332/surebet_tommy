@@ -19,6 +19,7 @@ from .match import AliasBook, EventMatcher
 from .models import MONEYLINE, OVER, TOTAL, UNDER, CycleResult
 from .page_filter import TipGate
 from .pinnacle import PinnacleApi, PinnacleSource
+from .price_edge import goldbet_beats_pinnacle
 from .sink import SurebetSink
 
 logger = logging.getLogger("surebet")
@@ -72,7 +73,7 @@ class Scanner:
             mark = getattr(source, "set_wanted_ids", None) or getattr(source, "set_matched_ids", None)
             if mark:
                 mark(wanted)
-        listed = self._allowed_matches(matches)
+        listed = self._price_edge_matches(self._allowed_matches(matches), now)
         specs = getattr(self.sink, "specs", ())
         result = self.engine.update(listed, now, specs or None)
         result = annotate(result, listed, now, self.settings.max_leg_age)
@@ -100,6 +101,20 @@ class Scanner:
                     usable.append(quote)
                 else:
                     self._note_refused(quote)
+            if usable:
+                listed.append(replace(event, quotes=usable))
+        return listed
+
+    def _price_edge_matches(self, matches, now: datetime) -> list:
+        """Drops goldbet prices that do not beat a fresh Pinnacle price on the same selection.
+
+        Matching still used every quote. The engine and the EV attach only see the
+        ones that clear this bar, so a goldbet leg at or below Pinnacle can never
+        open a surebet, middle, double chance or cross-market row.
+        """
+        listed = []
+        for event in matches:
+            usable = goldbet_beats_pinnacle(event.quotes, now, self.settings.max_leg_age)
             if usable:
                 listed.append(replace(event, quotes=usable))
         return listed

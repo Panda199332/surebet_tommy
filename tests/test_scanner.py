@@ -903,7 +903,11 @@ class LoopTests(unittest.TestCase):
             return "ok", [q(side="Over", odds=Decimal("2.10"))]
 
         def pinn(_now):
-            return "ok", [q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.10"))]
+            # Same-side Over must exist so goldbet can prove it beats Pinnacle.
+            return "ok", [
+                q(book="pinnacle", source_event_id="9", side="Over", odds=Decimal("1.90")),
+                q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.10")),
+            ]
 
         scan = scanner_with(gold, pinn, lambda: NOW)
         scan.sink.specs = ()
@@ -923,8 +927,11 @@ class LoopTests(unittest.TestCase):
             ]
 
         def pinn(_now):
-            odds = Decimal("1.80") if phase["n"] == 1 else Decimal("2.10")
-            return "ok", [q(book="pinnacle", source_event_id="9", side="Under", odds=odds)]
+            under = Decimal("1.80") if phase["n"] == 1 else Decimal("2.10")
+            return "ok", [
+                q(book="pinnacle", source_event_id="9", side="Over", odds=Decimal("1.90")),
+                q(book="pinnacle", source_event_id="9", side="Under", odds=under),
+            ]
 
         scan = scanner_with(gold, pinn, lambda: clock["now"])
         with self.assertLogs("surebet", level=logging.INFO) as logs:
@@ -960,7 +967,10 @@ class LoopTests(unittest.TestCase):
         def pinn(_now):
             if phase["stale"]:
                 return "stale", []
-            return "ok", [q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.10"))]
+            return "ok", [
+                q(book="pinnacle", source_event_id="9", side="Over", odds=Decimal("1.90")),
+                q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.10")),
+            ]
 
         scan = scanner_with(gold, pinn, lambda: NOW)
         self.assertEqual(len(scan.run_once().opened), 1)
