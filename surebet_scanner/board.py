@@ -143,6 +143,23 @@ class QuoteBoard:
             snap.status = "ok"
             return protected
 
+    def restamp_book(self, book: str, now: datetime) -> int:
+        """Marks every held quote of a push feed as still offered at `now`.
+
+        Only a feed that pushes every change and every removal may call this, and
+        only while its stream is connected: then a quote it has not touched is
+        still the current price. Returns how many quotes were restamped.
+        """
+        touched = 0
+        with self._lock:
+            for (snap_book, _sport), snap in self._snaps.items():
+                if snap_book != book or snap.excluded:
+                    continue
+                snap.quotes = [replace(quote, received_at=now) for quote in snap.quotes]
+                snap.last_success = now
+                touched += len(snap.quotes)
+        return touched
+
 
     def replace_book(self, book: str, quotes: list[Quote], now: datetime, sports: tuple[str, ...] = SPORTS) -> None:
         grouped: dict[str, list[Quote]] = {sport: [] for sport in sports}
@@ -218,6 +235,14 @@ class QuoteBoard:
                     if now - quote.received_at <= max_age:
                         out.append(quote)
             return out
+
+    def snapshot(self, book: str, sport: str) -> Snap | None:
+        """A copy of one book/sport state, for a hub that publishes it elsewhere."""
+        with self._lock:
+            snap = self._snaps.get((book, sport))
+            if snap is None:
+                return None
+            return replace(snap, quotes=list(snap.quotes))
 
     def diagnose(self, now: datetime, max_age: timedelta, stats) -> None:
         """Counts what active() leaves out and why, and measures how old the kept quotes are."""

@@ -37,6 +37,16 @@ DEFAULT_SCORE_TOLERANCE_BY_SPORT: dict[str, int] = {
     "Tennis": 0,
 }
 
+# Where Pinnacle quotes come from: this process (direct) or one central hub.
+PINNACLE_SOURCE_DIRECT = "direct"
+PINNACLE_SOURCE_HUB = "hub"
+PINNACLE_SOURCES: tuple[str, ...] = (PINNACLE_SOURCE_DIRECT, PINNACLE_SOURCE_HUB)
+DEFAULT_PINNACLE_SOURCE = PINNACLE_SOURCE_DIRECT
+DEFAULT_PINNACLE_HUB_BIND = "127.0.0.1"
+DEFAULT_PINNACLE_HUB_PORT = 8770
+DEFAULT_PINNACLE_HUB_URL = f"ws://{DEFAULT_PINNACLE_HUB_BIND}:{DEFAULT_PINNACLE_HUB_PORT}/feed"
+DEFAULT_PINNACLE_HUB_INTERVAL = 0.1
+
 
 def _flag(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
@@ -157,6 +167,13 @@ class Settings:
     loop_interval: float = 0.05
     pinnacle_base: str = "https://pinnapi.com"
     pinnacle_key: str = ""
+    # direct: this process owns the WebSocket/REST. hub: one central process does.
+    pinnacle_source: str = DEFAULT_PINNACLE_SOURCE
+    pinnacle_hub_url: str = DEFAULT_PINNACLE_HUB_URL
+    pinnacle_hub_bind: str = DEFAULT_PINNACLE_HUB_BIND
+    pinnacle_hub_port: int = DEFAULT_PINNACLE_HUB_PORT
+    pinnacle_hub_interval: float = DEFAULT_PINNACLE_HUB_INTERVAL
+    pinnacle_hub_token: str = ""
     goldbet_path: str = ""
     goldbet_proxy: str = ""
     goldbet_interval: float = 1.0
@@ -223,6 +240,19 @@ class Settings:
         settings = cls(
             pinnacle_key=(os.environ.get("PINNAPI_KEY") or "").strip(),
             pinnacle_base=os.environ.get("PINNAPI_BASE", "https://pinnapi.com"),
+            pinnacle_source=_choice("SUREBET_PINNACLE_SOURCE", DEFAULT_PINNACLE_SOURCE, PINNACLE_SOURCES),
+            pinnacle_hub_url=(os.environ.get("SUREBET_PINNACLE_HUB_URL") or DEFAULT_PINNACLE_HUB_URL).strip(),
+            pinnacle_hub_bind=(os.environ.get("SUREBET_PINNACLE_HUB_BIND") or DEFAULT_PINNACLE_HUB_BIND).strip(),
+            pinnacle_hub_port=int(
+                _number("SUREBET_PINNACLE_HUB_PORT", float(DEFAULT_PINNACLE_HUB_PORT), 1.0, 65535.0)
+            ),
+            pinnacle_hub_interval=_number(
+                "SUREBET_PINNACLE_HUB_INTERVAL",
+                DEFAULT_PINNACLE_HUB_INTERVAL,
+                0.02,
+                5.0,
+            ),
+            pinnacle_hub_token=(os.environ.get("SUREBET_PINNACLE_HUB_TOKEN") or "").strip(),
             goldbet_path=os.environ.get("GOLDBET_SNAPSHOT", ""),
             goldbet_proxy=os.environ.get("SUREBET_GOLDBET_PROXY", "socks5://127.0.0.1:1080"),
             goldbet_fetch=_choice("SUREBET_GOLDBET_FETCH", DEFAULT_GOLDBET_FETCH, GOLDBET_FETCH_MODES),

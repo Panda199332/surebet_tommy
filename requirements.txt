@@ -2,3 +2,6 @@
 # request with 403 even when the cookies are the ones Edge just made.
 curl_cffi>=0.17.0
 
+# Local Pinnacle hub client/server.
+websockets>=12.0
+

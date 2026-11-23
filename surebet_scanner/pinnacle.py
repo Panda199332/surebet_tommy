@@ -71,7 +71,8 @@ logger = logging.getLogger("surebet")
 RAW_LOG_PATH = Path("logs") / "pinnacle.log"
 _raw_lock = threading.Lock()
 _raw_logger: logging.Logger | None = None
-_RAW_QUEUE_MAX = 32
+_RAW_QUEUE_MAX = 1024
+_RAW_DROP_REPORT_SECONDS = 10.0
 _raw_queue: queue.Queue = queue.Queue(maxsize=_RAW_QUEUE_MAX)
 _raw_thread: threading.Thread | None = None
 _raw_thread_lock = threading.Lock()
@@ -373,6 +374,10 @@ def _matchup_quotes(
         return []
     if derivative(f"{home_name} {away_name}"):
         # A derivative event that lost its parenthesis still never becomes a quote.
+        return []
+    if str(event.get("liveMode") or "").casefold() == "danger_zone":
+    # Pinnacle's danger-zone copy is not the bettable line. The live_delay
+    # matchup for the same parent carries the price the site offers.
         return []
     if games:
         home_name = _GAMES_SUFFIX.sub("", home_name).strip()
@@ -889,6 +894,8 @@ def _ensure_raw_thread() -> None:
 
 
 def _raw_worker() -> None:
+    reported = 0
+    reported_at = 0.0
     while True:
         item = _raw_queue.get()
         if item is None:
@@ -901,6 +908,12 @@ def _raw_worker() -> None:
             _raw_file_logger().info(line)
         except Exception:
             logger.warning("pinnacle raw log failed")
+        with _raw_lock:
+            dropped = _raw_dropped
+        if dropped > reported and time.monotonic() - reported_at >= _RAW_DROP_REPORT_SECONDS:
+            logger.warning("pinnacle raw log dropped %s lines (total %s)", dropped - reported, dropped)
+            reported = dropped
+            reported_at = time.monotonic()
 
 
 def _raw_file_logger() -> logging.Logger:
@@ -1011,6 +1024,8 @@ class PinnacleSource:
         self._protected = 0
         self._blocked_until: datetime | None = None
         self._pool: ThreadPoolExecutor | None = None
+        self._backfill_lock = threading.Lock()
+        self._backfill_thread: threading.Thread | None = None
         self._events: dict[str, dict[str, dict]] = {sport: {} for sport in sports}
         self._lock = threading.Lock()
         self._funnel_at: dict[str, datetime] = {}
@@ -1088,7 +1103,15 @@ class PinnacleSource:
             pool.shutdown(wait=False)
 
     def poll(self, board: QuoteBoard, now: datetime) -> None:
-        return
+        """Restamp lines the socket has not repeated.
+
+        A live frame arrives only when a price changes, so a quiet line is still
+        the last price. While the socket is open those lines stay inside the age
+        limit. A closed or stale feed is left to age out.
+        """
+        if self.feed_stale or not self.feed.connected:
+            return
+        board.restamp_book(self.book, now)
 
     def handle(self, message: dict, board: QuoteBoard, now: datetime) -> str:
         with self._lock:
@@ -1116,7 +1139,7 @@ class PinnacleSource:
                 # Exclude locks out merge/live until replace_sport. A cleared stale
                 # flag alone leaves the board dark, so REST must rewrite it now.
                 logger.warning("pinnacle stale cleared, recovering with REST backfill")
-                self.backfill(board, now)
+                self.backfill_later(board)
             return "continue"
         if self.feed_stale:
             return "continue"
@@ -1131,24 +1154,42 @@ class PinnacleSource:
     def backfill(self, board: QuoteBoard, now: datetime) -> None:
         if self.feed_stale:
             return
-        for sport in self.sports:
-            try:
-                self._wait_turn()
-                payload = self.api.markets(SPORT_IDS[sport])
-            except RateLimit:
-                logger.warning("pinnacle 429 %s", sport)
+        started = time.monotonic()
+        for sport, status, events in self._fetch_all(log=True):
+            if status in {"rate", "error"}:
                 board.fail_sport(self.book, sport)
-                continue
-            except (PinnacleError, OSError, TimeoutError):
-                logger.warning("pinnacle request failed %s", sport)
-                board.fail_sport(self.book, sport)
-                continue
-            if payload.get("stale") is True or payload.get("hidden") == "stale":
-                logger.warning("pinnacle stale %s", sport)
+            elif status == "stale":
                 board.exclude_sport(self.book, sport)
-                continue
-            self._store_sport(sport, payload.get("events") or [])
-            self._publish(sport, board, now)
+            else:
+                self._store_sport(sport, events)
+                self._publish(sport, board, now)
+        logger.info("pinnacle backfill took %.1fs", time.monotonic() - started)
+
+    def backfill_later(self, board: QuoteBoard) -> None:
+        """Backfills on its own thread: the socket thread must keep answering pings meanwhile."""
+        with self._backfill_lock:
+            running = self._backfill_thread
+            if running is not None and running.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._backfill_now, args=(board,), name="pinnacle-backfill", daemon=True
+            )
+            self._backfill_thread = thread
+            thread.start()
+
+    def wait_backfill(self, timeout: float = 5.0) -> bool:
+        with self._backfill_lock:
+            thread = self._backfill_thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    def _backfill_now(self, board: QuoteBoard) -> None:
+        try:
+            self.backfill(board, datetime.now(timezone.utc))
+        except Exception:
+            logger.warning("pinnacle backfill failed", exc_info=True)
 
     def refresh(self, board: QuoteBoard, now: datetime) -> None:
         """Re-reads the live markets over REST so quotes that did not change stop aging out.
@@ -1173,16 +1214,16 @@ class PinnacleSource:
         if limited:
             self._blocked_until = now + timedelta(seconds=min(self.refresh_interval * 10, 60.0))
 
-    def _fetch_all(self) -> list[tuple[str, str, list]]:
+    def _fetch_all(self, log: bool = False) -> list[tuple[str, str, list]]:
         """Reads every sport at once, so one slow request does not delay the others."""
         sports = list(self.sports)
         if len(sports) == 1:
-            return [(sports[0], *self._fetch(sports[0]))]
+            return [(sports[0], *self._fetch(sports[0], log))]
         if self._pool is None:
             self._pool = ThreadPoolExecutor(
                 max_workers=len(sports), thread_name_prefix="pinnacle-rest"
             )
-        results = list(self._pool.map(self._fetch, sports))
+        results = list(self._pool.map(lambda sport: self._fetch(sport, log), sports))
         return [(sport, *result) for sport, result in zip(sports, results)]
 
     def _wait_turn(self) -> None:
@@ -1198,18 +1239,20 @@ class PinnacleSource:
                 now = time.monotonic()
             self._next_request_at = max(now, self._next_request_at) + interval
 
-    def _fetch(self, sport: str) -> tuple[str, list]:
+    def _fetch(self, sport: str, log: bool = False) -> tuple[str, list]:
+        """One sport over REST; `log` marks a backfill, whose body goes to the raw log."""
+        via = "backfill" if log else "refresh"
         try:
             self._wait_turn()
-            payload = self.api.markets(SPORT_IDS[sport], log=False)
+            payload = self.api.markets(SPORT_IDS[sport], log=log)
         except RateLimit:
-            logger.warning("pinnacle 429 refresh %s", sport)
+            logger.warning("pinnacle 429 %s %s", via, sport)
             return "rate", []
         except (PinnacleError, OSError, TimeoutError):
-            logger.warning("pinnacle refresh failed %s", sport)
+            logger.warning("pinnacle %s failed %s", via, sport)
             return "error", []
         if payload.get("stale") is True or payload.get("hidden") == "stale":
-            logger.warning("pinnacle stale refresh %s", sport)
+            logger.warning("pinnacle stale %s %s", via, sport)
             return "stale", []
         events = payload.get("events") or []
         if not isinstance(events, list):
@@ -1361,6 +1404,12 @@ class LiveFeed:
             )
             self._refresh.start()
 
+    @property
+    def connected(self) -> bool:
+        """True while a feed socket is open. Silence on it is an unchanged price."""
+        with self._conn_lock:
+            return self._conn is not None
+
     def kick(self) -> None:
         """Closes the open socket so the reader exits and reconnects with a backfill."""
         with self._conn_lock:
@@ -1398,17 +1447,24 @@ class LiveFeed:
         delay = 1.0
         attempt = 0
         while not self._stop.is_set() and self.reconnect:
+            opened = time.monotonic()
             try:
                 self._read(reconnect=attempt > 0)
                 delay = 1.0
-            except Exception:
+                why = "closed"
+            except Exception as exc:
                 if not self.reconnect or self._stop.is_set():
                     break
-                logger.warning("pinnacle WebSocket reconnect")
+                why = f"{type(exc).__name__}: {exc}"
             else:
                 if not self.reconnect or self._stop.is_set():
                     break
-                logger.warning("pinnacle WebSocket reconnect")
+            logger.warning(
+                "pinnacle WebSocket reconnect #%s after %.1fs (%s)",
+                attempt + 1,
+                time.monotonic() - opened,
+                why,
+            )
             if self._stop.wait(delay):
                 break
             delay = min(delay * 2, 30)
@@ -1432,7 +1488,7 @@ class LiveFeed:
                 ",".join(sport for sport, sid in SPORT_IDS.items() if sid in (message.get("sport_ids") or [])),
             )
             if reconnect:
-                self.source.backfill(self._board, datetime.now(timezone.utc))
+                self.source.backfill_later(self._board)
             while not self._stop.is_set() and self.reconnect:
                 text = _recv_text(conn)
                 if text is None:
@@ -1574,6 +1630,9 @@ def _recv_text(conn: _FeedConn) -> str | None:
             return None
         opcode, payload = frame
         if opcode == 8:
+            code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else None
+            reason = payload[2:].decode("utf-8", "replace")
+            logger.warning("pinnacle WebSocket closed by server code=%s reason=%r", code, reason)
             return None
         if opcode == 9:
             _send_control(conn, 0x8A, payload)
@@ -1636,6 +1695,7 @@ def _take(conn: _FeedConn, count: int) -> bytes | None:
                 return None
             continue
         if not chunk:
+            logger.warning("pinnacle WebSocket connection ended without a close frame")
             return None
         conn.buf += chunk
     out = conn.buf[:count]

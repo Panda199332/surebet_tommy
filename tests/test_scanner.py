@@ -1121,7 +1121,7 @@ class RawLogTests(unittest.TestCase):
             started = time.monotonic()
             pinnacle_mod.log_raw("ws", {"n": 1})
             self.assertLess(time.monotonic() - started, 0.2)
-            for number in range(40):
+            for number in range(pinnacle_mod._RAW_QUEUE_MAX + 8):
                 pinnacle_mod.log_raw("ws", {"n": number})
             self.assertGreater(pinnacle_mod._raw_dropped, 0)
         finally:

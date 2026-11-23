@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import markets
 from .board import QuoteBoard
-from .config import Settings
+from .config import PINNACLE_SOURCE_HUB, Settings
 from .engine import SurebetEngine
 from .ev import annotate
 from .goldbet import GoldbetFileSource
@@ -454,7 +454,17 @@ def build(settings: Settings) -> Scanner:
                 )
             )
     if "pinnacle" in settings.books:
-        if settings.pinnacle_key:
+        if settings.pinnacle_source == PINNACLE_SOURCE_HUB:
+            from .market_contract import contract_hash
+            from .pinnacle_client import PinnacleHubSource
+
+            pinnacle_source = PinnacleHubSource(
+                settings.pinnacle_hub_url,
+                contract=contract_hash(),
+                token=settings.pinnacle_hub_token,
+            )
+            sources.append(pinnacle_source)
+        elif settings.pinnacle_key:
             api = PinnacleApi(settings.pinnacle_base, settings.pinnacle_key)
             pinnacle_source = PinnacleSource(
                 api,
