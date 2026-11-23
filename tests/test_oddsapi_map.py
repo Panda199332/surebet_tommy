@@ -16,6 +16,7 @@ from surebet_scanner.models import (
     HOME,
     MONEYLINE,
     OVER,
+    Quote,
     SET_TOTAL,
     TOTAL,
     UNDER,
@@ -26,6 +27,7 @@ from surebet_scanner.oddsapi_map import (
     market_names,
     parse_market_name,
     quotes_from_odds_message,
+    restamp_scores,
     score_text,
     sport_from_payload,
 )
@@ -43,6 +45,28 @@ class OddsApiMapTests(unittest.TestCase):
     def test_score_text(self):
         self.assertEqual(score_text({"home": 2, "away": 1}), "2-1")
         self.assertEqual(score_text({}), "")
+
+    def test_restamp_scores_keeps_odds_age(self):
+        quote = Quote(
+            book="goldbet",
+            sport="Tennis",
+            source_event_id="1",
+            league="",
+            home="A",
+            away="B",
+            period="FT",
+            market=TOTAL,
+            line=Decimal("22.5"),
+            side=OVER,
+            odds=Decimal("1.90"),
+            score="0-0",
+            received_at=NOW,
+        )
+        stamped = restamp_scores([quote], "1-0")
+        self.assertEqual(len(stamped), 1)
+        self.assertEqual(stamped[0].score, "1-0")
+        self.assertEqual(stamped[0].odds, quote.odds)
+        self.assertEqual(stamped[0].received_at, NOW)
 
     def test_event_meta_from_rest_row(self):
         meta = event_meta_from_row(

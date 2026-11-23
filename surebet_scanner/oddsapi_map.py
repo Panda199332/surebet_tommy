@@ -231,10 +231,15 @@ def quotes_from_odds_message(
     return OddsApiParse(tuple(quotes), event_id, bookie, tuple(dict.fromkeys(unknown)))
 
 
-def restamp_scores(quotes: Iterable[Quote], score: str, received_at: datetime) -> list[Quote]:
-    """Same quotes with a new score stamp (score channel)."""
+def restamp_scores(quotes: Iterable[Quote], score: str) -> list[Quote]:
+    """Same quotes with a new score. Odds age stays on the last odds frame.
+
+    The scores channel is best-effort and separate from odds (no seq, not
+    replayed). Refreshing ``received_at`` here made tip gates treat stale soft
+    prices as fresh on every point, especially in tennis.
+    """
     text = (score or "").strip()
-    return [replace(quote, score=text or quote.score, received_at=received_at) for quote in quotes]
+    return [replace(quote, score=text or quote.score) for quote in quotes]
 
 
 def _quotes_from_line(

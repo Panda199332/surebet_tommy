@@ -108,6 +108,20 @@ class OddsApiWsTests(unittest.TestCase):
         source.poll(board, later)
         self.assertEqual(board.active(later, timedelta(seconds=10)), [])
 
+    def test_a_score_frame_does_not_refresh_odds_age(self):
+        source, board = self._held()
+        later = NOW + timedelta(seconds=25)
+        source.handle(
+            {"type": "score", "id": "1", "scores": {"home": 42, "away": 38}},
+            board,
+            later,
+        )
+        held = board.active(later, KEEP)
+        self.assertEqual(len(held), 2)
+        self.assertTrue(all(quote.score == "42-38" for quote in held))
+        self.assertTrue(all(quote.received_at == NOW for quote in held))
+        self.assertEqual(board.active(later, timedelta(seconds=10)), [])
+
     def test_restamp_touches_only_the_push_book(self):
         _, board = self._held()
         other = board.active(NOW, KEEP)[0]

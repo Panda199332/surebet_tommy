@@ -482,7 +482,7 @@ class OddsApiWsSource:
             SOFT_BOOK,
             updated.sport,
             {event_id},
-            restamp_scores(quotes, updated.score, now),
+            restamp_scores(quotes, updated.score),
             now,
         )
 
