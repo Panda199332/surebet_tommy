@@ -222,6 +222,7 @@ class PageFilterTests(unittest.TestCase):
         item = surebet(market="CrossMarket", line="")
         self.assertTrue(keep(item, LiveFilter(markets=frozenset({"draw_no_bet"})), NOW))
         self.assertTrue(keep(item, LiveFilter(markets=frozenset({"european_handicap"})), NOW))
+        self.assertTrue(keep(item, LiveFilter(markets=frozenset({"handicap"})), NOW))
         self.assertFalse(keep(item, LiveFilter(markets=frozenset({"total", "1x2"})), NOW))
         self.assertFalse(keep(surebet(market="CrossMarket", line="", sport="Tennis"), LiveFilter(), NOW))
 

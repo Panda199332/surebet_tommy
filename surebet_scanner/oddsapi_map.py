@@ -18,6 +18,7 @@ from .models import (
     DOUBLE_CHANCE,
     DRAW,
     DRAW_NO_BET,
+    EUROPEAN_HANDICAP,
     GoldbetPick,
     HOME,
     LINE_QUANT,
@@ -47,8 +48,8 @@ SPORT_BY_TOKEN = {
 # is not written here is refused whatever it looks like, so "Corners Totals",
 # "Bookings Totals", "Totals (Aces)" or "Totals Regulation" never pass as Totals.
 # The same name means different things per sport (tennis "Totals" counts sets,
-# "Totals (Games)" counts games), so each sport has its own table. Spreads and the
-# European handicap stay out until their hdp sign is checked against Pinnacle.
+# "Totals (Games)" counts games), so each sport has its own table. Asian Spreads
+# stay out: only the three-way European handicap (home key = hdp) is mapped.
 _SET_ORDINALS = (("1st", "Set1"), ("2nd", "Set2"), ("3rd", "Set3"), ("4th", "Set4"), ("5th", "Set5"))
 _MARKET_PERIOD: dict[str, dict[str, tuple[str, str]]] = {
     "Soccer": {
@@ -64,6 +65,9 @@ _MARKET_PERIOD: dict[str, dict[str, tuple[str, str]]] = {
         "draw no bet": (DRAW_NO_BET, "FT"),
         "draw no bet ht": (DRAW_NO_BET, "1H"),
         "draw no bet 2h": (DRAW_NO_BET, "2H"),
+        "european handicap": (EUROPEAN_HANDICAP, "FT"),
+        "european handicap ht": (EUROPEAN_HANDICAP, "1H"),
+        "european handicap 2h": (EUROPEAN_HANDICAP, "2H"),
     },
     "Basketball": {
         # Two-way and including overtime, like the Pinnacle match lines.
@@ -278,6 +282,11 @@ def _quotes_from_line(
             sides = (sides[0], sides[2])
     elif market == DRAW_NO_BET:
         sides = ((HOME, row.get("home")), (AWAY, row.get("away")))
+    elif market == EUROPEAN_HANDICAP:
+        # Three-way only. The home key is hdp, matching Pinnacle's European home line.
+        if line is None or _odds(row.get("draw")) is None:
+            return out
+        sides = ((HOME, row.get("home")), (DRAW, row.get("draw")), (AWAY, row.get("away")))
     else:
         return out
     if market in {MONEYLINE, DOUBLE_CHANCE, DRAW_NO_BET}:

@@ -173,27 +173,25 @@ label.off { opacity: .4; }
     </fieldset>
     <fieldset>
       <legend>Periods</legend>
-      <label><input type="checkbox" data-period="FT" checked> FT</label>
-      <label><input type="checkbox" data-period="1H" checked> 1H</label>
-      <label><input type="checkbox" data-period="2H" checked> 2H</label>
-      <label><input type="checkbox" data-period="Q1" checked> Q1</label>
-      <label><input type="checkbox" data-period="Q2" checked> Q2</label>
-      <label><input type="checkbox" data-period="Q3" checked> Q3</label>
-      <label><input type="checkbox" data-period="Q4" checked> Q4</label>
-      <label><input type="checkbox" data-period="Set1" checked> Set1</label>
-      <label><input type="checkbox" data-period="Set2" checked> Set2</label>
-      <label><input type="checkbox" data-period="Set3" checked> Set3</label>
-      <label><input type="checkbox" data-period="Set4" checked> Set4</label>
-      <label><input type="checkbox" data-period="Set5" checked> Set5</label>
+      <label><input type="checkbox" data-period="FT" checked> Match</label>
+      <label><input type="checkbox" data-period="1H" checked> 1st Half</label>
+      <label><input type="checkbox" data-period="2H" checked> 2nd Half</label>
+      <label><input type="checkbox" data-period="Q1" checked> 1st Quarter</label>
+      <label><input type="checkbox" data-period="Q2" checked> 2nd Quarter</label>
+      <label><input type="checkbox" data-period="Q3" checked> 3rd Quarter</label>
+      <label><input type="checkbox" data-period="Q4" checked> 4th Quarter</label>
+      <label><input type="checkbox" data-period="Set1" checked> 1st Set</label>
+      <label><input type="checkbox" data-period="Set2" checked> 2nd Set</label>
+      <label><input type="checkbox" data-period="Set3" checked> 3rd Set</label>
+      <label><input type="checkbox" data-period="Set4" checked> 4th Set</label>
+      <label><input type="checkbox" data-period="Set5" checked> 5th Set</label>
     </fieldset>
     <fieldset>
       <legend>Markets</legend>
-      <label><input type="checkbox" data-market="1x2" checked> 1X2 / Moneyline</label>
-      <label><input type="checkbox" data-market="double_chance" checked> Double Chance</label>
-      <label><input type="checkbox" data-market="european_handicap" checked> European Handicap</label>
-      <label><input type="checkbox" data-market="draw_no_bet" checked> Draw no bet</label>
-      <label><input type="checkbox" data-market="handicap" checked> Handicap</label>
-      <label><input type="checkbox" data-market="total" checked> Total</label>
+      <label><input type="checkbox" data-market="1x2" checked> 1-X-2</label>
+      <label><input type="checkbox" data-market="european_handicap" checked> Handicap</label>
+      <label><input type="checkbox" data-market="draw_no_bet" checked> Draw No Bet</label>
+      <label><input type="checkbox" data-market="total" checked> Under/Over</label>
     </fieldset>
     <fieldset>
       <legend>Lines</legend>
@@ -261,7 +259,7 @@ const GROUP_PERIODS = Object.fromEntries(
       const group = groupOf(market);
       if (group) groups[group] = [...new Set([...(groups[group] || []), ...periods])];
     }
-    const cross = [...new Set(["european_handicap", "draw_no_bet"].flatMap(name => groups[name] || []))];
+    const cross = [...new Set(["european_handicap", "draw_no_bet", "handicap"].flatMap(name => groups[name] || []))];
     if (cross.length) groups.cross_market = cross;
     return [sport, groups];
   })
@@ -272,7 +270,7 @@ const SPORT_MARKETS = Object.fromEntries(
 const SPORT_PERIODS = Object.fromEntries(
   Object.entries(GROUP_PERIODS).map(([sport, groups]) => [sport, [...new Set(Object.values(groups).flat())]])
 );
-const CROSS_LINKS = ["european_handicap", "draw_no_bet"];
+const CROSS_LINKS = ["european_handicap", "draw_no_bet", "handicap"];
 const form = document.getElementById("filters");
 const list = document.getElementById("list");
 const status = document.getElementById("status");

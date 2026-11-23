@@ -343,22 +343,24 @@ def collect_handicap_middles(event, now, flags, settings, opened, found, views, 
 
 
 
-# --- Cross-market: Soccer 1X2, double chance and European handicap -----------
+# --- Cross-market: Soccer 1X2, double chance, European handicap, Asian spread ---
 #
 # Two legs from different markets settle on the same home margin (home goals
 # minus away goals) of one period. Every rule below is authored here, never read
 # from a feed. A European handicap leg with home key h wins Home when
 # margin + h > 0, Draw when it is 0 and Away when it is below 0. The away leg
-# shows the opposite sign of the key. Draw no bet refunds on a draw, and that
-# push is the strict rule: a leg refunded on a draw only counts when the
-# other leg wins there, and DNB_VERIFIED can gate opening. 1X2 with double chance is the DC-01..06
-# path in the engine, so that pair is skipped here.
+# shows the opposite sign of the key. Draw no bet refunds on a draw. An Asian
+# spread (home key L) wins Home when margin > -L and Away when margin < L, and
+# refunds when the margin lands on the threshold. Goldbet European handicap /
+# DNB may pair with Pinnacle Asian; DNB only with Asian 0. 1X2 with double
+# chance is the DC-01..06 path in the engine, so that pair is skipped here.
 CROSS_MARKET = "CrossMarket"
 _CROSS_PERIODS = frozenset({"FT", "1H", "2H"})
-_CROSS_MARKETS = frozenset({MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET})
+_CROSS_MARKETS = frozenset({MONEYLINE, DOUBLE_CHANCE, EUROPEAN_HANDICAP, DRAW_NO_BET, SPREAD})
 # Both books refund a draw no bet stake on a draw (confirmed by the user; the feeds
 # carry no settlement data). Set False to compare DNB pairs without opening them.
 DNB_VERIFIED = True
+_ZERO = Decimal(0)
 
 
 def _cross_wins(quote: Quote, margin: int) -> bool | None:
@@ -393,17 +395,30 @@ def _cross_wins(quote: Quote, margin: int) -> bool | None:
             return shifted == 0
         if side == AWAY:
             return shifted < 0
+    elif quote.market == SPREAD and quote.line is not None:
+        if not _is_single_line(quote.line) or side not in {HOME, AWAY}:
+            return None
+        if side == HOME:
+            return margin > -quote.line
+        return margin < quote.line
     return None
 
 
 def _cross_refund(quote: Quote, margin: int) -> bool:
-    """Draw no bet returns the stake on a draw."""
-    return quote.market == DRAW_NO_BET and margin == 0
+    """Draw no bet refunds on a draw; Asian whole/half lines refund on the push."""
+    if quote.market == DRAW_NO_BET:
+        return margin == 0
+    if quote.market == SPREAD and quote.line is not None and _is_single_line(quote.line):
+        if quote.side == HOME:
+            return margin == -quote.line
+        if quote.side == AWAY:
+            return margin == quote.line
+    return False
 
 
 def _cross_token(quote: Quote) -> str:
     """The line the leg is bet on: the key for home and draw, the opposite for away."""
-    if quote.market != EUROPEAN_HANDICAP or quote.line is None:
+    if quote.market not in {EUROPEAN_HANDICAP, SPREAD} or quote.line is None:
         return ""
     return line_token(_away_line(quote.line) if quote.side == AWAY else quote.line)
 
@@ -466,13 +481,11 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
             stats.count("scan", "settlement_unknown", event.sport, period, CROSS_MARKET, event.id)
             return
         refunds = tuple(_cross_refund(quote, margin) for quote in chosen)
-        if all(refunds):
-            stats.count("scan", "both_refunded", event.sport, period, CROSS_MARKET, event.id)
-            return
         if not any(wins) and not any(refunds):
             # A margin where both legs lose is not a surebet.
             stats.count("scan", "margin_both_lose", event.sport, period, CROSS_MARKET, event.id)
             return
+        # Both legs refunding (DNB draw + Asian push at 0) returns the stakes: net 0.
         paid = Decimal(0)
         for stake, quote, hit, refund in zip(stakes, chosen, wins, refunds):
             if hit:
@@ -485,7 +498,16 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
             both_margins.append(margin)
         if any(refunds):
             pushed = True
-    profit = min(nets)
+    worst = min(nets)
+    # DNB + Asian 0 breaks even when both refund on a draw; the tip profit is the
+    # lowest winning margin, not the zero push.
+    gains = [net for net in nets if net > 0]
+    if worst < 0 or not gains:
+        profit = worst
+    elif worst == 0:
+        profit = min(gains)
+    else:
+        profit = worst
     middle = max(both) if both else Decimal(0)
     size = Decimal(len(both))
     structure = "win+push" if pushed else ("win+win" if both else "win+lose")
@@ -495,7 +517,7 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
     item = _cross_surebet(event, identity, period, line, legs, profit, now, flags, middle, size, structure)
     views.append(item)
     reason = None
-    if profit <= 0:
+    if worst < 0 or not gains:
         reason = "not_profitable"
     elif profit < settings.min_profit:
         reason = "below_min_profit"
@@ -544,7 +566,7 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
         structure=structure,
         settlement=settlement,
     )
-    if profit <= 0:
+    if worst < 0 or not gains:
         stats.count("scan", "not_profitable", event.sport, period, CROSS_MARKET, identity)
         return
     if profit < settings.min_profit:
@@ -558,6 +580,35 @@ def _cross_view(event, period, chosen, now, flags, settings, opened, found, view
     found[identity] = _cross_surebet(
         event, identity, period, line, legs, profit, detected, flags, middle, size, structure
     )
+
+
+def _cross_pair_allowed(left: tuple, right: tuple, left_quotes: list[Quote], right_quotes: list[Quote]) -> bool:
+    """Whether these two keys may be compared.
+
+    Goldbet European handicap / DNB may meet Pinnacle Asian. DNB only meets Asian 0
+    on the opposite side. Other cross pairs keep the previous free book matching.
+    """
+    markets = {left[1], right[1]}
+    if markets == {MONEYLINE, DOUBLE_CHANCE}:
+        return False
+    if SPREAD not in markets:
+        return True
+    if left[1] == SPREAD:
+        spread_key, other_key, spread_quotes, other_quotes = left, right, left_quotes, right_quotes
+    else:
+        spread_key, other_key, spread_quotes, other_quotes = right, left, right_quotes, left_quotes
+    if other_key[1] not in {EUROPEAN_HANDICAP, DRAW_NO_BET}:
+        return False
+    if any(quote.book != "pinnacle" for quote in spread_quotes):
+        return False
+    if any(quote.book != "goldbet" for quote in other_quotes):
+        return False
+    if other_key[1] == DRAW_NO_BET:
+        if spread_key[3] != _ZERO:
+            return False
+        if other_key[2] == spread_key[2]:
+            return False
+    return True
 
 
 def collect_cross_market(event, now, flags, settings, opened, found, views, stats=NULL_STATS) -> None:
@@ -583,7 +634,7 @@ def collect_cross_market(event, now, flags, settings, opened, found, views, stat
         for right in keys[index + 1 :]:
             if left[0] != right[0] or left[1] == right[1]:
                 continue
-            if {left[1], right[1]} == {MONEYLINE, DOUBLE_CHANCE}:
+            if not _cross_pair_allowed(left, right, groups[left], groups[right]):
                 continue
             chosen = _best_handicap(groups[left], groups[right])
             if chosen is None:

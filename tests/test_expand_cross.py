@@ -183,6 +183,65 @@ class CrossMarketTests(unittest.TestCase):
         self.assertFalse(keep(item, LiveFilter(markets=frozenset({"total"})), NOW))
         self.assertTrue(keep(item, LiveFilter(hide_integer=True, hide_quarter=True), NOW))
 
+def asian_away(line="0", odds="2.5"):
+    return q(book="pinnacle", market=SPREAD, line=D(line), side=AWAY, odds=D(odds))
+
+
+def asian_home(line="0", odds="2.5"):
+    return q(book="pinnacle", market=SPREAD, line=D(line), side=HOME, odds=D(odds))
+
+
+class EuropeanHandicapAsianTests(unittest.TestCase):
+    def test_goldbet_european_home_plus_one_with_pinnacle_asian_away_zero(self):
+        # EH Home +1 wins at margin >= 0. Asian Away 0 wins at margin < 0 and pushes at 0.
+        # Stakes 0.5 / 0.5, payout 1.25, profit 0.25. Draw is win+push.
+        items = cross(run([home_eh("1"), asian_away("0")]))
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item.profit, D("0.25"))
+        self.assertEqual(item.structure, "win+push")
+        by_book = {leg.book: leg for leg in item.legs}
+        self.assertEqual(by_book["goldbet"].market, EUROPEAN_HANDICAP)
+        self.assertEqual(by_book["pinnacle"].market, SPREAD)
+        self.assertEqual(by_book["pinnacle"].line, "0")
+
+    def test_goldbet_asian_with_pinnacle_european_is_refused(self):
+        # Direction is fixed: Goldbet EH / DNB against Pinnacle Asian only.
+        gold_asian = q(book="goldbet", market=SPREAD, line=D("0"), side=AWAY, odds=D("2.5"))
+        pin_eh = home_eh("1", book="pinnacle")
+        self.assertEqual(cross(run([gold_asian, pin_eh])), [])
+
+
+class DrawNoBetAsianTests(unittest.TestCase):
+    def test_goldbet_dnb_home_with_pinnacle_asian_away_zero(self):
+        # Home win: DNB pays. Draw: both refund. Away: Asian pays. Stakes 0.5 / 0.5.
+        dnb = q(book="goldbet", market=DRAW_NO_BET, side=HOME, odds=D("2.5"))
+        items = cross(run([dnb, asian_away("0")]))
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item.profit, D("0.25"))
+        self.assertEqual(item.structure, "win+push")
+        by_book = {leg.book: leg for leg in item.legs}
+        self.assertEqual(by_book["goldbet"].market, DRAW_NO_BET)
+        self.assertEqual(by_book["pinnacle"].market, SPREAD)
+        self.assertEqual(by_book["pinnacle"].side, AWAY)
+        self.assertEqual(by_book["pinnacle"].line, "0")
+
+    def test_dnb_away_with_asian_home_zero(self):
+        dnb = q(book="goldbet", market=DRAW_NO_BET, side=AWAY, odds=D("2.5"))
+        items = cross(run([dnb, asian_home("0")]))
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].profit, D("0.25"))
+
+    def test_dnb_with_non_zero_asian_stays_out(self):
+        dnb = q(book="goldbet", market=DRAW_NO_BET, side=HOME, odds=D("2.5"))
+        self.assertEqual(cross(run([dnb, asian_away("0.5")])), [])
+
+    def test_same_side_dnb_and_asian_zero_is_not_a_surebet(self):
+        dnb = q(book="goldbet", market=DRAW_NO_BET, side=HOME, odds=D("2.5"))
+        self.assertEqual(cross(run([dnb, asian_home("0")])), [])
+
+
 class DrawNoBetCrossTests(unittest.TestCase):
     # Home DNB at 3.0 and X2 at 2.2: stakes 11/26 and 15/26. Home win: 33/26 - 1 = 7/26.
     # Draw: 11/26 refund + 33/26 = 44/26, net 18/26. Away win: 33/26 - 1 = 7/26.

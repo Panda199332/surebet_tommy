@@ -12,6 +12,7 @@ from surebet_scanner.models import (
     DOUBLE_CHANCE,
     DRAW,
     DRAW_NO_BET,
+    EUROPEAN_HANDICAP,
     HOME,
     MONEYLINE,
     OVER,
@@ -70,6 +71,9 @@ class OddsApiMapTests(unittest.TestCase):
             ("Totals 2H", "Soccer", (TOTAL, "2H")),
             ("Double Chance", "Soccer", (DOUBLE_CHANCE, "FT")),
             ("Draw No Bet HT", "Soccer", (DRAW_NO_BET, "1H")),
+            ("European Handicap", "Soccer", (EUROPEAN_HANDICAP, "FT")),
+            ("European Handicap HT", "Soccer", (EUROPEAN_HANDICAP, "1H")),
+            ("European Handicap 2H", "Soccer", (EUROPEAN_HANDICAP, "2H")),
             ("ML", "Basketball", (MONEYLINE, "FT")),
             ("Totals", "Basketball", (TOTAL, "FT")),
             ("Totals 3Q", "Basketball", (TOTAL, "Q3")),
@@ -93,7 +97,6 @@ class OddsApiMapTests(unittest.TestCase):
             ("Bookings Spread", "Soccer"),
             ("Team Total Home", "Soccer"),
             ("Both Teams To Score", "Soccer"),
-            ("European Handicap", "Soccer"),
             ("Spread", "Soccer"),
             ("Totals Regulation", "Basketball"),
             ("3-Way Result", "Basketball"),
@@ -163,6 +166,8 @@ class OddsApiMapTests(unittest.TestCase):
         self.assertIn("Totals (Games)", names)
         self.assertIn("ML 1st Set", names)
         self.assertIn("Double Chance HT", names)
+        self.assertIn("European Handicap", names)
+        self.assertIn("European Handicap HT", names)
         self.assertNotIn("Spread", names)
 
     def test_every_mapped_pair_is_inside_the_contract(self):
@@ -215,6 +220,32 @@ class OddsApiMapTests(unittest.TestCase):
         assert sample.goldbet is not None
         self.assertEqual(sample.goldbet.event_id, "63017989")
         self.assertTrue(sample.goldbet.sel_id)
+
+    def test_european_handicap_needs_a_draw_and_keeps_the_home_key(self):
+        meta = EventMeta("1", "Soccer", "A", "B", score="0-0")
+        three_way = {
+            "id": "1",
+            "markets": [
+                {
+                    "name": "European Handicap",
+                    "odds": [{"hdp": 1, "home": "2.10", "draw": "3.40", "away": "3.20"}],
+                }
+            ],
+        }
+        parsed = quotes_from_odds_message(three_way, meta, NOW)
+        self.assertEqual(
+            {(q.market, q.side, q.line, q.odds) for q in parsed.quotes},
+            {
+                (EUROPEAN_HANDICAP, HOME, Decimal("1"), Decimal("2.100")),
+                (EUROPEAN_HANDICAP, DRAW, Decimal("1"), Decimal("3.400")),
+                (EUROPEAN_HANDICAP, AWAY, Decimal("1"), Decimal("3.200")),
+            },
+        )
+        asian = {
+            "id": "1",
+            "markets": [{"name": "European Handicap", "odds": [{"hdp": -0.5, "home": "1.95", "away": "1.85"}]}],
+        }
+        self.assertEqual(quotes_from_odds_message(asian, meta, NOW).quotes, ())
 
     def test_bookie_filter_skips_other_books(self):
         meta = EventMeta("1", "Soccer", "A", "B")

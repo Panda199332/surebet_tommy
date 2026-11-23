@@ -375,6 +375,10 @@ def _matchup_quotes(
     if derivative(f"{home_name} {away_name}"):
         # A derivative event that lost its parenthesis still never becomes a quote.
         return []
+    if str(event.get("liveMode") or "").casefold() == "danger_zone":
+    # Pinnacle's danger-zone copy is not the bettable line. The live_delay
+    # matchup for the same parent carries the price the site offers.
+        return []
     if games:
         home_name = _GAMES_SUFFIX.sub("", home_name).strip()
         away_name = _GAMES_SUFFIX.sub("", away_name).strip()

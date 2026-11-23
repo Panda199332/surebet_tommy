@@ -66,7 +66,7 @@ SPORT_MARKETS = {
     for sport in PAGE_SPORTS
 }
 SPORT_PERIODS = {sport: markets.periods_of(sport) for sport in PAGE_SPORTS}
-CROSS_LINKS = frozenset({"european_handicap", "draw_no_bet"})
+CROSS_LINKS = frozenset({"european_handicap", "draw_no_bet", "handicap"})
 # The periods each market group really runs in, per sport. A sport that offers a
 # group in one period only (basketball moneyline at full time) never admits it in
 # another, even when that period exists for its other markets.
