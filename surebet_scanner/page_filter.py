@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Callable
 
 from . import markets
+from .clv import pinnacle_same_side
 from .models import (
     DC_CODES,
     DRAW_NO_BET,
@@ -113,6 +114,9 @@ class TipGate:
     push; without a push model they are refused when `block_integer` is on.
     A goldbet leg older than `goldbet_max_age` is held back: the site price has
     usually already moved, which is why tips looked worse than a faster feed.
+    When `require_goldbet_longer` is on and matched quotes are passed in, a tip
+    is held unless Goldbet is strictly longer than Pinnacle on the same
+    market, period, line and side as the Goldbet selection.
     """
 
     max_age: timedelta | None = timedelta(seconds=10)
@@ -120,8 +124,9 @@ class TipGate:
     ws_max_silence: float | None = 20.0
     silent_seconds: Callable[[datetime], float | None] | None = None
     block_integer: bool = True
+    require_goldbet_longer: bool = True
 
-    def reason(self, surebet: Surebet, now: datetime) -> str | None:
+    def reason(self, surebet: Surebet, now: datetime, matches=None) -> str | None:
         """Why this surebet may not be a tip, or None when it may."""
         if _pick_incomplete(surebet):
             return "goldbet_pick_incomplete"
@@ -131,16 +136,42 @@ class TipGate:
             gold_ages = [now - leg.received_at for leg in surebet.legs if leg.book == "goldbet"]
             if gold_ages and max(gold_ages) > self.goldbet_max_age:
                 return "goldbet_stale"
-        if self.max_age is None:
-            return None
-        ages = [now - leg.received_at for leg in surebet.legs if leg.book != "goldbet"]
-        if ages and max(ages) > self.max_age:
-            return "pinnacle_stale"
-        if self.ws_max_silence is not None and self.silent_seconds is not None:
-            silence = self.silent_seconds(now)
-            if silence is not None and silence > self.ws_max_silence:
-                return "pinnacle_silent"
+        if self.max_age is not None:
+            ages = [now - leg.received_at for leg in surebet.legs if leg.book != "goldbet"]
+            if ages and max(ages) > self.max_age:
+                return "pinnacle_stale"
+            if self.ws_max_silence is not None and self.silent_seconds is not None:
+                silence = self.silent_seconds(now)
+                if silence is not None and silence > self.ws_max_silence:
+                    return "pinnacle_silent"
+        if self.require_goldbet_longer and matches is not None:
+            longer = _goldbet_longer_reason(surebet, matches)
+            if longer is not None:
+                return longer
         return None
+
+
+def _goldbet_longer_reason(surebet: Surebet, matches) -> str | None:
+    """Refuse tips where Goldbet is not strictly longer than same-side Pinnacle."""
+    gold = next((leg for leg in surebet.legs if leg.book == "goldbet"), None)
+    if gold is None:
+        return "goldbet_pick_incomplete"
+    # Prefer the Goldbet leg's own market (cross/DC/middle); fall back to the item.
+    market = gold.market or (
+        MONEYLINE if surebet.market in DC_CODES else surebet.market
+    )
+    if not market or market == "CrossMarket":
+        return "pinnacle_same_side_missing"
+    period = gold.period or surebet.period
+    line = gold.line if gold.line not in (None, "") else surebet.line
+    if surebet.kind == "middle" and (gold.line in (None, "")):
+        return "pinnacle_same_side_missing"
+    pin = pinnacle_same_side(matches, surebet.id, gold.side, period, market, str(line or ""))
+    if pin is None:
+        return "pinnacle_same_side_missing"
+    if gold.odds <= pin.odds:
+        return "goldbet_not_longer"
+    return None
 
 
 def integer_line_tip(surebet: Surebet) -> bool:

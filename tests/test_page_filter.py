@@ -4,7 +4,20 @@ from decimal import Decimal
 from pathlib import Path
 
 from surebet_scanner import markets
-from surebet_scanner.models import AWAY, DC_CODES, DRAW, GoldbetPick, HOME, OVER, UNDER, Leg, Surebet
+from surebet_scanner.match import MatchedEvent
+from surebet_scanner.models import (
+    AWAY,
+    DC_CODES,
+    DRAW,
+    GoldbetPick,
+    HOME,
+    OVER,
+    Quote,
+    TOTAL,
+    UNDER,
+    Leg,
+    Surebet,
+)
 from surebet_scanner.page_filter import (
     GROUP_PERIODS,
     LiveFilter,
@@ -408,11 +421,63 @@ def gated_tip(ages=((0.0, "goldbet"), (0.0, "pinnacle")), pick=None):
     )
 
 
+def _pin_quote(odds, side=OVER, line="22.5", market=TOTAL, period="FT"):
+    return Quote(
+        book="pinnacle",
+        sport="Tennis",
+        source_event_id="1",
+        league="ATP",
+        home="Sinner",
+        away="Alcaraz",
+        period=period,
+        market=market,
+        line=Decimal(line) if line not in (None, "") else None,
+        side=side,
+        odds=Decimal(odds),
+        score="0-0",
+        received_at=NOW,
+    )
+
+
+def _matched(*quotes):
+    return MatchedEvent(
+        id="tennis",
+        sport="Tennis",
+        league="ATP",
+        home="Sinner",
+        away="Alcaraz",
+        quotes=list(quotes),
+        scores={"goldbet": "0-0", "pinnacle": "0-0"},
+    )
+
+
 class TipGateTests(unittest.TestCase):
     """What the client cannot check, the tips endpoint refuses."""
 
     def test_a_current_tip_passes(self):
         self.assertIsNone(TipGate().reason(gated_tip(), NOW))
+
+    def test_goldbet_must_be_longer_than_same_side_pinnacle(self):
+        row = gated_tip()
+        matches = (_matched(_pin_quote("2.00")),)
+        self.assertIsNone(TipGate().reason(row, NOW, matches))
+        short = (_matched(_pin_quote("2.20")),)
+        self.assertEqual(TipGate().reason(row, NOW, short), "goldbet_not_longer")
+        tied = (_matched(_pin_quote("2.10")),)
+        self.assertEqual(TipGate().reason(row, NOW, tied), "goldbet_not_longer")
+        self.assertEqual(
+            TipGate().reason(row, NOW, (_matched(),)),
+            "pinnacle_same_side_missing",
+        )
+        self.assertIsNone(TipGate(require_goldbet_longer=False).reason(row, NOW, short))
+
+    def test_tips_endpoint_holds_when_goldbet_is_not_longer(self):
+        row = gated_tip()
+        short = (_matched(_pin_quote("2.20")),)
+        payload = tips((row,), [LiveFilter()], NOW, None, TipGate(), short)
+        self.assertEqual(payload["surebets"], [])
+        longer = (_matched(_pin_quote("1.90")),)
+        self.assertEqual(len(tips((row,), [LiveFilter()], NOW, None, TipGate(), longer)["surebets"]), 1)
 
     def test_a_stale_reference_leg_is_refused(self):
         reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle"))), NOW)
