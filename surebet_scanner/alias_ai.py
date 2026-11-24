@@ -30,13 +30,16 @@ from .config import OPENAI_CHAT_URL, DEFAULT_OPENAI_MODEL
 ENDPOINT = OPENAI_CHAT_URL
 REJECT_TTL = 7 * 24 * 3600.0
 # Below this, a "same" answer is treated as unsure and is not written to aliases.
-DEFAULT_MIN_CONFIDENCE = 0.85
+DEFAULT_MIN_CONFIDENCE = 0.75
 SYSTEM_PROMPT = (
-    "You are given one team from two sportsbooks, with the sport and the competition. "
-    "Say whether the two names are the same team. Spelling, translations, "
-    "abbreviations, sponsors and club suffixes may differ. A women's team, a reserve "
-    "team and a youth team are never the same as the senior team. Answer only with "
-    'JSON: {"same": true|false, "confidence": 0.0-1.0}'
+    "You are given one live fixture from two sportsbooks: both team names, "
+    "competitions and scores. Say whether they are the same match. Spelling, "
+    "translations, abbreviations, sponsors and club suffixes may differ. "
+    "A women's team is never the same as the men's team of the same club. "
+    "A youth/U19/academy side in a youth competition is not the senior club in a "
+    "senior competition. If both competitions are youth/U19/academy competitions, "
+    "a U19 (or age) marker on only one team name still allows the same club. "
+    'Answer only with JSON: {"same": true|false, "confidence": 0.0-1.0}'
 )
 
 
@@ -50,8 +53,8 @@ class AliasResolver:
         api_key: str = "",
         model: str = DEFAULT_OPENAI_MODEL,
         timeout: float = 15.0,
-        max_per_hour: int = 300,
-        workers: int = 2,
+        max_per_hour: int = 800,
+        workers: int = 4,
         retry_max: int = 4,
         submit_limit: int = 200,
         dry_run: bool = False,
@@ -214,10 +217,9 @@ class AliasResolver:
                     )
                     applied += 1
                     continue
-                self.aliases.learn_llm(row["left_book"], row["left_name"], row["canonical"])
-                self.aliases.learn_llm(row["right_book"], row["right_name"], row["canonical"])
+                _learn_fixture(self.aliases, row)
                 logger.info(
-                    "alias resolver learned %s = %s (%s)",
+                    "alias resolver learned fixture %s = %s (%s)",
                     row["left_name"],
                     row["right_name"],
                     confidence,
@@ -229,11 +231,7 @@ class AliasResolver:
                     self.counts["different"] += 1
                 self._forget(key, skip=self.dry_run)
                 if not self.dry_run:
-                    self.aliases.reject(
-                        (row["left_book"], row["left_name"]),
-                        (row["right_book"], row["right_name"]),
-                        now,
-                    )
+                    _reject_fixture(self.aliases, row, now)
                 applied += 1
                 continue
             with self._lock:
@@ -375,7 +373,12 @@ class AliasResolver:
                 "left_name": job["left_name"],
                 "right_book": job["right_book"],
                 "right_name": job["right_name"],
-                "canonical": job["canonical"],
+                "left_home": job["left_home"],
+                "left_away": job["left_away"],
+                "right_home": job["right_home"],
+                "right_away": job["right_away"],
+                "home_canonical": job["home_canonical"],
+                "away_canonical": job["away_canonical"],
                 "confidence": None,
                 "same": None,
                 "failed": False,
@@ -416,39 +419,53 @@ class AliasResolver:
             return True
 
 
-    # -- one job per team, so a learned name is reused by every later fixture --
+    # -- one job per fixture: both teams + leagues + scores go to the model --
     def _jobs(self, candidate, now: float) -> list[dict]:
         left, right = candidate.left, candidate.right
         if left.sport != right.sport:
             return []
-        jobs = []
-        for left_name, right_name in ((left.home, right.home), (left.away, right.away)):
-            left_name = str(left_name or "").strip()
-            right_name = str(right_name or "").strip()
-            if not left_name or not right_name:
-                continue
-            if self.aliases.known(left.book, left_name) and self.aliases.known(right.book, right_name):
-                continue
-            if self.aliases.is_rejected(
-                (left.book, left_name), (right.book, right_name), now, REJECT_TTL
-            ):
-                continue
-            jobs.append(
-                {
-                    "sport": left.sport,
-                    "left_league": left.league,
-                    "right_league": right.league,
-                    "left_book": left.book,
-                    "left_name": left_name,
-                    "right_book": right.book,
-                    "right_name": right_name,
-                    "canonical": " ".join(tokens(left_name)) or left_name.casefold(),
-                }
-            )
-        return jobs
+        left_home = str(left.home or "").strip()
+        left_away = str(left.away or "").strip()
+        right_home = str(right.home or "").strip()
+        right_away = str(right.away or "").strip()
+        if not left_home or not left_away or not right_home or not right_away:
+            return []
+        home_known = self.aliases.known(left.book, left_home) and self.aliases.known(
+            right.book, right_home
+        )
+        away_known = self.aliases.known(left.book, left_away) and self.aliases.known(
+            right.book, right_away
+        )
+        if home_known and away_known:
+            return []
+        if self.aliases.is_rejected(
+            (left.book, left_home), (right.book, right_home), now, REJECT_TTL
+        ) or self.aliases.is_rejected(
+            (left.book, left_away), (right.book, right_away), now, REJECT_TTL
+        ):
+            return []
+        return [
+            {
+                "sport": left.sport,
+                "left_league": left.league,
+                "right_league": right.league,
+                "left_score": left.score,
+                "right_score": right.score,
+                "left_book": left.book,
+                "right_book": right.book,
+                "left_home": left_home,
+                "left_away": left_away,
+                "right_home": right_home,
+                "right_away": right_away,
+                "left_name": f"{left_home} / {left_away}",
+                "right_name": f"{right_home} / {right_away}",
+                "home_canonical": " ".join(tokens(left_home)) or left_home.casefold(),
+                "away_canonical": " ".join(tokens(left_away)) or left_away.casefold(),
+            }
+        ]
 
     def _post(self, job: dict) -> dict:
-        """Asks the model about one team and returns its verdict."""
+        """Asks the model about one fixture and returns its verdict."""
         body = {
             "model": self.model,
             "temperature": 0,
@@ -460,10 +477,18 @@ class AliasResolver:
                     "content": json.dumps(
                         {
                             "sport": job["sport"],
-                            "left_league": job["left_league"],
-                            "right_league": job["right_league"],
-                            "left_name": job["left_name"],
-                            "right_name": job["right_name"],
+                            "left": {
+                                "league": job["left_league"],
+                                "score": job.get("left_score") or "",
+                                "home": job["left_home"],
+                                "away": job["left_away"],
+                            },
+                            "right": {
+                                "league": job["right_league"],
+                                "score": job.get("right_score") or "",
+                                "home": job["right_home"],
+                                "away": job["right_away"],
+                            },
                         },
                         ensure_ascii=False,
                     ),
@@ -493,13 +518,35 @@ class AliasResolver:
 
 
 def job_key(job: dict) -> tuple:
-    """The pair a job is about, so the same pair is never queued twice."""
+    """The fixture a job is about, so the same pair is never queued twice."""
     return (job["left_book"], job["left_name"], job["right_book"], job["right_name"])
 
 
 def _row_key(row: dict) -> tuple:
-    """The pair a drained row is about, so its pending slot is released."""
+    """The fixture a drained row is about, so its pending slot is released."""
     return (row["left_book"], row["left_name"], row["right_book"], row["right_name"])
+
+
+def _learn_fixture(aliases, row: dict) -> None:
+    """Writes both team names of a same-fixture answer into the llm alias tier."""
+    aliases.learn_llm(row["left_book"], row["left_home"], row["home_canonical"])
+    aliases.learn_llm(row["right_book"], row["right_home"], row["home_canonical"])
+    aliases.learn_llm(row["left_book"], row["left_away"], row["away_canonical"])
+    aliases.learn_llm(row["right_book"], row["right_away"], row["away_canonical"])
+
+
+def _reject_fixture(aliases, row: dict, now: float) -> None:
+    """Remembers both team pairs as different so the fixture is not asked again."""
+    aliases.reject(
+        (row["left_book"], row["left_home"]),
+        (row["right_book"], row["right_home"]),
+        now,
+    )
+    aliases.reject(
+        (row["left_book"], row["left_away"]),
+        (row["right_book"], row["right_away"]),
+        now,
+    )
 
 
 def _retry_after(error: object, default: float) -> float:

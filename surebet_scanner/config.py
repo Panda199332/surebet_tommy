@@ -196,10 +196,10 @@ class Settings:
     llm_endpoint: str = OPENROUTER_CHAT_URL
     llm_model: str = DEFAULT_OPENROUTER_MODEL
     llm_timeout: float = 15.0
-    llm_max_per_hour: int = 300
-    llm_workers: int = 2
+    llm_max_per_hour: int = 800
+    llm_workers: int = 4
     llm_retry_max: int = 4
-    llm_min_confidence: float = 0.85
+    llm_min_confidence: float = 0.75
     llm_headers: dict[str, str] | None = None
     # The client bets the goldbet leg only, so the server has to vouch for the
     # reference leg it never sees: how old it may be, how quiet the socket may get,
@@ -267,10 +267,10 @@ class Settings:
             llm_dry_run=_flag("SUREBET_LLM_DRYRUN", False),
             **_llm_from_env(),
             llm_timeout=_number("SUREBET_LLM_TIMEOUT", 15.0, 1.0, 120.0),
-            llm_max_per_hour=int(_number("SUREBET_LLM_MAX_PER_HOUR", 300.0, 0.0, 100000.0)),
-            llm_workers=int(_number("SUREBET_LLM_WORKERS", 2.0, 1.0, 16.0)),
+            llm_max_per_hour=int(_number("SUREBET_LLM_MAX_PER_HOUR", 800.0, 0.0, 100000.0)),
+            llm_workers=int(_number("SUREBET_LLM_WORKERS", 4.0, 1.0, 16.0)),
             llm_retry_max=int(_number("SUREBET_LLM_RETRY_MAX", 4.0, 0.0, 20.0)),
-            llm_min_confidence=_number("SUREBET_LLM_MIN_CONFIDENCE", 0.85, 0.0, 1.0),
+            llm_min_confidence=_number("SUREBET_LLM_MIN_CONFIDENCE", 0.75, 0.0, 1.0),
             require_score=_flag("SUREBET_REQUIRE_SCORE", True),
             score_tolerance=fallback,
             soccer_score_tolerance=int(

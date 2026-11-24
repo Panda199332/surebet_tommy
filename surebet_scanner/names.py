@@ -176,7 +176,8 @@ def _tokens_match(left: str, right: str) -> bool:
     if left == right:
         return True
     shorter, longer = (left, right) if len(left) <= len(right) else (right, left)
-    return len(shorter) >= 5 and longer.startswith(shorter)
+    # Four letters cover common club spellings (bodo/bodoe) without linking tiny tokens.
+    return len(shorter) >= 4 and longer.startswith(shorter)
 
 
 def _shared(left: tuple[str, ...], right: tuple[str, ...]) -> set[str]:

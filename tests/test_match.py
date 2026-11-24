@@ -212,6 +212,10 @@ class MatchTests(unittest.TestCase):
         )
         self.assertEqual(linked, [])
 
+    def test_short_club_spelling_prefix_links(self):
+        # Four-letter prefix covers bodo/bodoe without needing an LLM alias.
+        self.assertGreaterEqual(player_score(tokens("Bodoe"), tokens("Bodo")), 0.82)
+
     def test_longer_school_prefix_does_not_share_the_mascot_score(self):
         score = player_score(tokens("Michigan State Spartans"), tokens("San Jose State Spartans"))
         self.assertLess(score, 0.82)

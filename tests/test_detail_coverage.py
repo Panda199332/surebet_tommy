@@ -90,8 +90,45 @@ class DetailCoverageTests(unittest.TestCase):
             sport="Soccer", detail_at=NOW, missing=frozenset(), detail_misses=0
         )
         self.assertEqual(_detail_age(soccer), DETAIL_DONE_BY_SPORT["Soccer"])
+        self.assertEqual(DETAIL_DONE_BY_SPORT["Soccer"], 1.0)
+        self.assertEqual(DETAIL_TARGET, 1.0)
         unknown = SimpleNamespace(detail_at=NOW, missing=frozenset(), detail_misses=0)
         self.assertEqual(_detail_age(unknown), DETAIL_DONE)
+
+    def test_detail_refresh_orders_gaps_then_oldest_complete(self):
+        # Mirrors the sort key in refresh_missing_spreads: missing markets first,
+        # then the oldest complete odds so tip legs stay under goldbet_max_age.
+        from surebet_scanner.goldbet_live import _SPORT_DETAIL_PRIORITY
+
+        older = SimpleNamespace(
+            event_id="old",
+            sport="Soccer",
+            missing=frozenset(),
+            detail_at=NOW - timedelta(seconds=10),
+        )
+        newer = SimpleNamespace(
+            event_id="new",
+            sport="Soccer",
+            missing=frozenset(),
+            detail_at=NOW - timedelta(seconds=2),
+        )
+        incomplete = SimpleNamespace(
+            event_id="gap",
+            sport="Soccer",
+            missing=frozenset({("Total", "FT")}),
+            detail_at=NOW - timedelta(seconds=1),
+        )
+        ordered = sorted(
+            [newer, older, incomplete],
+            key=lambda event: (
+                _SPORT_DETAIL_PRIORITY.get(event.sport, 9),
+                0 if event.missing else 1,
+                -len(event.missing),
+                event.detail_at.timestamp() if event.detail_at is not None else 0.0,
+                event.event_id,
+            ),
+        )
+        self.assertEqual([event.event_id for event in ordered], ["gap", "old", "new"])
 
     def test_basketball_and_tennis_refresh_complete_details_fast(self):
         list_items: list = []

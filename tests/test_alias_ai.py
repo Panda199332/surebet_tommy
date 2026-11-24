@@ -1,7 +1,8 @@
 """Tests for the background alias resolver.
 
 The network is replaced by a fake `ask`, so every rule of the queue, the cache and
-the tiers is checked without a single request.
+the tiers is checked without a single request. One fixture is one job: both teams
+are learned or rejected together.
 """
 
 import tempfile
@@ -13,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from surebet_scanner.alias_ai import AliasResolver
+from surebet_scanner.alias_ai import SYSTEM_PROMPT, AliasResolver
 from surebet_scanner.match import AliasBook, EventMatcher, RawEvent
 from surebet_scanner.models import Quote
 
@@ -39,29 +40,56 @@ def drain_until(resolver, expected=1, timeout=3.0):
 
 
 class ResolverTests(unittest.TestCase):
-    def test_a_same_answer_learns_both_names_and_never_asks_again(self):
+    def test_a_same_answer_learns_both_teams_and_never_asks_again(self):
         book = AliasBook()
         asked = []
 
         def ask(job):
-            asked.append((job["left_name"], job["right_name"]))
+            asked.append(job)
             return {"same": True, "confidence": 0.93}
 
         resolver = AliasResolver(book, ask=ask)
         pair = candidate(event("goldbet", "Ateneo", "La Salle"), event("pinnacle", "ADMU", "DLSU"))
-        self.assertEqual(resolver.submit([pair]), 2)
+        self.assertEqual(resolver.submit([pair]), 1)
         resolver.start()
         try:
-            self.assertTrue(drain_until(resolver, 2))
+            self.assertTrue(drain_until(resolver, 1))
         finally:
             resolver.stop()
         self.assertEqual(book.lookup("goldbet", "Ateneo"), "ateneo")
         self.assertEqual(book.lookup("pinnacle", "ADMU"), "ateneo")
-        self.assertEqual(len(asked), 2)
-        # A learned name is not asked again, and a name already in the book is skipped.
+        self.assertEqual(book.lookup("goldbet", "La Salle"), "la salle")
+        self.assertEqual(book.lookup("pinnacle", "DLSU"), "la salle")
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(asked[0]["left_home"], "Ateneo")
+        self.assertEqual(asked[0]["right_away"], "DLSU")
         again = candidate(event("goldbet", "Ateneo", "La Salle"), event("pinnacle", "ADMU", "DLSU"))
         self.assertEqual(resolver.submit([again]), 0)
-        self.assertEqual(book.lookup("pinnacle", "DLSU"), "la salle")
+
+    def test_fixture_job_carries_leagues_and_scores(self):
+        book = AliasBook()
+        asked = []
+
+        def ask(job):
+            asked.append(job)
+            return {"same": True, "confidence": 0.9}
+
+        resolver = AliasResolver(book, ask=ask)
+        pair = candidate(
+            event("goldbet", "Bodoe", "Glimt U19", sport="Soccer", league="Norway U19", score="1-0"),
+            event("pinnacle", "Bodo", "Glimt", sport="Soccer", league="Norway Youth", score="1-0"),
+        )
+        self.assertEqual(resolver.submit([pair]), 1)
+        resolver.start()
+        try:
+            self.assertTrue(drain_until(resolver, 1))
+        finally:
+            resolver.stop()
+        self.assertEqual(asked[0]["left_league"], "Norway U19")
+        self.assertEqual(asked[0]["right_league"], "Norway Youth")
+        self.assertEqual(asked[0]["left_score"], "1-0")
+        self.assertEqual(asked[0]["right_score"], "1-0")
+        self.assertIn("youth/U19", SYSTEM_PROMPT)
 
     def test_a_learned_pair_links_on_the_next_cycle(self):
         book = AliasBook()
@@ -125,7 +153,7 @@ class ResolverTests(unittest.TestCase):
             self.assertTrue(drain_until(resolver, 2))
         finally:
             resolver.stop()
-        self.assertEqual(asked, ["Soccer", "Soccer"])
+        self.assertEqual(asked, ["Soccer", "Basketball"])
 
     def test_tennis_candidates_are_queued_before_basketball(self):
         book = AliasBook()
@@ -152,7 +180,7 @@ class ResolverTests(unittest.TestCase):
             self.assertTrue(drain_until(resolver, 2))
         finally:
             resolver.stop()
-        self.assertEqual(asked, ["Tennis", "Tennis"])
+        self.assertEqual(asked, ["Tennis", "Basketball"])
 
     def test_a_different_answer_is_kept_and_not_asked_again(self):
         book = AliasBook()
@@ -165,15 +193,18 @@ class ResolverTests(unittest.TestCase):
         resolver.submit([pair])
         resolver.start()
         try:
-            self.assertTrue(drain_until(resolver, 2))
+            self.assertTrue(drain_until(resolver, 1))
         finally:
             resolver.stop()
         self.assertEqual(book.llm, {})
         self.assertTrue(
             book.is_rejected(("goldbet", "Ateneo"), ("pinnacle", "ADMU"), time.time(), 3600)
         )
+        self.assertTrue(
+            book.is_rejected(("goldbet", "La Salle"), ("pinnacle", "DLSU"), time.time(), 3600)
+        )
         self.assertEqual(resolver.submit([pair]), 0)
-        self.assertEqual(resolver.stats()["different"], 2)
+        self.assertEqual(resolver.stats()["different"], 1)
 
     def test_a_dry_run_learns_nothing(self):
         book = AliasBook()
@@ -187,12 +218,12 @@ class ResolverTests(unittest.TestCase):
         finally:
             resolver.stop()
         self.assertEqual(book.llm, {})
-        self.assertEqual(resolver.stats()["same"], 2)
+        self.assertEqual(resolver.stats()["same"], 1)
 
     def test_low_confidence_same_is_not_learned(self):
         book = AliasBook()
         resolver = AliasResolver(
-            book, ask=lambda job: {"same": True, "confidence": 0.5}, min_confidence=0.85
+            book, ask=lambda job: {"same": True, "confidence": 0.5}, min_confidence=0.75
         )
         resolver.submit([candidate(event("goldbet", "A"), event("pinnacle", "B"))])
         resolver.start()
@@ -201,7 +232,7 @@ class ResolverTests(unittest.TestCase):
         finally:
             resolver.stop()
         self.assertEqual(book.llm, {})
-        self.assertEqual(resolver.stats()["unsure"], 2)
+        self.assertEqual(resolver.stats()["unsure"], 1)
         self.assertEqual(resolver.stats()["same"], 0)
 
     def test_no_key_and_no_ask_leaves_the_resolver_idle(self):
@@ -228,17 +259,20 @@ class ResolverTests(unittest.TestCase):
         finally:
             resolver.stop()
         self.assertEqual(book.llm, {})
-        self.assertEqual(resolver.stats()["failed"], 2)
+        self.assertEqual(resolver.stats()["failed"], 1)
 
     def test_the_budget_stops_asking(self):
-        resolver = AliasResolver(AliasBook(), ask=lambda job: {"same": True}, max_per_hour=0)
+        resolver = AliasResolver(
+            AliasBook(), ask=lambda job: {"same": True}, max_per_hour=0, workers=1
+        )
         resolver.submit([candidate(event("goldbet", "A"), event("pinnacle", "B"))])
         resolver.start()
         try:
             self.assertFalse(drain_until(resolver, 1, timeout=0.5))
         finally:
             resolver.stop()
-        self.assertEqual(resolver.stats()["skipped"], 2)
+        self.assertGreaterEqual(resolver.stats()["skipped"], 1)
+        self.assertEqual(resolver.stats()["asked"], 0)
 
 
 class _Clock:
@@ -260,16 +294,16 @@ class RetryTests(unittest.TestCase):
             asked.append(job["left_name"])
             return {"same": True, "confidence": 0.4}
 
-        resolver = AliasResolver(book, ask=ask, min_confidence=0.85)
+        resolver = AliasResolver(book, ask=ask, min_confidence=0.75)
         pair = candidate(event("goldbet", "A"), event("pinnacle", "B"))
         resolver.submit([pair])
         resolver.start()
         try:
-            self.assertTrue(drain_until(resolver, 2))
+            self.assertTrue(drain_until(resolver, 1))
         finally:
             resolver.stop()
-        self.assertEqual(len(asked), 2)
-        self.assertEqual(resolver.stats()["unsure"], 2)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(resolver.stats()["unsure"], 1)
         self.assertEqual(resolver.submit([pair]), 0)
 
     def test_a_budget_blocked_job_is_requeued_not_lost(self):
@@ -282,8 +316,9 @@ class RetryTests(unittest.TestCase):
             return {"same": True, "confidence": 0.9}
 
         resolver = AliasResolver(book, ask=ask, max_per_hour=1, workers=1, clock=clock)
-        pair = candidate(event("goldbet", "A", "C"), event("pinnacle", "B", "D"))
-        resolver.submit([pair])
+        first = candidate(event("goldbet", "A", "C"), event("pinnacle", "B", "D"))
+        second = candidate(event("goldbet", "E", "G"), event("pinnacle", "F", "H"))
+        resolver.submit([first, second])
         resolver.start()
         try:
             self.assertTrue(drain_until(resolver, 1, timeout=2.0))
@@ -323,11 +358,12 @@ class RetryTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertEqual(resolver.stats()["rate_limited"], 1)
             clock.now += 3.0
-            self.assertTrue(drain_until(resolver, 2, timeout=3.0))
+            self.assertTrue(drain_until(resolver, 1, timeout=3.0))
         finally:
             resolver.stop()
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 2)
         self.assertEqual(book.lookup("goldbet", "A"), "a")
+        self.assertEqual(book.lookup("goldbet", "C"), "c")
 
     def test_an_auth_failure_stops_the_workers_and_blocks_submit(self):
         book = AliasBook()

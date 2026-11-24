@@ -72,10 +72,12 @@ INTERVAL_MAX = 8.0
 DETAIL_BATCH = 64
 DETAIL_BATCH_MIN = 16
 DETAIL_BATCH_STEP = 8
-DETAIL_TARGET = 2.0
-DETAIL_PAUSE_FLOOR = 0.25
-DETAIL_FAST = 0.8
-DETAIL_SLOW = 1.5
+# Keep a detail round plus its pause near one second so matched Goldbet legs
+# stay inside the tip freshness window more often.
+DETAIL_TARGET = 1.0
+DETAIL_PAUSE_FLOOR = 0.15
+DETAIL_FAST = 0.6
+DETAIL_SLOW = 1.2
 # Which sports say where their payload went, and how often at most.
 FUNNEL_SPORTS = frozenset({"Soccer"})
 FUNNEL_SECONDS = 10.0
@@ -86,7 +88,7 @@ DETAIL_DONE = 5.0
 DETAIL_DONE_BY_SPORT = {
     "Basketball": 1.0,
     "Tennis": 1.0,
-    "Soccer": 1.5,
+    "Soccer": 1.0,
 }
 DETAIL_MISS_CAP = 30.0
 # Clock jump used by tests to clear an open/miss backoff (not the done cadence).
@@ -2857,11 +2859,14 @@ class GoldbetLiveSource:
             self._detail_pending_by[cursor_key] = len(missing)
             if not missing:
                 return 0
+            # Missing markets first, then the oldest complete odds so tip legs
+            # are refreshed before they age past goldbet_max_age.
             missing.sort(
                 key=lambda event: (
                     _SPORT_DETAIL_PRIORITY.get(event.sport, 9),
                     0 if event.missing else 1,
                     -len(event.missing),
+                    event.detail_at.timestamp() if event.detail_at is not None else 0.0,
                     event.event_id,
                 )
             )

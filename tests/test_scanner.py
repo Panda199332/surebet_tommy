@@ -1576,7 +1576,7 @@ class TipGateSettingTests(unittest.TestCase):
         self.assertFalse(off.block_integer)
 
     def test_llm_min_confidence_comes_from_env(self):
-        self.assertEqual(self.from_env().llm_min_confidence, 0.85)
+        self.assertEqual(self.from_env().llm_min_confidence, 0.75)
         self.assertEqual(
             self.from_env(SUREBET_LLM_MIN_CONFIDENCE="0.9").llm_min_confidence, 0.9
         )
