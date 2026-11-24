@@ -6,10 +6,12 @@ from surebet_scanner.match import MatchedEvent
 from surebet_scanner.models import (
     AWAY,
     DRAW,
+    EUROPEAN_HANDICAP,
     GoldbetPick,
     HOME,
     OVER,
     Quote,
+    SPREAD,
     TOTAL,
     UNDER,
     Leg,
@@ -423,6 +425,68 @@ class TipGateTests(unittest.TestCase):
                 )
                 self.assertIsNone(TipGate().reason(row, NOW, short))
 
+    def test_cross_market_eh_surebet_skips_the_longer_bar(self):
+        # Goldbet EH has no same-side Pinnacle EH face; longer must not kill the tip.
+        empty = (_matched(),)
+        short_spread = (
+            _matched(
+                _pin_quote("1.50", side=HOME, line="-0.5", market=SPREAD),
+            ),
+        )
+        gold = Leg(
+            book="goldbet",
+            side=AWAY,
+            odds=Decimal("3.35"),
+            stake=Decimal("0.4"),
+            received_at=NOW,
+            source_event_id="1",
+            home="Chanthaburi",
+            away="Pattaya United",
+            goldbet=GoldbetPick(sel_id="s1", event_id="e1", discipline_id="d1"),
+            line="1",
+            market=EUROPEAN_HANDICAP,
+            period="FT",
+        )
+        pin = Leg(
+            book="pinnacle",
+            side=HOME,
+            odds=Decimal("2.43"),
+            stake=Decimal("0.6"),
+            received_at=NOW,
+            source_event_id="2",
+            home="Chanthaburi",
+            away="Pattaya United",
+            line="-0.5",
+            market=SPREAD,
+            period="FT",
+        )
+        row = Surebet(
+            id="soccer|cross|1",
+            sport="Soccer",
+            league="Thai L2",
+            home="Chanthaburi",
+            away="Pattaya United",
+            period="FT",
+            market="CrossMarket",
+            line="",
+            legs=(gold, pin),
+            profit=Decimal("0.40"),
+            detected_at=NOW,
+            flags=(),
+        )
+        self.assertIsNone(TipGate().reason(row, NOW, empty))
+        self.assertIsNone(TipGate().reason(row, NOW, short_spread))
+        kept = tips((row,), [LiveFilter()], NOW, None, TipGate(), empty)["surebets"]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["market"], "CrossMarket")
+
+    def test_tennis_total_still_requires_goldbet_longer_than_pinnacle(self):
+        row = gated_tip()
+        short = (_matched(_pin_quote("2.20")),)
+        self.assertEqual(TipGate().reason(row, NOW, short), "goldbet_not_longer")
+        longer = (_matched(_pin_quote("1.90")),)
+        self.assertIsNone(TipGate().reason(row, NOW, longer))
+
     def test_tips_endpoint_holds_when_goldbet_is_not_longer(self):
         row = gated_tip()
         short = (_matched(_pin_quote("2.20")),)
@@ -504,8 +568,15 @@ class GatedTipsTests(unittest.TestCase):
 class TipStatusTests(unittest.TestCase):
     """The last question the client asks: may this tip still be bet?"""
 
-    def answer(self, odds="2.10", rows=None, gate=None, tip_id="tennis|1"):
-        return tip_status(rows or (gated_tip(),), tip_id, odds, NOW, gate if gate is not None else TipGate())
+    def answer(self, odds="2.10", rows=None, gate=None, tip_id="tennis|1", matches=None):
+        return tip_status(
+            rows or (gated_tip(),),
+            tip_id,
+            odds,
+            NOW,
+            gate if gate is not None else TipGate(),
+            matches,
+        )
 
     def test_an_open_fresh_tip_is_valid(self):
         self.assertEqual(self.answer(), {"valid": True, "reason": "open"})
@@ -538,6 +609,70 @@ class TipStatusTests(unittest.TestCase):
         empty = GoldbetPick(sel_id="", event_id="e1", discipline_id="d1")
         gate = TipGate(max_age=None, ws_max_silence=None)
         self.assertEqual(self.answer(rows=(gated_tip(pick=empty),), gate=gate)["reason"], "goldbet_pick_incomplete")
+
+    def test_bet_time_rechecks_tennis_longer_against_current_pinnacle(self):
+        # Tip opened when Goldbet was longer; at click Pin has caught up → refuse.
+        row = gated_tip()
+        short = (_matched(_pin_quote("2.20")),)
+        status = self.answer(rows=(row,), matches=short)
+        self.assertEqual(status["valid"], False)
+        self.assertEqual(status["reason"], "goldbet_not_longer")
+        longer = (_matched(_pin_quote("1.90")),)
+        ok = self.answer(rows=(row,), matches=longer)
+        self.assertEqual(ok["valid"], True)
+        self.assertEqual(ok["reason"], "open")
+
+    def test_bet_time_rechecks_stale_goldbet_before_click(self):
+        stale = gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle")))
+        status = self.answer(rows=(stale,), matches=(_matched(_pin_quote("1.90")),))
+        self.assertEqual(status["valid"], False)
+        self.assertEqual(status["reason"], "goldbet_stale")
+
+    def test_cross_market_still_valid_at_bet_time_without_same_side_pin(self):
+        gold = Leg(
+            book="goldbet",
+            side=AWAY,
+            odds=Decimal("3.35"),
+            stake=Decimal("0.4"),
+            received_at=NOW,
+            source_event_id="1",
+            home="A",
+            away="B",
+            goldbet=GoldbetPick(sel_id="s1", event_id="e1", discipline_id="d1"),
+            line="1",
+            market=EUROPEAN_HANDICAP,
+            period="FT",
+        )
+        pin = Leg(
+            book="pinnacle",
+            side=HOME,
+            odds=Decimal("2.43"),
+            stake=Decimal("0.6"),
+            received_at=NOW,
+            source_event_id="2",
+            home="A",
+            away="B",
+            line="-0.5",
+            market=SPREAD,
+            period="FT",
+        )
+        row = Surebet(
+            id="soccer|cross|bet",
+            sport="Soccer",
+            league="L",
+            home="A",
+            away="B",
+            period="FT",
+            market="CrossMarket",
+            line="",
+            legs=(gold, pin),
+            profit=Decimal("0.40"),
+            detected_at=NOW,
+            flags=(),
+        )
+        status = tip_status((row,), row.id, "3.35", NOW, TipGate(), (_matched(),))
+        self.assertEqual(status["valid"], True)
+        self.assertEqual(status["reason"], "open")
 
 
 if __name__ == "__main__":

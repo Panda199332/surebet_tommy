@@ -103,15 +103,19 @@ def tip_status(
 
     The queue can be older than the feed, and the client re-reads only the goldbet
     price, so this is the last chance to withdraw a surebet that has closed or
-    whose reference price has moved. The odds are compared the way the client
-    compares them: rounded to two decimals, ties to even. The EV is recomputed
-    from the current quotes and added as information only; when the event is
-    gone it says so instead of repeating an older result.
+    whose reference price has moved. With `matches`, the tip gate runs again on
+    the current board: stale Goldbet, quiet Pinnacle, and (for Tennis totals)
+    Goldbet no longer beating same-side Pinnacle all refuse the bet. The odds
+    are compared the way the client compares them: rounded to two decimals,
+    ties to even. The EV is recomputed from the current quotes as information
+    only; when the event is gone it says so instead of repeating an older result.
     """
     moment = now or datetime.now(timezone.utc)
     item = next((row for row in surebets if row.id == tip_id), None)
     if item is None:
         return {"valid": False, "reason": "not_open"}
+    # Gate + moved-price check use the live matches so a tennis tip that aged
+    # past goldbet_max_age or lost its Pin edge is refused before the click.
     response = _tip_check(item, odds, moment, gate, matches)
     if matches is not None:
         gate_reason = gate.reason(item, moment, matches) if gate is not None else None

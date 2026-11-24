@@ -104,8 +104,9 @@ class TipGate:
     usually already moved, which is why tips looked worse than a faster feed.
     When `require_goldbet_longer` is on and matched quotes are passed in, a tip
     is held unless Goldbet is strictly longer than Pinnacle on the same
-    market, period, line and side as the Goldbet selection. Soccer double chance
-    and European handicap tips skip that bar: they are surebets, not edge picks.
+    market, period, line and side as the Goldbet selection. Soccer double chance,
+    European handicap and CrossMarket (EH/DC surebet) tips skip that bar: they
+    are surebets, not same-side edge picks. Tennis totals still compare.
     """
 
     max_age: timedelta | None = timedelta(seconds=10)
@@ -141,11 +142,14 @@ class TipGate:
 
 
 _LONGER_EXEMPT = frozenset({EUROPEAN_HANDICAP, *DC_CODES})
+# CrossMarket wraps EH/DC surebet legs against a Pinnacle handicap; Pin has no
+# matching EH face, so same-side longer would always miss and kill the tip.
+_LONGER_EXEMPT_ITEMS = frozenset({EUROPEAN_HANDICAP, *DC_CODES, "CrossMarket"})
 
 
 def _goldbet_longer_reason(surebet: Surebet, matches) -> str | None:
     """Refuse tips where Goldbet is not strictly longer than same-side Pinnacle."""
-    if surebet.market in _LONGER_EXEMPT:
+    if surebet.market in _LONGER_EXEMPT_ITEMS:
         return None
     gold = next((leg for leg in surebet.legs if leg.book == "goldbet"), None)
     if gold is None:
@@ -154,7 +158,10 @@ def _goldbet_longer_reason(surebet: Surebet, matches) -> str | None:
     market = gold.market or (
         MONEYLINE if surebet.market in DC_CODES else surebet.market
     )
-    if not market or market == "CrossMarket":
+    # EH/DC gold legs inside another label still skip: Pin has no same face.
+    if market in _LONGER_EXEMPT:
+        return None
+    if not market:
         return "pinnacle_same_side_missing"
     period = gold.period or surebet.period
     line = gold.line if gold.line not in (None, "") else surebet.line
