@@ -96,8 +96,8 @@ class DetailCoverageTests(unittest.TestCase):
         self.assertEqual(_detail_age(unknown), DETAIL_DONE)
 
     def test_detail_refresh_orders_gaps_then_oldest_complete(self):
-        # Mirrors the sort key in refresh_missing_spreads: missing markets first,
-        # then the oldest complete odds so tip legs stay under goldbet_max_age.
+        # Mirrors the sort key in refresh_missing_spreads: Tennis ahead of other
+        # sports, then missing markets first, then the oldest complete odds.
         from surebet_scanner.goldbet_live import _SPORT_DETAIL_PRIORITY
 
         older = SimpleNamespace(
@@ -118,8 +118,14 @@ class DetailCoverageTests(unittest.TestCase):
             missing=frozenset({("Total", "FT")}),
             detail_at=NOW - timedelta(seconds=1),
         )
+        tennis_done = SimpleNamespace(
+            event_id="ten",
+            sport="Tennis",
+            missing=frozenset(),
+            detail_at=NOW - timedelta(seconds=0.5),
+        )
         ordered = sorted(
-            [newer, older, incomplete],
+            [newer, older, incomplete, tennis_done],
             key=lambda event: (
                 _SPORT_DETAIL_PRIORITY.get(event.sport, 9),
                 0 if event.missing else 1,
@@ -128,7 +134,10 @@ class DetailCoverageTests(unittest.TestCase):
                 event.event_id,
             ),
         )
-        self.assertEqual([event.event_id for event in ordered], ["gap", "old", "new"])
+        self.assertEqual(
+            [event.event_id for event in ordered], ["ten", "gap", "old", "new"]
+        )
+        self.assertEqual(_SPORT_DETAIL_PRIORITY["Tennis"], -1)
 
     def test_basketball_and_tennis_refresh_complete_details_fast(self):
         list_items: list = []
@@ -160,8 +169,9 @@ class DetailCoverageTests(unittest.TestCase):
             keys_present=markets.ALLOWED["Tennis"],
         )
         self.assertEqual(_detail_age(tennis), DETAIL_DONE_BY_SPORT["Tennis"])
+        self.assertEqual(DETAIL_DONE_BY_SPORT["Tennis"], 0.75)
         self.assertFalse(_needs_detail(tennis, NOW + timedelta(seconds=0.5)))
-        self.assertTrue(_needs_detail(tennis, NOW + timedelta(seconds=1.1)))
+        self.assertTrue(_needs_detail(tennis, NOW + timedelta(seconds=0.8)))
 
     def test_a_market_the_book_never_sends_is_asked_less_often(self):
         event = SimpleNamespace(detail_at=NOW, missing={("Total", "FT")}, detail_misses=3)

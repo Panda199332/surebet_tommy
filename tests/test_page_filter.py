@@ -373,11 +373,90 @@ def _matched(*quotes):
     )
 
 
+def _longer_board():
+    """Live board where Goldbet 2.10 beats same-side Pinnacle."""
+    return (_matched(_pin_quote("1.90")),)
+
+
 class TipGateTests(unittest.TestCase):
     """What the client cannot check, the tips endpoint refuses."""
 
     def test_a_current_tip_passes(self):
-        self.assertIsNone(TipGate().reason(gated_tip(), NOW))
+        self.assertIsNone(TipGate().reason(gated_tip(), NOW, _longer_board()))
+
+    def test_tennis_total_without_a_live_board_is_refused(self):
+        self.assertEqual(TipGate().reason(gated_tip(), NOW), "pinnacle_same_side_missing")
+        self.assertEqual(TipGate().reason(gated_tip(), NOW, ()), "pinnacle_same_side_missing")
+
+    def test_tennis_extreme_odds_are_refused(self):
+        # Late-match totals often print dead prices like Over 5.88; refuse the tip.
+        row = Surebet(
+            id="tennis|extreme",
+            sport="Tennis",
+            league="ATP",
+            home="Sinner",
+            away="Alcaraz",
+            period="FT",
+            market="Total",
+            line="22.5",
+            legs=(
+                gold_leg(0.0, "goldbet", odds="5.88"),
+                gold_leg(0.0, "pinnacle", odds="1.20", side=UNDER),
+            ),
+            profit=Decimal("0.05"),
+            detected_at=NOW,
+            flags=(),
+        )
+        self.assertEqual(TipGate().reason(row, NOW, _longer_board()), "extreme_odds")
+        # Cap at 4.00 inclusive: equal still passes the extreme check.
+        ok = Surebet(
+            id="tennis|cap",
+            sport="Tennis",
+            league="ATP",
+            home="Sinner",
+            away="Alcaraz",
+            period="FT",
+            market="Total",
+            line="22.5",
+            legs=(
+                gold_leg(0.0, "goldbet", odds="4.00"),
+                gold_leg(0.0, "pinnacle", odds="1.30", side=UNDER),
+            ),
+            profit=Decimal("0.05"),
+            detected_at=NOW,
+            flags=(),
+        )
+        board = (_matched(_pin_quote("3.50")),)
+        self.assertIsNone(TipGate().reason(ok, NOW, board))
+        self.assertIsNone(
+            TipGate(extreme_odds_cap=None).reason(row, NOW, _longer_board())
+        )
+
+    def test_soccer_extreme_odds_are_not_blocked_by_tennis_cap(self):
+        pick = GoldbetPick(sel_id="s1", event_id="e1", discipline_id="d1")
+        gold = Leg(
+            book="goldbet",
+            side=OVER,
+            odds=Decimal("5.50"),
+            stake=Decimal("0.5"),
+            received_at=NOW,
+            source_event_id="1",
+            home="Juventus",
+            away="Milan",
+            goldbet=pick,
+        )
+        pin = Leg(
+            book="pinnacle",
+            side=UNDER,
+            odds=Decimal("1.25"),
+            stake=Decimal("0.5"),
+            received_at=NOW,
+            source_event_id="2",
+            home="Juventus",
+            away="Milan",
+        )
+        row = surebet(legs=(gold, pin), profit=Decimal("0.05"), detected_at=NOW)
+        self.assertIsNone(TipGate(require_goldbet_longer=False).reason(row, NOW))
 
     def test_goldbet_must_be_longer_than_same_side_pinnacle(self):
         row = gated_tip()
@@ -496,31 +575,52 @@ class TipGateTests(unittest.TestCase):
         self.assertEqual(len(tips((row,), [LiveFilter()], NOW, None, TipGate(), longer)["surebets"]), 1)
 
     def test_a_stale_reference_leg_is_refused(self):
-        reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle"))), NOW)
+        reason = TipGate().reason(
+            gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle"))), NOW, _longer_board()
+        )
         self.assertEqual(reason, "pinnacle_stale")
 
     def test_a_stale_goldbet_leg_is_refused(self):
         # Soft-book prices move fast on site; tips hold back when Goldbet is older than 8s.
-        reason = TipGate().reason(gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle"))), NOW)
+        reason = TipGate().reason(
+            gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle"))), NOW, _longer_board()
+        )
         self.assertEqual(reason, "goldbet_stale")
 
     def test_a_goldbet_leg_inside_the_soft_limit_is_sent(self):
-        self.assertIsNone(TipGate().reason(gated_tip(ages=((8.0, "goldbet"), (0.0, "pinnacle"))), NOW))
+        self.assertIsNone(
+            TipGate().reason(
+                gated_tip(ages=((8.0, "goldbet"), (0.0, "pinnacle"))), NOW, _longer_board()
+            )
+        )
+
+    def test_dual_leg_freshness_both_must_pass(self):
+        # Either soft or reference aging out alone kills the tip before longer runs.
+        soft = gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle")))
+        ref = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
+        self.assertEqual(TipGate().reason(soft, NOW, _longer_board()), "goldbet_stale")
+        self.assertEqual(TipGate().reason(ref, NOW, _longer_board()), "pinnacle_stale")
 
     def test_a_stale_reference_on_a_third_book_is_refused_too(self):
-        reason = TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (11.0, "bet365"))), NOW)
+        reason = TipGate().reason(
+            gated_tip(ages=((0.0, "goldbet"), (11.0, "bet365"))), NOW, _longer_board()
+        )
         self.assertEqual(reason, "pinnacle_stale")
 
     def test_a_leg_exactly_at_the_limit_is_still_sent(self):
-        self.assertIsNone(TipGate().reason(gated_tip(ages=((0.0, "goldbet"), (10.0, "pinnacle"))), NOW))
+        self.assertIsNone(
+            TipGate().reason(
+                gated_tip(ages=((0.0, "goldbet"), (10.0, "pinnacle"))), NOW, _longer_board()
+            )
+        )
 
     def test_a_quiet_socket_refuses_every_tip(self):
         gate = TipGate(ws_max_silence=20.0, silent_seconds=lambda now: 25.0)
-        self.assertEqual(gate.reason(gated_tip(), NOW), "pinnacle_silent")
+        self.assertEqual(gate.reason(gated_tip(), NOW, _longer_board()), "pinnacle_silent")
 
     def test_a_socket_that_never_opened_is_not_a_silence(self):
         gate = TipGate(ws_max_silence=20.0, silent_seconds=lambda now: None)
-        self.assertIsNone(gate.reason(gated_tip(), NOW))
+        self.assertIsNone(gate.reason(gated_tip(), NOW, _longer_board()))
 
     def test_an_incomplete_goldbet_pick_is_refused(self):
         empty = GoldbetPick(sel_id="", event_id="e1", discipline_id="d1")
@@ -535,7 +635,7 @@ class TipGateTests(unittest.TestCase):
     def test_the_switch_turns_only_the_reference_checks_off(self):
         gate = TipGate(max_age=None, ws_max_silence=None, silent_seconds=lambda now: 25.0)
         stale = gated_tip(ages=((0.0, "goldbet"), (9.0, "pinnacle")))
-        self.assertIsNone(gate.reason(stale, NOW))
+        self.assertIsNone(gate.reason(stale, NOW, _longer_board()))
         empty = GoldbetPick(sel_id="", event_id="e1", discipline_id="d1")
         self.assertEqual(gate.reason(gated_tip(pick=empty), NOW), "goldbet_pick_incomplete")
 
@@ -543,11 +643,11 @@ class TipGateTests(unittest.TestCase):
 class GatedTipsTests(unittest.TestCase):
     def test_a_stale_tip_is_held_back(self):
         stale = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
-        payload = tips((stale,), [LiveFilter()], NOW, None, TipGate())
+        payload = tips((stale,), [LiveFilter()], NOW, None, TipGate(), _longer_board())
         self.assertEqual(payload["surebets"], [])
 
     def test_a_current_tip_is_sent(self):
-        payload = tips((gated_tip(),), [LiveFilter()], NOW, None, TipGate())
+        payload = tips((gated_tip(),), [LiveFilter()], NOW, None, TipGate(), _longer_board())
         self.assertEqual(len(payload["surebets"]), 1)
 
     def test_without_a_gate_nothing_changes(self):
@@ -556,12 +656,17 @@ class GatedTipsTests(unittest.TestCase):
 
     def test_gate_only_skips_the_filter_but_keeps_the_gate(self):
         self.assertEqual(
-            len(tips((gated_tip(),), [], NOW, None, TipGate(), gate_only=True)["surebets"]),
+            len(
+                tips(
+                    (gated_tip(),), [], NOW, None, TipGate(), _longer_board(), gate_only=True
+                )["surebets"]
+            ),
             1,
         )
         stale = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
         self.assertEqual(
-            tips((stale,), [], NOW, None, TipGate(), gate_only=True)["surebets"], []
+            tips((stale,), [], NOW, None, TipGate(), _longer_board(), gate_only=True)["surebets"],
+            [],
         )
 
 
@@ -579,36 +684,53 @@ class TipStatusTests(unittest.TestCase):
         )
 
     def test_an_open_fresh_tip_is_valid(self):
-        self.assertEqual(self.answer(), {"valid": True, "reason": "open"})
+        status = self.answer(matches=_longer_board())
+        self.assertTrue(status["valid"])
+        self.assertEqual(status["reason"], "open")
+
+    def test_bet_time_without_a_live_board_refuses_tennis(self):
+        self.assertEqual(
+            self.answer(),
+            {"valid": False, "reason": "pinnacle_same_side_missing"},
+        )
 
     def test_a_tip_the_engine_closed_is_not_open(self):
         self.assertEqual(self.answer(tip_id="gone")["reason"], "not_open")
 
     def test_a_stale_reference_closes_the_tip(self):
         stale = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
-        self.assertEqual(self.answer(rows=(stale,)), {"valid": False, "reason": "pinnacle_stale"})
+        status = self.answer(rows=(stale,), matches=_longer_board())
+        self.assertFalse(status["valid"])
+        self.assertEqual(status["reason"], "pinnacle_stale")
 
     def test_a_moved_goldbet_price_closes_the_tip(self):
-        self.assertEqual(self.answer(odds="2.20")["reason"], "goldbet_moved")
+        self.assertEqual(
+            self.answer(odds="2.20", matches=_longer_board())["reason"], "goldbet_moved"
+        )
 
     def test_the_price_is_compared_the_way_the_client_compares_it(self):
         for sent in ("2.1", "2.100", "2.104"):
             with self.subTest(sent=sent):
-                self.assertTrue(self.answer(odds=sent)["valid"])
+                self.assertTrue(self.answer(odds=sent, matches=_longer_board())["valid"])
         for sent in ("2.11", "2.094"):
             with self.subTest(sent=sent):
-                self.assertEqual(self.answer(odds=sent)["reason"], "goldbet_moved")
+                self.assertEqual(
+                    self.answer(odds=sent, matches=_longer_board())["reason"], "goldbet_moved"
+                )
 
     def test_a_missing_price_still_answers(self):
-        self.assertTrue(self.answer(odds="")["valid"])
+        self.assertTrue(self.answer(odds="", matches=_longer_board())["valid"])
 
     def test_a_broken_price_still_answers(self):
-        self.assertTrue(self.answer(odds="soon")["valid"])
+        self.assertTrue(self.answer(odds="soon", matches=_longer_board())["valid"])
 
     def test_an_incomplete_pick_is_refused_even_with_the_switch_off(self):
         empty = GoldbetPick(sel_id="", event_id="e1", discipline_id="d1")
         gate = TipGate(max_age=None, ws_max_silence=None)
-        self.assertEqual(self.answer(rows=(gated_tip(pick=empty),), gate=gate)["reason"], "goldbet_pick_incomplete")
+        self.assertEqual(
+            self.answer(rows=(gated_tip(pick=empty),), gate=gate)["reason"],
+            "goldbet_pick_incomplete",
+        )
 
     def test_bet_time_rechecks_tennis_longer_against_current_pinnacle(self):
         # Tip opened when Goldbet was longer; at click Pin has caught up → refuse.
@@ -627,6 +749,28 @@ class TipStatusTests(unittest.TestCase):
         status = self.answer(rows=(stale,), matches=(_matched(_pin_quote("1.90")),))
         self.assertEqual(status["valid"], False)
         self.assertEqual(status["reason"], "goldbet_stale")
+
+    def test_bet_time_refuses_extreme_tennis_odds(self):
+        row = Surebet(
+            id="tennis|extreme|bet",
+            sport="Tennis",
+            league="ATP",
+            home="Sinner",
+            away="Alcaraz",
+            period="FT",
+            market="Total",
+            line="22.5",
+            legs=(
+                gold_leg(0.0, "goldbet", odds="5.88"),
+                gold_leg(0.0, "pinnacle", odds="1.20", side=UNDER),
+            ),
+            profit=Decimal("0.05"),
+            detected_at=NOW,
+            flags=(),
+        )
+        status = tip_status((row,), row.id, "5.88", NOW, TipGate(), _longer_board())
+        self.assertEqual(status["valid"], False)
+        self.assertEqual(status["reason"], "extreme_odds")
 
     def test_cross_market_still_valid_at_bet_time_without_same_side_pin(self):
         gold = Leg(

@@ -87,14 +87,15 @@ DETAIL_OPEN = 1.0
 DETAIL_DONE = 5.0
 DETAIL_DONE_BY_SPORT = {
     "Basketball": 1.0,
-    "Tennis": 1.0,
+    # Tennis totals live on detail and tip within ~8s; refresh complete odds sooner.
+    "Tennis": 0.75,
     "Soccer": 1.0,
 }
 DETAIL_MISS_CAP = 30.0
 # Clock jump used by tests to clear an open/miss backoff (not the done cadence).
 DETAIL_REFRESH = timedelta(seconds=6)
-# Same priority across sports: fill missing markets first, then refresh odds.
-_SPORT_DETAIL_PRIORITY = {"Basketball": 0, "Tennis": 0, "Soccer": 0}
+# Tennis first among wanted events so tip legs stay under goldbet_max_age.
+_SPORT_DETAIL_PRIORITY = {"Tennis": -1, "Basketball": 0, "Soccer": 0}
 FRESH_HOLD = timedelta(seconds=8)
 REOPEN_PAUSE = 2
 

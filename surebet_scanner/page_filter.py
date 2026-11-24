@@ -107,6 +107,8 @@ class TipGate:
     market, period, line and side as the Goldbet selection. Soccer double chance,
     European handicap and CrossMarket (EH/DC surebet) tips skip that bar: they
     are surebets, not same-side edge picks. Tennis totals still compare.
+    Tennis tips also refuse extreme leg odds and require a live match board for
+    the longer check so a click cannot land on a dead late-match price.
     """
 
     max_age: timedelta | None = timedelta(seconds=10)
@@ -115,6 +117,8 @@ class TipGate:
     silent_seconds: Callable[[datetime], float | None] | None = None
     block_integer: bool = True
     require_goldbet_longer: bool = True
+    # Tennis Total/SetTotal: a leg above this is usually a late/dead board price.
+    extreme_odds_cap: Decimal | None = Decimal("4")
 
     def reason(self, surebet: Surebet, now: datetime, matches=None) -> str | None:
         """Why this surebet may not be a tip, or None when it may."""
@@ -122,6 +126,9 @@ class TipGate:
             return "goldbet_pick_incomplete"
         if self.block_integer and integer_line_tip(surebet):
             return "integer_line_blocked"
+        extreme = _tennis_extreme_odds_reason(surebet, self.extreme_odds_cap)
+        if extreme is not None:
+            return extreme
         if self.goldbet_max_age is not None:
             gold_ages = [now - leg.received_at for leg in surebet.legs if leg.book == "goldbet"]
             if gold_ages and max(gold_ages) > self.goldbet_max_age:
@@ -134,7 +141,15 @@ class TipGate:
                 silence = self.silent_seconds(now)
                 if silence is not None and silence > self.ws_max_silence:
                     return "pinnacle_silent"
-        if self.require_goldbet_longer and matches is not None:
+        # Tennis needs both soft and reference legs fresh together: if either
+        # side already failed its age check above, we never reach here.
+        if self.require_goldbet_longer and _tennis_total_tip(surebet):
+            if matches is None:
+                return "pinnacle_same_side_missing"
+            longer = _goldbet_longer_reason(surebet, matches)
+            if longer is not None:
+                return longer
+        elif self.require_goldbet_longer and matches is not None:
             longer = _goldbet_longer_reason(surebet, matches)
             if longer is not None:
                 return longer
@@ -145,6 +160,21 @@ _LONGER_EXEMPT = frozenset({EUROPEAN_HANDICAP, *DC_CODES})
 # CrossMarket wraps EH/DC surebet legs against a Pinnacle handicap; Pin has no
 # matching EH face, so same-side longer would always miss and kill the tip.
 _LONGER_EXEMPT_ITEMS = frozenset({EUROPEAN_HANDICAP, *DC_CODES, "CrossMarket"})
+_TENNIS_TOTAL_MARKETS = frozenset({TOTAL, SET_TOTAL})
+
+
+def _tennis_total_tip(surebet: Surebet) -> bool:
+    return surebet.sport == "Tennis" and surebet.market in _TENNIS_TOTAL_MARKETS
+
+
+def _tennis_extreme_odds_reason(surebet: Surebet, cap: Decimal | None) -> str | None:
+    """Refuse Tennis totals whose board prices look like a late/dead line."""
+    if cap is None or not _tennis_total_tip(surebet):
+        return None
+    for leg in surebet.legs:
+        if leg.odds is not None and leg.odds > cap:
+            return "extreme_odds"
+    return None
 
 
 def _goldbet_longer_reason(surebet: Surebet, matches) -> str | None:

@@ -114,8 +114,8 @@ def tip_status(
     item = next((row for row in surebets if row.id == tip_id), None)
     if item is None:
         return {"valid": False, "reason": "not_open"}
-    # Gate + moved-price check use the live matches so a tennis tip that aged
-    # past goldbet_max_age or lost its Pin edge is refused before the click.
+    # Gate re-runs on the live board: Tennis totals need matches for longer,
+    # refuse extreme/stale odds, then compare the client's screen price.
     response = _tip_check(item, odds, moment, gate, matches)
     if matches is not None:
         gate_reason = gate.reason(item, moment, matches) if gate is not None else None
