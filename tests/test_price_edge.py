@@ -11,12 +11,15 @@ from surebet_scanner.engine import SurebetEngine
 from surebet_scanner.match import MatchedEvent
 from surebet_scanner.models import (
     AWAY,
+    DOUBLE_CHANCE,
     DRAW,
+    EUROPEAN_HANDICAP,
     HOME,
     MONEYLINE,
     OVER,
     TOTAL,
     UNDER,
+    X_TWO,
     Quote,
 )
 from surebet_scanner.price_edge import goldbet_beats_pinnacle
@@ -192,6 +195,60 @@ class PriceEdgeScanTests(unittest.TestCase):
         result = engine.update(listed, NOW)
         self.assertEqual(result.opened, ())
         self.assertEqual(result.compares, ())
+
+    def test_double_chance_and_european_handicap_skip_the_pinnacle_bar(self):
+        rows = [
+            q(side=X_TWO, odds="1.80", market=DOUBLE_CHANCE, line=None),
+            q(book="pinnacle", side=X_TWO, odds="2.00", market=DOUBLE_CHANCE, line=None, source_event_id="2"),
+            q(side=HOME, odds="2.80", market=EUROPEAN_HANDICAP, line="1"),
+            q(book="pinnacle", side=HOME, odds="3.00", market=EUROPEAN_HANDICAP, line="1", source_event_id="2"),
+            q(side=OVER, odds="1.90"),
+            q(book="pinnacle", side=OVER, odds="2.00", source_event_id="2"),
+        ]
+        kept = goldbet_beats_pinnacle(rows, NOW, KEEP)
+        gold = {(quote.market, quote.side) for quote in kept if quote.book == "goldbet"}
+        self.assertEqual(gold, {(DOUBLE_CHANCE, X_TWO), (EUROPEAN_HANDICAP, HOME)})
+
+    def test_goldbet_double_chance_opens_against_pinnacle_moneyline(self):
+        engine = SurebetEngine(Settings())
+        scanner = Scanner(Settings(), [], None, engine, None)
+        row = event(
+            q(side=X_TWO, odds="2.20", market=DOUBLE_CHANCE, line=None),
+            q(book="pinnacle", side=HOME, odds="2.20", market=MONEYLINE, line=None, source_event_id="2"),
+            # Goldbet moneyline loses the price-edge bar and must not be required.
+            q(side=HOME, odds="2.00", market=MONEYLINE, line=None),
+            q(book="pinnacle", side=HOME, odds="2.50", market=MONEYLINE, line=None, source_event_id="2"),
+        )
+        listed = scanner._price_edge_matches([row], NOW)
+        result = engine.update(listed, NOW)
+        self.assertEqual({item.market for item in result.opened}, {"DC-01"})
+        legs = result.opened[0].legs
+        self.assertEqual({(leg.book, leg.market, leg.side) for leg in legs}, {
+            ("goldbet", DOUBLE_CHANCE, X_TWO),
+            ("pinnacle", MONEYLINE, HOME),
+        })
+
+    def test_european_handicap_opens_without_beating_pinnacle(self):
+        engine = SurebetEngine(Settings())
+        scanner = Scanner(Settings(), [], None, engine, None)
+        row = event(
+            q(side=HOME, odds="3.05", market=EUROPEAN_HANDICAP, line="1"),
+            q(book="pinnacle", side=HOME, odds="3.20", market=EUROPEAN_HANDICAP, line="1", source_event_id="2"),
+            q(side=DRAW, odds="3.40", market=EUROPEAN_HANDICAP, line="1"),
+            q(book="pinnacle", side=DRAW, odds="3.10", market=EUROPEAN_HANDICAP, line="1", source_event_id="2"),
+            q(side=AWAY, odds="3.30", market=EUROPEAN_HANDICAP, line="1"),
+            q(book="pinnacle", side=AWAY, odds="3.00", market=EUROPEAN_HANDICAP, line="1", source_event_id="2"),
+        )
+        listed = scanner._price_edge_matches([row], NOW)
+        result = engine.update(listed, NOW)
+        self.assertEqual(len(result.opened), 1)
+        self.assertEqual(result.opened[0].market, EUROPEAN_HANDICAP)
+        # Goldbet Home stays on the board even below Pinnacle; the engine still
+        # picks the best book per side for the three-way surebet.
+        self.assertEqual(
+            {(leg.book, leg.side) for leg in result.opened[0].legs},
+            {("pinnacle", HOME), ("goldbet", DRAW), ("goldbet", AWAY)},
+        )
 
 
 if __name__ == "__main__":

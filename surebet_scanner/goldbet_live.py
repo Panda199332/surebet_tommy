@@ -4,8 +4,8 @@ After Edge opens the session, it reads the overview and details with the same co
 either through the page itself (browser mode) or with a direct request whose TLS and
 HTTP/2 fingerprint is copied from a browser (tls mode). The site refuses a plain Python
 request with 403, so tls mode falls back to the page as soon as the direct client fails.
-tls mode keeps a single Edge for the cookies of every sport, while browser mode gives
-each sport its own Edge and page.
+tls mode keeps a single Edge for the cookies of every sport and runs one overview+detail
+worker per sport on that session, while browser mode gives each sport its own Edge and page.
 The overview refreshes on its own interval, and only events matched to Pinnacle are topped up from details.
 The result is the goldbet-live items that parse_goldbet reads.
 """
@@ -77,7 +77,7 @@ DETAIL_PAUSE_FLOOR = 0.25
 DETAIL_FAST = 0.8
 DETAIL_SLOW = 1.5
 # Which sports say where their payload went, and how often at most.
-FUNNEL_SPORTS = frozenset({"Basketball"})
+FUNNEL_SPORTS = frozenset({"Soccer"})
 FUNNEL_SECONDS = 10.0
 # How often an event is asked again: sooner while a market the boards may hold is
 # still missing; once complete, re-ask on a sport cadence so odds do not freeze.
@@ -410,12 +410,21 @@ def _id_groups(source: "GoldbetLiveSource") -> tuple[tuple[tuple[int, ...], floa
     return tuple(groups)
 
 
-def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[int, ...] | None = None, loop_floor: float | None = None) -> None:
-    _step(session.goto, HOME_URL)
-    if source.stopped():
-        return
-    while not source.stopped() and not _step(session.goto, LIVE_URL):
-        source._stop.wait(1)
+def run_session(
+    source: "GoldbetLiveSource",
+    session,
+    sleep,
+    sport_ids: tuple[int, ...] | None = None,
+    loop_floor: float | None = None,
+    *,
+    skip_nav: bool = False,
+) -> None:
+    if not skip_nav:
+        _step(session.goto, HOME_URL)
+        if source.stopped():
+            return
+        while not source.stopped() and not _step(session.goto, LIVE_URL):
+            source._stop.wait(1)
     detail_sports = None if sport_ids is None else _sports_for_ids(tuple(sport_ids))
     if sport_ids is None:
         groups = _id_groups(source)
@@ -424,6 +433,7 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
     else:
         groups = ((tuple(sport_ids), source.interval if loop_floor is None else loop_floor),)
     done = threading.Event()
+    pace_key = "*" if detail_sports is None else ",".join(sorted(detail_sports))
 
     def details() -> None:
         while not source.stopped() and not done.is_set() and not source.session_needs_recover():
@@ -436,17 +446,18 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
                 detail_ok = False
                 # A block is answered with a long pause and the smallest batch, so the
                 # page is not hammered while it is refusing.
-                source.block_detail()
+                source.block_detail(key=pace_key)
                 source.reopen_live(session)
             except GoldbetSessionDead:
                 detail_ok = False
                 done.set()
                 spent = time.monotonic() - started
-                pause = source.note_detail_round(spent, jobs)
-                state = source.detail_state()
+                pause = source.note_detail_round(spent, jobs, key=pace_key)
+                state = source.detail_state(key=pace_key)
                 timing = {
                     "loop": "detail",
                     "mode": getattr(source, "fetch_mode", ""),
+                    "sports": sorted(detail_sports) if detail_sports else [],
                     "detail_s": round(spent, 3),
                     "detail_jobs": jobs,
                     "detail_ok": detail_ok,
@@ -462,13 +473,14 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
                 detail_ok = False
                 logger.warning("goldbet detail loop failed")
             spent = time.monotonic() - started
-            pause = source.note_detail_round(spent, jobs)
-            state = source.detail_state()
+            pause = source.note_detail_round(spent, jobs, key=pace_key)
+            state = source.detail_state(key=pace_key)
             if source.stopped() or done.is_set() or source.session_needs_recover():
                 return
             timing = {
                 "loop": "detail",
                 "mode": getattr(source, "fetch_mode", ""),
+                "sports": sorted(detail_sports) if detail_sports else [],
                 "detail_s": round(spent, 3),
                 "detail_jobs": jobs,
                 "detail_ok": detail_ok,
@@ -535,7 +547,8 @@ def run_session(source: "GoldbetLiveSource", session, sleep, sport_ids: tuple[in
         except GoldbetSessionDead:
             source.mark_session_dead("recover")
 
-    thread = threading.Thread(target=details, name="goldbet-detail", daemon=True)
+    detail_name = "goldbet-detail" if pace_key == "*" else f"goldbet-detail-{pace_key.lower()}"
+    thread = threading.Thread(target=details, name=detail_name, daemon=True)
     workers = [
         threading.Thread(
             target=overview_worker,
@@ -623,17 +636,108 @@ def _run_one_edge(source: "GoldbetLiveSource", sport_ids: tuple[int, ...] | None
             session.close()
 
 
+def _run_tls_shared_edge(source: "GoldbetLiveSource") -> None:
+    """One Edge for cookies; one overview+detail worker per sport sharing that session."""
+    sports = ",".join(sorted(source.sports))
+    logger.info("goldbet tls edge start sports=%s", sports)
+    session = None
+    try:
+        while not source.stopped():
+            try:
+                if session is None or not session.process_alive():
+                    if session is not None:
+                        source.clear_session(session)
+                        session.close()
+                        session = None
+                    session = CdpSession(
+                        source.proxy,
+                        source.ingest_leo,
+                        fetch_mode=source.fetch_mode,
+                        impersonate=source.impersonate,
+                    )
+                    session.open()
+                else:
+                    session.reconnect()
+                source.bind_session(session)
+                _step(session.goto, HOME_URL)
+                if source.stopped():
+                    return
+                while not source.stopped() and not _step(session.goto, LIVE_URL):
+                    source._stop.wait(1)
+                if source.stopped():
+                    return
+                specs = _edge_specs(source)
+                if not specs:
+                    return
+                bound = session
+
+                def sport_worker(sport_ids: tuple[int, ...], loop_floor: float) -> None:
+                    try:
+                        run_session(
+                            source,
+                            bound,
+                            source.sleep_with_odds,
+                            sport_ids,
+                            loop_floor,
+                            skip_nav=True,
+                        )
+                    except GoldbetSessionDead:
+                        source.mark_session_dead("recover")
+
+                workers = [
+                    threading.Thread(
+                        target=sport_worker,
+                        args=(sport_ids, loop_floor),
+                        name="goldbet-tls-"
+                        + "-".join(str(sport_id) for sport_id in sport_ids),
+                        daemon=True,
+                    )
+                    for sport_ids, loop_floor in specs
+                ]
+                for worker in workers:
+                    worker.start()
+                for worker in workers:
+                    worker.join()
+                if source.session_needs_recover() and not source.stopped():
+                    raise GoldbetSessionDead("recover")
+            except FileNotFoundError:
+                logger.warning("no edge found so goldbet live will not start")
+                source.mark_failed()
+                return
+            except ProxyAuthError as exc:
+                logger.warning("could not open the goldbet proxy: %s", exc)
+                source.mark_failed()
+                return
+            except GoldbetSessionDead as exc:
+                logger.warning("goldbet session ended (%s), reopening Edge", exc)
+                source.mark_failed()
+                if session is not None:
+                    session.drop_sockets()
+                if not source.stopped():
+                    source._stop.wait(REOPEN_PAUSE)
+            except Exception:
+                logger.exception("goldbet collection stopped")
+                source.mark_failed()
+                if session is not None:
+                    session.drop_sockets()
+                if not source.stopped():
+                    source._stop.wait(REOPEN_PAUSE)
+    finally:
+        if session is not None:
+            source.clear_session(session)
+            session.close()
+
+
 def run_browser(source: "GoldbetLiveSource") -> None:
     """One Edge per sport, or a single Edge when a direct client sends the requests.
 
     The tls client opens its own connections, so one Edge is enough to keep the
-    cookies fresh for every sport.
+    cookies fresh. Sport overview and detail loops still run as one worker each.
     """
-    specs: tuple
     if source.fetch_mode == FETCH_TLS:
-        specs = ((None, None),)
-    else:
-        specs = _edge_specs(source)
+        _run_tls_shared_edge(source)
+        return
+    specs = _edge_specs(source)
     threads = [
         threading.Thread(
             target=_run_one_edge,
@@ -2257,9 +2361,9 @@ class GoldbetLiveSource:
         self.impersonate = impersonate or DEFAULT_GOLDBET_IMPERSONATE
         self._matched_ids: set[str] = set()
         self._wanted_ids: set[str] = set()
-        self._detail_batch = DETAIL_BATCH
-        self._detail_blocked_until: datetime | None = None
-        self._detail_pending = 0
+        self._detail_batch_by: dict[str, int] = {}
+        self._detail_blocked_until_by: dict[str, datetime | None] = {}
+        self._detail_pending_by: dict[str, int] = {}
         self._reopen_lock = threading.Lock()
         self._runner = runner or run_browser
         self._now = now or (lambda: datetime.now(timezone.utc))
@@ -2731,11 +2835,13 @@ class GoldbetLiveSource:
 
         The batch is chosen by time, not by an hour budget: the events are ordered by
         the markets they still lack, a cursor rotates through them so no sport starves,
-        and the round is sized by how long the last one took.
+        and the round is sized by how long the last one took. TLS sport workers keep
+        their own batch and cursor so soccer cannot starve basketball.
         """
         now = self._now()
+        cursor_key = "*" if sports is None else ",".join(sorted(sports))
         with self._lock:
-            blocked = self._detail_blocked_until
+            blocked = self._detail_blocked_until_by.get(cursor_key)
             if blocked is not None and now < blocked:
                 return 0
             wanted = set(self._wanted_ids)
@@ -2748,7 +2854,7 @@ class GoldbetLiveSource:
                 if not _needs_detail(event, now):
                     continue
                 missing.append(event)
-            self._detail_pending = len(missing)
+            self._detail_pending_by[cursor_key] = len(missing)
             if not missing:
                 return 0
             missing.sort(
@@ -2759,9 +2865,9 @@ class GoldbetLiveSource:
                     event.event_id,
                 )
             )
-            cursor_key = "*" if sports is None else ",".join(sorted(sports))
+            batch_size = self._detail_batch_by.setdefault(cursor_key, DETAIL_BATCH)
             start = self._spread_cursor.get(cursor_key, 0) % len(missing)
-            size = min(self._detail_batch, len(missing))
+            size = min(batch_size, len(missing))
             batch = [missing[(start + offset) % len(missing)] for offset in range(size)]
             self._spread_cursor[cursor_key] = start + size
             before = {event.event_id: len(event.missing) for event in batch}
@@ -2891,39 +2997,41 @@ class GoldbetLiveSource:
         )
         return len(jobs)
 
-    def note_detail_round(self, seconds: float, jobs: int) -> float:
+    def note_detail_round(self, seconds: float, jobs: int, key: str = "*") -> float:
         """Chooses the next batch and pause from how long this round took.
 
         A round slower than `DETAIL_SLOW` shrinks the batch, a fast one grows it back,
         and the pause keeps a round plus its pause near `DETAIL_TARGET`, so the wanted
-        events are covered in seconds instead of being rationed per hour.
+        events are covered in seconds instead of being rationed per hour. Each sport
+        worker keeps its own key so TLS pacing does not cross sports.
         """
         with self._lock:
+            batch = self._detail_batch_by.setdefault(key, DETAIL_BATCH)
             if seconds > DETAIL_SLOW:
-                self._detail_batch = max(DETAIL_BATCH_MIN, int(self._detail_batch * 0.75))
-            elif seconds < DETAIL_FAST and jobs >= self._detail_batch:
-                self._detail_batch = min(DETAIL_BATCH, self._detail_batch + DETAIL_BATCH_STEP)
-            batch = self._detail_batch
-            pending = self._detail_pending
+                batch = max(DETAIL_BATCH_MIN, int(batch * 0.75))
+            elif seconds < DETAIL_FAST and jobs >= batch:
+                batch = min(DETAIL_BATCH, batch + DETAIL_BATCH_STEP)
+            self._detail_batch_by[key] = batch
+            pending = self._detail_pending_by.get(key, 0)
         pause = max(DETAIL_PAUSE_FLOOR, DETAIL_TARGET - seconds)
         if pending > batch * 2:
             pause = min(pause, 0.5)
         return pause
 
-    def block_detail(self, seconds: float = 600.0) -> None:
+    def block_detail(self, seconds: float = 600.0, key: str = "*") -> None:
         """Stops asking for details after a block, at the smallest pace, then resumes."""
         now = self._now()
         with self._lock:
-            self._detail_blocked_until = now + timedelta(seconds=seconds)
-            self._detail_batch = DETAIL_BATCH_MIN
+            self._detail_blocked_until_by[key] = now + timedelta(seconds=seconds)
+            self._detail_batch_by[key] = DETAIL_BATCH_MIN
 
-    def detail_state(self) -> dict:
+    def detail_state(self, key: str = "*") -> dict:
         """What the detail loop is doing, so the funnel line can show it."""
         with self._lock:
-            blocked = self._detail_blocked_until
+            blocked = self._detail_blocked_until_by.get(key)
             return {
-                "batch": self._detail_batch,
-                "pending": self._detail_pending,
+                "batch": self._detail_batch_by.get(key, DETAIL_BATCH),
+                "pending": self._detail_pending_by.get(key, 0),
                 "blocked": bool(blocked is not None and self._now() < blocked),
             }
 

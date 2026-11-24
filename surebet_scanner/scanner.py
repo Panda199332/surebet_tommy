@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -24,9 +25,10 @@ from .sink import SurebetSink
 
 logger = logging.getLogger("surebet")
 _QUARTER_PERIODS = frozenset({"Q1", "Q2", "Q3", "Q4"})
-# Which sports say where their events went, and how often at most.
-FUNNEL_SPORTS = frozenset({"Basketball"})
+# Soccer only: where events went, and a short cause line when surebets die.
+FUNNEL_SPORTS = frozenset({"Soccer"})
 FUNNEL_SECONDS = 10.0
+_SOCCER = "Soccer"
 
 
 class Scanner:
@@ -73,11 +75,13 @@ class Scanner:
             mark = getattr(source, "set_wanted_ids", None) or getattr(source, "set_matched_ids", None)
             if mark:
                 mark(wanted)
-        listed = self._price_edge_matches(self._allowed_matches(matches), now)
+        allowed = self._allowed_matches(matches)
+        listed = self._price_edge_matches(allowed, now)
         specs = getattr(self.sink, "specs", ())
         result = self.engine.update(listed, now, specs or None)
         result = annotate(result, listed, now, self.settings.max_leg_age)
         computed = clock()
+        self._log_soccer_cause(quotes, matches, allowed, listed, result)
         self._log_quarter_moneyline(quotes, matches, result)
         self._log_line_ladder(listed)
         self.sink.publish(result, self.board, matches, self.matcher.pending)
@@ -110,7 +114,8 @@ class Scanner:
 
         Matching still used every quote. The engine and the EV attach only see the
         ones that clear this bar, so a goldbet leg at or below Pinnacle can never
-        open a surebet, middle, double chance or cross-market row.
+        open a same-line surebet or middle. Soccer double chance and European
+        handicap skip the bar and still reach the engine.
         """
         listed = []
         for event in matches:
@@ -192,6 +197,72 @@ class Scanner:
                 len(events.get((sport, "pinnacle"), ())),
                 matched.get(sport, 0),
             )
+
+    def _log_soccer_cause(self, quotes, matches, allowed, listed, result) -> None:
+        """One short Soccer line naming where candidates died this cycle.
+
+        Counts stay small on purpose: book events → match → price-edge goldbet quotes
+        → compares/open, plus the top unmatched and scan drop reasons.
+        """
+        now = self.clock()
+        last = self._funnel_at.get("soccer_cause")
+        if last is not None and (now - last).total_seconds() < FUNNEL_SECONDS:
+            return
+        self._funnel_at["soccer_cause"] = now
+
+        books: dict[str, set[str]] = {}
+        for quote in quotes:
+            if quote.sport == _SOCCER:
+                books.setdefault(quote.book, set()).add(quote.source_event_id)
+
+        matched_n = sum(1 for event in matches if event.sport == _SOCCER)
+        edge_n = sum(1 for event in listed if event.sport == _SOCCER)
+        gold_before = sum(
+            1
+            for event in allowed
+            if event.sport == _SOCCER
+            for quote in event.quotes
+            if quote.book == "goldbet"
+        )
+        gold_after = sum(
+            1
+            for event in listed
+            if event.sport == _SOCCER
+            for quote in event.quotes
+            if quote.book == "goldbet"
+        )
+        compares_n = sum(1 for item in result.compares if item.sport == _SOCCER)
+        open_n = sum(1 for item in result.opened if item.sport == _SOCCER)
+
+        unmatched = Counter()
+        for row in getattr(self.matcher, "unmatched", ()) or ():
+            event = getattr(row, "event", None)
+            if event is not None and getattr(event, "sport", "") == _SOCCER:
+                unmatched[getattr(row, "reason", "unknown")] += 1
+
+        drops = Counter()
+        stats = self.engine.stats
+        for (event_id, _period, _market), reason in getattr(stats, "drops", {}).items():
+            if str(event_id).startswith(f"{_SOCCER}|"):
+                drops[reason] += 1
+        for item_id, reason in getattr(stats, "reasons", {}).items():
+            if str(item_id).startswith(f"{_SOCCER}|"):
+                drops[str(reason).split(":", 1)[-1]] += 1
+
+        logger.info(
+            "soccer cause goldbet=%s pinnacle=%s matched=%s edge=%s gold=%s->%s "
+            "compares=%s open=%s unmatched=%s drops=%s",
+            len(books.get("goldbet", ())),
+            len(books.get("pinnacle", ())),
+            matched_n,
+            edge_n,
+            gold_before,
+            gold_after,
+            compares_n,
+            open_n,
+            dict(unmatched.most_common(5)) or "-",
+            dict(drops.most_common(6)) or "-",
+        )
 
     def _count_unmatched(self, matches) -> None:
         """Counts the events one book did not match, and says why for each of them.

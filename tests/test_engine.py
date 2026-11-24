@@ -1000,7 +1000,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([item.kind for item in half.opened], ["surebet"])
         self.assertEqual(half.opened[0].line, "2.5")
 
-    def test_three_way_european_handicap_does_not_open_alone(self):
+    def test_three_way_european_handicap_opens_as_surebet(self):
         rows = [
             q(sport="Soccer", market="EuropeanHandicap", line=Decimal("-1"), side=HOME, odds=Decimal("3.10"), score="0-0"),
             q(
@@ -1025,9 +1025,11 @@ class EngineTests(unittest.TestCase):
             ),
         ]
         result = SurebetEngine(Settings()).update([event(rows, sport="Soccer")], NOW)
-        self.assertEqual(result.opened, ())
-        self.assertEqual(result.compares, ())
-        self.assertEqual(result.compared, 0)
+        self.assertEqual(len(result.opened), 1)
+        self.assertEqual(result.opened[0].market, "EuropeanHandicap")
+        self.assertEqual(result.opened[0].line, "-1")
+        self.assertEqual({leg.book for leg in result.opened[0].legs}, {"goldbet", "pinnacle", "betfair"})
+        self.assertEqual(result.compared, 1)
 
     def test_middle_stays_open_and_closes_when_the_pair_disappears(self):
         engine = SurebetEngine(Settings())

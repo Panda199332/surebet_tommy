@@ -391,6 +391,38 @@ class TipGateTests(unittest.TestCase):
         )
         self.assertIsNone(TipGate(require_goldbet_longer=False).reason(row, NOW, short))
 
+    def test_double_chance_and_european_handicap_skip_the_longer_bar(self):
+        short = (_matched(_pin_quote("9.00")),)
+        for market in ("DC-01", "EuropeanHandicap"):
+            with self.subTest(market=market):
+                row = Surebet(
+                    id="soccer|1",
+                    sport="Soccer",
+                    league="Serie A",
+                    home="Juventus",
+                    away="Milan",
+                    period="FT",
+                    market=market,
+                    line="-1" if market == "EuropeanHandicap" else "",
+                    legs=(
+                        gold_leg(side=HOME, odds="2.00"),
+                        Leg(
+                            book="pinnacle",
+                            side=AWAY if market == "DC-01" else DRAW,
+                            odds=Decimal("2.20"),
+                            stake=Decimal("0.5"),
+                            received_at=NOW,
+                            source_event_id="2",
+                            home="Juventus",
+                            away="Milan",
+                        ),
+                    ),
+                    profit=Decimal("0.05"),
+                    detected_at=NOW,
+                    flags=(),
+                )
+                self.assertIsNone(TipGate().reason(row, NOW, short))
+
     def test_tips_endpoint_holds_when_goldbet_is_not_longer(self):
         row = gated_tip()
         short = (_matched(_pin_quote("2.20")),)

@@ -50,23 +50,25 @@ _TENNIS_SET_PERIODS = SET_PERIODS
 _NONE: frozenset[str] = frozenset()
 # The markets the screenshots cover, and the periods each one runs in. This is the
 # whole contract with the client: a market outside it is out of scope, not a defect.
-# European handicap and Asian handicap are cross-market legs only, so they are not
-# scanned as standalone markets here.
+# Asian handicap stays a cross-market leg only. European handicap is a three-way
+# surebet on its own line; double chance is paired with moneyline below.
 _MARKET_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
     "Soccer": {
         TOTAL: _SOCCER_PERIODS,
         DRAW_NO_BET: _SOCCER_PERIODS,
         MONEYLINE: _SOCCER_PERIODS,
+        EUROPEAN_HANDICAP: _SOCCER_PERIODS,
     },
     "Basketball": {TOTAL: _BASKET_TOTAL_PERIODS},
     "Tennis": {TOTAL: frozenset({"FT"}), SET_TOTAL: _TENNIS_SET_PERIODS},
 }
-_CROSS_ONLY_MARKETS = frozenset({DOUBLE_CHANCE, EUROPEAN_HANDICAP, SPREAD})
+_CROSS_ONLY_MARKETS = frozenset({DOUBLE_CHANCE, SPREAD})
 _MARKET_SIDES: dict[str, tuple[str, ...]] = {
     TOTAL: (OVER, UNDER),
     SET_TOTAL: (OVER, UNDER),
     DRAW_NO_BET: (HOME, AWAY),
     MONEYLINE: (HOME, DRAW, AWAY),
+    EUROPEAN_HANDICAP: (HOME, DRAW, AWAY),
 }
 
 
@@ -326,10 +328,15 @@ def _take_best(target: dict[str, Surebet], item: Surebet) -> None:
         target[item.id] = item
 
 
+# Both orientations: goldbet moneyline vs pinnacle DC, and goldbet DC vs pinnacle
+# moneyline. Same tip codes so the page filter still treats them as double chance.
 _DC_PAIRS = (
     ("DC-01", "goldbet", MONEYLINE, HOME, "pinnacle", DOUBLE_CHANCE, X_TWO),
+    ("DC-01", "pinnacle", MONEYLINE, HOME, "goldbet", DOUBLE_CHANCE, X_TWO),
     ("DC-03", "goldbet", MONEYLINE, DRAW, "pinnacle", DOUBLE_CHANCE, ONE_TWO),
+    ("DC-03", "pinnacle", MONEYLINE, DRAW, "goldbet", DOUBLE_CHANCE, ONE_TWO),
     ("DC-05", "goldbet", MONEYLINE, AWAY, "pinnacle", DOUBLE_CHANCE, ONE_X),
+    ("DC-05", "pinnacle", MONEYLINE, AWAY, "goldbet", DOUBLE_CHANCE, ONE_X),
 )
 
 
@@ -359,13 +366,28 @@ def _collect_double_chance(event, period, now, flags, settings, opened, found, v
             continue
         profit = _ONE / implied - 1
         legs = (_dc_leg(left, implied), _dc_leg(right, implied))
-        views.append(_dc_surebet(event, identity, period, code, legs, profit, now, flags))
+        item = _dc_surebet(event, identity, period, code, legs, profit, now, flags)
+        _keep_best_view(views, item)
         if profit < settings.min_profit:
-            stats.item("scan", "below_min_profit", views[-1])
+            stats.item("scan", "below_min_profit", item)
             continue
         previous = opened.get(identity)
         detected = previous.detected_at if previous else now
-        found[identity] = _dc_surebet(event, identity, period, code, legs, profit, detected, flags)
+        better = _dc_surebet(event, identity, period, code, legs, profit, detected, flags)
+        current = found.get(identity)
+        if current is None or better.profit > current.profit:
+            found[identity] = better
+
+
+def _keep_best_view(views: list[Surebet], item: Surebet) -> None:
+    """One orientation per DC code; keep the higher profit in the compare list."""
+    for index, row in enumerate(views):
+        if row.id != item.id:
+            continue
+        if item.profit > row.profit:
+            views[index] = item
+        return
+    views.append(item)
 
 
 def _priced(event: MatchedEvent, book: str, market: str, side: str, period: str, now: datetime, max_age) -> Quote | None:

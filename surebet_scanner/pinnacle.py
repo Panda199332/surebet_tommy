@@ -80,7 +80,7 @@ _raw_dropped = 0
 
 SPORT_IDS = {"Soccer": 1, "Tennis": 2, "Basketball": 3}
 # Which sports say where their payload went, and how often at most.
-FUNNEL_SPORTS = frozenset({"Basketball"})
+FUNNEL_SPORTS = frozenset({"Soccer"})
 FUNNEL_SECONDS = 10.0
 SPORT_BY_ID = {sport_id: name for name, sport_id in SPORT_IDS.items()}
 SCALE_MAX_RPS = 30

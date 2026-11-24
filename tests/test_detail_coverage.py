@@ -162,7 +162,7 @@ class DetailCoverageTests(unittest.TestCase):
         source.block_detail(600)
         self.assertEqual(source.refresh_missing_spreads(session), 0)
         self.assertEqual(session.calls, [])
-        source._detail_blocked_until = None
+        source._detail_blocked_until_by["*"] = None
         self.assertGreaterEqual(source.refresh_missing_spreads(session), 1)
         self.assertTrue(session.calls)
 

@@ -104,7 +104,8 @@ class TipGate:
     usually already moved, which is why tips looked worse than a faster feed.
     When `require_goldbet_longer` is on and matched quotes are passed in, a tip
     is held unless Goldbet is strictly longer than Pinnacle on the same
-    market, period, line and side as the Goldbet selection.
+    market, period, line and side as the Goldbet selection. Soccer double chance
+    and European handicap tips skip that bar: they are surebets, not edge picks.
     """
 
     max_age: timedelta | None = timedelta(seconds=10)
@@ -139,8 +140,13 @@ class TipGate:
         return None
 
 
+_LONGER_EXEMPT = frozenset({EUROPEAN_HANDICAP, *DC_CODES})
+
+
 def _goldbet_longer_reason(surebet: Surebet, matches) -> str | None:
     """Refuse tips where Goldbet is not strictly longer than same-side Pinnacle."""
+    if surebet.market in _LONGER_EXEMPT:
+        return None
     gold = next((leg for leg in surebet.legs if leg.book == "goldbet"), None)
     if gold is None:
         return "goldbet_pick_incomplete"

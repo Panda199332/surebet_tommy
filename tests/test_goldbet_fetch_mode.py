@@ -409,11 +409,12 @@ class SourceWiringTests(unittest.TestCase):
         finally:
             scanner.close()
 
-    def test_tls_mode_opens_one_edge_for_every_sport(self):
+    def test_tls_mode_opens_one_edge_and_one_worker_per_sport(self):
         source = GoldbetLiveSource(runner=lambda _source: None, fetch_mode="tls", impersonate="edge101")
         sessions = []
         opened = []
         asked = []
+        nav = []
 
         class Fake:
             def __init__(self, proxy, on_leo, fetch_mode="", impersonate=""):
@@ -436,9 +437,14 @@ class SourceWiringTests(unittest.TestCase):
             def close(self):
                 return None
 
-        def runner(current, session, sleep, sport_ids=None, loop_floor=None):
-            asked.append((sport_ids, loop_floor))
-            current._stop.set()
+            def goto(self, url):
+                nav.append(url)
+
+        def runner(current, session, sleep, sport_ids=None, loop_floor=None, *, skip_nav=False):
+            asked.append((sport_ids, loop_floor, skip_nav))
+            # Stop after every sport worker has reported in.
+            if len(asked) >= 3:
+                current._stop.set()
 
         with (
             patch.object(goldbet_live, "CdpSession", Fake),
@@ -447,9 +453,17 @@ class SourceWiringTests(unittest.TestCase):
             goldbet_live.run_browser(source)
         self.assertEqual(len(sessions), 1)
         self.assertEqual(opened, [1])
-        self.assertEqual(asked, [(None, None)])
+        self.assertEqual(
+            sorted(asked),
+            [
+                ((1,), source.interval, True),
+                ((2,), goldbet_live.BASKETBALL_OVERVIEW_PAUSE, True),
+                ((5,), source.interval, True),
+            ],
+        )
         self.assertEqual(sessions[0].mode, "tls")
         self.assertEqual(sessions[0].agent, "edge101")
+        self.assertTrue(nav)
 
     def test_browser_mode_opens_one_edge_per_sport(self):
         source = GoldbetLiveSource(runner=lambda _source: None, fetch_mode="browser")

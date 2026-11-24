@@ -1428,15 +1428,15 @@ class FunnelLogTests(unittest.TestCase):
     def test_the_funnel_names_both_books(self):
         scanner = self._scanner()
         quotes = [
-            q(sport="Basketball", source_event_id="1", home="Lakers", away="Celtics"),
-            q(sport="Basketball", source_event_id="2", home="Heat", away="Bulls"),
-            q(sport="Basketball", book="pinnacle", source_event_id="9", home="Lakers", away="Celtics"),
+            q(sport="Soccer", source_event_id="1", home="Juventus", away="Milan"),
+            q(sport="Soccer", source_event_id="2", home="Inter", away="Roma"),
+            q(sport="Soccer", book="pinnacle", source_event_id="9", home="Juventus", away="Milan"),
         ]
         with self.assertLogs("surebet", level="INFO") as logs:
             scanner._log_match_funnel(quotes, [])
         self.assertTrue(
             any(
-                "match funnel sport=Basketball goldbet_events=2 pinnacle_events=1 matched=0" in line
+                "match funnel sport=Soccer goldbet_events=2 pinnacle_events=1 matched=0" in line
                 for line in logs.output
             ),
             logs.output,
@@ -1444,11 +1444,54 @@ class FunnelLogTests(unittest.TestCase):
 
     def test_the_funnel_says_it_once(self):
         scanner = self._scanner()
-        quotes = [q(sport="Basketball")]
+        quotes = [q(sport="Soccer")]
         with self.assertLogs("surebet", level="INFO") as logs:
             scanner._log_match_funnel(quotes, [])
             scanner._log_match_funnel(quotes, [])
         self.assertEqual(sum("match funnel" in line for line in logs.output), 1)
+
+    def test_soccer_cause_names_where_candidates_died(self):
+        scanner = self._scanner()
+
+        class Stats:
+            enabled = True
+            drops = {("Soccer|goldbet:1|pinnacle:2", "FT", "Total"): "missing_side_Under"}
+            reasons = {"Soccer|goldbet:1|pinnacle:2|FT|DC-01|": "scan:below_min_profit"}
+
+        scanner.engine.stats = Stats()
+
+        class Row:
+            def __init__(self):
+                self.event = type("E", (), {"sport": "Soccer"})()
+                self.reason = "score_disagree"
+
+        scanner.matcher = type("M", (), {"unmatched": [Row()]})()
+        quotes = [
+            q(sport="Soccer", source_event_id="1"),
+            q(sport="Soccer", book="pinnacle", source_event_id="2"),
+        ]
+        from surebet_scanner.match import MatchedEvent
+        from surebet_scanner.models import CycleResult
+
+        matched = [
+            MatchedEvent(
+                id="Soccer|goldbet:1|pinnacle:2",
+                sport="Soccer",
+                league="Serie A",
+                home="Juventus",
+                away="Milan",
+                quotes=quotes,
+                scores={"goldbet": "0-0", "pinnacle": "0-0"},
+            )
+        ]
+        result = CycleResult((), (), 0, ())
+        with self.assertLogs("surebet", level="INFO") as logs:
+            scanner._log_soccer_cause(quotes, matched, matched, matched, result)
+        line = next(row for row in logs.output if "soccer cause" in row)
+        self.assertIn("matched=1", line)
+        self.assertIn("unmatched={'score_disagree': 1}", line)
+        self.assertIn("missing_side_Under", line)
+        self.assertIn("below_min_profit", line)
 
 
 class TipGateSettingTests(unittest.TestCase):
