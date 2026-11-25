@@ -88,38 +88,52 @@ label.off { opacity: .4; }
     padding: 10px 12px;
     margin-bottom: 8px;
   }
-  .profit {
+  .ev-badge {
     flex: none;
-    min-width: 76px;
-    padding: 10px 8px;
-    border-radius: 4px;
-    background: var(--green);
-    color: #fff;
+    min-width: 88px;
+    font-size: 20px;
     font-weight: 700;
-    text-align: center;
+    color: var(--green);
+    line-height: 1.15;
+  }
+  .ev-badge small {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    color: var(--muted);
   }
   .event { flex: 1; min-width: 0; }
-  .event h2 { margin: 0; font-size: 15px; font-weight: 650; }
-  .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
-  .legs { display: flex; gap: 8px; flex: none; }
+  .event h2 {
+    margin: 0 0 4px;
+    font-size: 15px;
+    font-weight: 650;
+  }
+  .meta { color: var(--muted); font-size: 12px; }
+  .legs { display: flex; gap: 8px; flex: none; align-items: stretch; }
   .leg {
-    min-width: 112px;
+    min-width: 120px;
     padding: 6px 8px;
     border: 1px solid var(--line);
     border-radius: 4px;
-    background: #fff;
+    background: #f7f9fb;
+    font-size: 12px;
   }
-  .leg .name { font-size: 12px; font-weight: 650; }
-  .leg .side { margin-top: 2px; font-size: 12px; color: var(--muted); }
-  .odds {
-    display: inline-block;
-    margin-top: 4px;
-    padding: 2px 8px;
-    border: 1px solid #b7c3d0;
-    border-radius: 3px;
+  .leg.ref {
+    background: #fff;
+    border-style: dashed;
+    color: var(--muted);
+  }
+  .leg .name { font-weight: 650; text-transform: uppercase; letter-spacing: 0.03em; color: var(--bar); }
+  .leg.ref .name { color: var(--muted); }
+  .leg .side { margin-top: 2px; }
+  .leg .odds {
+    margin-top: 2px;
+    font-size: 16px;
     font-weight: 700;
   }
-  .stake { margin-top: 2px; color: var(--muted); font-size: 12px; }
+  .leg .note { margin-top: 2px; font-size: 11px; color: var(--muted); }
   .empty { color: var(--muted); padding: 24px 4px; }
 </style>
 </head>
@@ -227,6 +241,78 @@ const SPORT_PERIODS = {
 const form = document.getElementById("filters");
 const list = document.getElementById("list");
 const status = document.getElementById("status");
+
+const MOCK = new URLSearchParams(location.search).has("mock");
+const MOCK_TIPS = {
+  now: new Date().toISOString(),
+  surebets: [
+    {
+      id: "Soccer|goldbet:1|pinnacle:9|FT|Total|2.5|Over",
+      sport: "Soccer",
+      league: "Serie A",
+      home: "Juventus",
+      away: "Milan",
+      period: "FT",
+      market: "Total",
+      line: "2.5",
+      profit: "0.0216",
+      detected_at: new Date(Date.now() - 4000).toISOString(),
+      kind: "value",
+      middle: "0",
+      middle_size: "0",
+      structure: "",
+      legs: [
+        { book: "goldbet", side: "Over", line: "2.5", odds: "2.10", stake: "1", received_at: new Date().toISOString() },
+        { book: "pinnacle", side: "Over", line: "2.5", odds: "1.90", stake: "0", received_at: new Date().toISOString() }
+      ],
+      ev: { ev_percent: "2.16", status: "ok", reason: null, goldbet_odds: "2.10", reference_side: "Over" }
+    },
+    {
+      id: "Soccer|goldbet:2|pinnacle:10|FT|Moneyline||Home",
+      sport: "Soccer",
+      league: "La Liga",
+      home: "Barcelona",
+      away: "Sevilla",
+      period: "FT",
+      market: "Moneyline",
+      line: "",
+      profit: "0.0410",
+      detected_at: new Date(Date.now() - 12000).toISOString(),
+      kind: "value",
+      middle: "0",
+      middle_size: "0",
+      structure: "",
+      legs: [
+        { book: "goldbet", side: "Home", line: "", odds: "2.05", stake: "1", received_at: new Date().toISOString() },
+        { book: "pinnacle", side: "Home", line: "", odds: "1.82", stake: "0", received_at: new Date().toISOString() }
+      ],
+      ev: { ev_percent: "4.10", status: "ok", reason: null, goldbet_odds: "2.05", reference_side: "Home" }
+    },
+    {
+      id: "Basketball|goldbet:3|pinnacle:11|1H|Total|110.5|Under",
+      sport: "Basketball",
+      league: "NBA",
+      home: "Lakers",
+      away: "Celtics",
+      period: "1H",
+      market: "Total",
+      line: "110.5",
+      profit: "0.0155",
+      detected_at: new Date(Date.now() - 2000).toISOString(),
+      kind: "value",
+      middle: "0",
+      middle_size: "0",
+      structure: "",
+      legs: [
+        { book: "goldbet", side: "Under", line: "110.5", odds: "1.95", stake: "1", received_at: new Date().toISOString() },
+        { book: "pinnacle", side: "Under", line: "110.5", odds: "1.85", stake: "0", received_at: new Date().toISOString() }
+      ],
+      ev: { ev_percent: "1.55", status: "ok", reason: null, goldbet_odds: "1.95", reference_side: "Under" }
+    }
+  ],
+  compares: []
+};
+
 
 function groupChosen(group, markets) {
   return markets.includes(group);
@@ -546,23 +632,26 @@ function render(data) {
   list.innerHTML = rows.map(item => {
     const age = Math.max(0, Math.round((Date.parse(data.now) - Date.parse(item.detected_at)) / 1000));
     const percent = tipEvPercent(item);
-    const profit = (percent > 0 ? "+" : "") + percent.toFixed(2);
-    const extraLabel = item => {
-      const parts = [];
-      if (item.structure) parts.push(item.structure);
-      return parts.length ? " \u00b7 " + esc(parts.join(" ")) : "";
+    const evLabel = (percent > 0 ? "+" : "") + percent.toFixed(2);
+    const gold = (item.legs || []).find(leg => leg.book === "goldbet");
+    const pin = (item.legs || []).find(leg => leg.book === "pinnacle");
+    const pickLine = (leg) => {
+      if (!leg) return "";
+      const shown = leg.line != null && leg.line !== "" ? leg.line : item.line;
+      return shown ? esc(leg.side) + " " + esc(shown) : esc(leg.side);
     };
-    const legs = item.legs.map(leg => {
-      const shown = leg.line != null ? leg.line : item.line;
-      const pick = shown ? esc(leg.side) + " " + esc(shown) : esc(leg.side);
-      return "<div class=\"leg\"><div class=\"name\">" + esc(leg.book) + "</div><div class=\"side\">" + pick +
-        "</div><div class=\"odds\">" + esc(leg.odds) + "</div><div class=\"stake\">" +
-        (Number(leg.stake) * 100).toFixed(1) + "%</div></div>";
-    }).join("");
-    return "<article><div class=\"profit\">" + profit + "%</div><div class=\"event\"><h2>" +
+    const bet = gold
+      ? "<div class=\"leg\"><div class=\"name\">goldbet</div><div class=\"side\">" + pickLine(gold) +
+        "</div><div class=\"odds\">" + esc(gold.odds) + "</div><div class=\"note\">bet this</div></div>"
+      : "";
+    const fair = pin
+      ? "<div class=\"leg ref\"><div class=\"name\">pinnacle</div><div class=\"side\">" + pickLine(pin) +
+        "</div><div class=\"odds\">" + esc(pin.odds) + "</div><div class=\"note\">fair ref</div></div>"
+      : "";
+    return "<article><div class=\"ev-badge\">" + evLabel + "%<small>EV</small></div><div class=\"event\"><h2>" +
       esc(item.home) + " vs " + esc(item.away) + "</h2><div class=\"meta\">" +
-      esc(item.sport) + " · " + esc(item.league) + " · " + esc(marketLabel(item)) + extraLabel(item) + " · " + age +
-      "s</div></div><div class=\"legs\">" + legs + "</div></article>";
+      esc(item.sport) + " · " + esc(item.league) + " · " + esc(marketLabel(item)) + " · " + age +
+      "s</div></div><div class=\"legs\">" + bet + fair + "</div></article>";
   }).join("");
 }
 
@@ -682,6 +771,11 @@ function noteLatency(data) {
 
 async function tick() {
   try {
+    if (MOCK) {
+      latest = { ...MOCK_TIPS, now: new Date().toISOString() };
+      render(latest);
+      return;
+    }
     const response = await fetch("/api/tips?gate_only=0");
     if (!response.ok) throw new Error(String(response.status));
     latest = await response.json();
