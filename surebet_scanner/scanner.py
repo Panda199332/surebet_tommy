@@ -81,6 +81,11 @@ class Scanner:
         specs = getattr(self.sink, "specs", ())
         result = self.engine.update(listed, now, specs or None)
         result = annotate(result, listed, now, self.settings.max_leg_age)
+        priority = open_tip_goldbet_ids(result.opened)
+        for source in self.sources:
+            mark = getattr(source, "set_priority_ids", None)
+            if mark:
+                mark(priority)
         computed = clock()
         self._log_soccer_cause(quotes, matches, allowed, listed, result)
         self._log_quarter_moneyline(quotes, matches, result)
@@ -507,6 +512,16 @@ def matched_goldbet_ids(matches) -> set[str]:
         for quote in event.quotes:
             if quote.book == "goldbet":
                 found.add(quote.source_event_id)
+    return found
+
+
+def open_tip_goldbet_ids(opened) -> set[str]:
+    """Goldbet source event ids that currently back an open tip."""
+    found: set[str] = set()
+    for item in opened or ():
+        for leg in getattr(item, "legs", ()) or ():
+            if getattr(leg, "book", None) == "goldbet" and getattr(leg, "source_event_id", None):
+                found.add(str(leg.source_event_id))
     return found
 
 

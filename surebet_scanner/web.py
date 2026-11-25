@@ -44,6 +44,7 @@ def tips(
     matches: tuple | None = None,
     max_age=None,
     gate_only: bool = False,
+    announced: set[str] | None = None,
 ) -> dict:
     """The tips a filter would send, minus what the client could not safely bet.
 
@@ -51,6 +52,11 @@ def tips(
     whose reference leg is stale, whose socket went quiet, or whose goldbet
     selection is incomplete. For ``kind=value`` tips the live EV is recomputed
     and tips below ``min_ev`` (filter or TipGate default) are held back.
+
+    ``surebets`` is the full open list for the page. ``new`` is only tips not yet
+    announced (betting clients should consume ``new``). Pass ``announced`` (a
+    mutable set owned by the server) to track that; without it every kept tip is
+    treated as new for that call.
     """
     moment = now or datetime.now(timezone.utc)
     window = max_age or DEFAULT_MAX_AGE
@@ -103,7 +109,18 @@ def tips(
         )
 
     payload = snapshot(tuple(refreshed), (), moment, ev_lookup)
-    _emit_tip_rows(payload["surebets"], moment)
+    rows = payload["surebets"]
+    current_ids = {row["id"] for row in rows}
+    if announced is None:
+        payload["new"] = list(rows)
+        _emit_tip_rows(rows, moment)
+    else:
+        new_rows = [row for row in rows if row["id"] not in announced]
+        announced.intersection_update(current_ids)
+        for row in new_rows:
+            announced.add(row["id"])
+        payload["new"] = new_rows
+        _emit_tip_rows(new_rows, moment)
     return payload
 
 
@@ -562,6 +579,10 @@ def _handler(sink):
                 }
                 with lock:
                     current = list(specs)
+                announced = getattr(sink, "announced_ids", None)
+                if announced is None:
+                    sink.announced_ids = set()
+                    announced = sink.announced_ids
                 body = json.dumps(
                     tips(
                         tuple(sink.surebets),
@@ -572,6 +593,7 @@ def _handler(sink):
                         getattr(sink, "matches", ()),
                         getattr(sink, "ev_max_age", None),
                         gate_only=gate_only,
+                        announced=announced,
                     ),
                     ensure_ascii=False,
                 ).encode("utf-8")

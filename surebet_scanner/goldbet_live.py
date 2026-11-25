@@ -85,6 +85,9 @@ DETAIL_DONE_BY_SPORT = {
     "Tennis": 0.75,
     "Soccer": 1.0,
 }
+# Events that currently back an open tip: refresh at least this often so TipGate
+# goldbet_max_age (default 8s) is not blown by round-robin behind other matches.
+DETAIL_OPEN_TIP = 1.0
 DETAIL_MISS_CAP = 30.0
 # Clock jump used by tests to clear an open/miss backoff (not the done cadence).
 DETAIL_REFRESH = timedelta(seconds=6)
@@ -2261,6 +2264,7 @@ class GoldbetLiveSource:
         self.impersonate = impersonate or DEFAULT_GOLDBET_IMPERSONATE
         self._matched_ids: set[str] = set()
         self._wanted_ids: set[str] = set()
+        self._priority_ids: set[str] = set()
         self._detail_batch_by: dict[str, int] = {}
         self._detail_blocked_until_by: dict[str, datetime | None] = {}
         self._detail_pending_by: dict[str, int] = {}
@@ -2367,7 +2371,14 @@ class GoldbetLiveSource:
         """The events whose details are worth a request: matched and nearly matched."""
         with self._lock:
             self._wanted_ids = {str(item) for item in ids}
+            self._wanted_ids.update(self._priority_ids)
             self._matched_ids = set(self._wanted_ids)
+
+    def set_priority_ids(self, ids) -> None:
+        """Goldbet events that currently back an open tip — detail these first."""
+        with self._lock:
+            self._priority_ids = {str(item) for item in ids}
+            self._wanted_ids.update(self._priority_ids)
 
     def reopen_live(self, session) -> None:
         with self._reopen_lock:
@@ -2733,6 +2744,19 @@ class GoldbetLiveSource:
         self._remember_miss()
         return False
 
+    def _event_needs_detail(self, event, now: datetime, priority_ids: set[str]) -> bool:
+        """Like ``_needs_detail``, but open-tip events refresh on ``DETAIL_OPEN_TIP``."""
+        missing = _missing_keys(event, now)
+        event.missing = missing
+        if event.detail_at is None:
+            return bool(missing)
+        wait = _detail_age(event)
+        if event.event_id in priority_ids and not missing:
+            wait = min(wait, DETAIL_OPEN_TIP)
+        if (now - event.detail_at).total_seconds() < wait:
+            return False
+        return True
+
     def refresh_missing_spreads(self, session, sports: set[str] | None = None) -> int:
         """Reads the details of the wanted events whose compared markets are missing.
 
@@ -2740,6 +2764,7 @@ class GoldbetLiveSource:
         the markets they still lack, a cursor rotates through them so no sport starves,
         and the round is sized by how long the last one took. TLS sport workers keep
         their own batch and cursor so soccer cannot starve basketball.
+        Open-tip Goldbet events are always taken before the round-robin remainder.
         """
         now = self._now()
         cursor_key = "*" if sports is None else ",".join(sorted(sports))
@@ -2748,34 +2773,49 @@ class GoldbetLiveSource:
             if blocked is not None and now < blocked:
                 return 0
             wanted = set(self._wanted_ids)
+            priority_ids = set(self._priority_ids)
             missing = []
             for event in self._events.values():
                 if event.event_id not in wanted:
                     continue
                 if sports is not None and event.sport not in sports:
                     continue
-                if not _needs_detail(event, now):
+                if not self._event_needs_detail(event, now, priority_ids):
                     continue
                 missing.append(event)
             self._detail_pending_by[cursor_key] = len(missing)
             if not missing:
                 return 0
-            # Missing markets first, then the oldest complete odds so tip legs
-            # are refreshed before they age past goldbet_max_age.
-            missing.sort(
-                key=lambda event: (
+            # Open-tip events first (always), then missing markets / oldest complete.
+            def _rank(event):
+                return (
+                    0 if event.event_id in priority_ids else 1,
                     _SPORT_DETAIL_PRIORITY.get(event.sport, 9),
                     0 if event.missing else 1,
                     -len(event.missing),
                     event.detail_at.timestamp() if event.detail_at is not None else 0.0,
                     event.event_id,
                 )
+
+            priority_due = sorted(
+                (event for event in missing if event.event_id in priority_ids),
+                key=_rank,
+            )
+            rest_due = sorted(
+                (event for event in missing if event.event_id not in priority_ids),
+                key=_rank,
             )
             batch_size = self._detail_batch_by.setdefault(cursor_key, DETAIL_BATCH)
-            start = self._spread_cursor.get(cursor_key, 0) % len(missing)
-            size = min(batch_size, len(missing))
-            batch = [missing[(start + offset) % len(missing)] for offset in range(size)]
-            self._spread_cursor[cursor_key] = start + size
+            batch = list(priority_due[:batch_size])
+            remain = batch_size - len(batch)
+            if remain > 0 and rest_due:
+                start = self._spread_cursor.get(cursor_key, 0) % len(rest_due)
+                batch.extend(
+                    rest_due[(start + offset) % len(rest_due)] for offset in range(min(remain, len(rest_due)))
+                )
+                self._spread_cursor[cursor_key] = start + min(remain, len(rest_due))
+            elif rest_due:
+                self._spread_cursor[cursor_key] = self._spread_cursor.get(cursor_key, 0)
             before = {event.event_id: len(event.missing) for event in batch}
             seqs: dict[str, int] = {}
             for event in batch:

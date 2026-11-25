@@ -18,6 +18,7 @@ logger = logging.getLogger("surebet")
 class SurebetSink:
     def __init__(self) -> None:
         self.open_ids: set[str] = set()
+        self.announced_ids: set[str] = set()
         self.surebets: tuple = ()
         self.compares: tuple = ()
         self.specs: tuple = ()

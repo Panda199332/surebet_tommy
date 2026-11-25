@@ -624,35 +624,53 @@ function render(data) {
     ? source.filter(item => enabled.some(filter => keep(item, filter.spec, data.now)))
     : source.slice();
   rows.sort((a, b) => tipEvPercent(b) - tipEvPercent(a));
-  status.textContent = rows.length + " tip-ready";
+  const fresh = Array.isArray(data.new) ? data.new.length : 0;
+  status.textContent = rows.length + " tip-ready" + (fresh ? (" · " + fresh + " new") : "");
   if (!rows.length) {
     list.innerHTML = '<p class="empty">No tip-ready prices.</p>';
     return;
   }
   list.innerHTML = rows.map(item => {
-    const age = Math.max(0, Math.round((Date.parse(data.now) - Date.parse(item.detected_at)) / 1000));
+    const tipAge = Math.max(0, Math.round((Date.parse(data.now) - Date.parse(item.detected_at)) / 1000));
     const percent = tipEvPercent(item);
     const evLabel = (percent > 0 ? "+" : "") + percent.toFixed(2);
     const gold = (item.legs || []).find(leg => leg.book === "goldbet");
     const pin = (item.legs || []).find(leg => leg.book === "pinnacle");
+    const gbAge = quoteAgeSec(data.now, gold);
+    const pinAge = quoteAgeSec(data.now, pin);
     const pickLine = (leg) => {
       if (!leg) return "";
       const shown = leg.line != null && leg.line !== "" ? leg.line : item.line;
       return shown ? esc(leg.side) + " " + esc(shown) : esc(leg.side);
     };
+    const ageNote = (sec) => sec == null ? "" : (sec.toFixed(1) + "s ago");
     const bet = gold
       ? "<div class=\"leg\"><div class=\"name\">goldbet</div><div class=\"side\">" + pickLine(gold) +
-        "</div><div class=\"odds\">" + esc(gold.odds) + "</div><div class=\"note\">bet this</div></div>"
+        "</div><div class=\"odds\">" + esc(gold.odds) + "</div><div class=\"note\">" +
+        (ageNote(gbAge) || "bet this") + "</div></div>"
       : "";
     const fair = pin
       ? "<div class=\"leg ref\"><div class=\"name\">pinnacle</div><div class=\"side\">" + pickLine(pin) +
-        "</div><div class=\"odds\">" + esc(pin.odds) + "</div><div class=\"note\">fair ref</div></div>"
+        "</div><div class=\"odds\">" + esc(pin.odds) + "</div><div class=\"note\">" +
+        (ageNote(pinAge) || "fair ref") + "</div></div>"
       : "";
+    const ages = [
+      "tip " + tipAge + "s",
+      gbAge != null ? ("GB " + gbAge.toFixed(1) + "s") : null,
+      pinAge != null ? ("Pin " + pinAge.toFixed(1) + "s") : null
+    ].filter(Boolean).join(" · ");
     return "<article><div class=\"ev-badge\">" + evLabel + "%<small>EV</small></div><div class=\"event\"><h2>" +
       esc(item.home) + " vs " + esc(item.away) + "</h2><div class=\"meta\">" +
-      esc(item.sport) + " · " + esc(item.league) + " · " + esc(marketLabel(item)) + " · " + age +
-      "s</div></div><div class=\"legs\">" + bet + fair + "</div></article>";
+      esc(item.sport) + " · " + esc(item.league) + " · " + esc(marketLabel(item)) + " · " + ages +
+      "</div></div><div class=\"legs\">" + bet + fair + "</div></article>";
   }).join("");
+}
+
+function quoteAgeSec(now, leg) {
+  if (!leg || !leg.received_at) return null;
+  const ms = Date.parse(now) - Date.parse(leg.received_at);
+  if (!Number.isFinite(ms)) return null;
+  return Math.max(0, ms / 1000);
 }
 
 let latest = { now: new Date().toISOString(), surebets: [] };
@@ -772,7 +790,9 @@ function noteLatency(data) {
 async function tick() {
   try {
     if (MOCK) {
-      latest = { ...MOCK_TIPS, now: new Date().toISOString() };
+      const now = new Date().toISOString();
+      const rows = MOCK_TIPS.surebets.map(row => ({ ...row }));
+      latest = { ...MOCK_TIPS, now, surebets: rows, new: rows };
       render(latest);
       return;
     }
