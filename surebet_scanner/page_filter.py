@@ -108,7 +108,8 @@ class TipGate:
     European handicap and CrossMarket (EH/DC surebet) tips skip that bar: they
     are surebets, not same-side edge picks. Tennis totals still compare and must
     clear `tennis_longer_margin` (not a one-tick edge). Tennis soft legs use the
-    shorter `tennis_goldbet_max_age`. Middles never become tips.
+    shorter `tennis_goldbet_max_age`. Middles are allowed (`block_middle` off by
+    default); turn it on to hold them back.
     Tennis tips also refuse extreme leg odds and require a live match board for
     the longer check so a click cannot land on a dead late-match price.
     """
@@ -120,7 +121,7 @@ class TipGate:
     ws_max_silence: float | None = 20.0
     silent_seconds: Callable[[datetime], float | None] | None = None
     block_integer: bool = True
-    block_middle: bool = True
+    block_middle: bool = False
     require_goldbet_longer: bool = True
     # Tennis Total/SetTotal: Goldbet must beat same-side Pin by at least this.
     tennis_longer_margin: Decimal | None = Decimal("0.12")

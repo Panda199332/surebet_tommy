@@ -484,8 +484,26 @@ class TipGateTests(unittest.TestCase):
             "goldbet_not_longer",
         )
 
-    def test_middle_tips_are_blocked(self):
+    def test_middle_tips_are_allowed(self):
         row = gated_tip()
+        # Gold leg keeps its own line so the longer bar can still find same-side Pin.
+        legs = tuple(
+            Leg(
+                book=item.book,
+                side=item.side,
+                odds=item.odds,
+                stake=item.stake,
+                received_at=item.received_at,
+                source_event_id=item.source_event_id,
+                home=item.home,
+                away=item.away,
+                goldbet=item.goldbet,
+                line="22.5",
+                market=TOTAL,
+                period="FT",
+            )
+            for item in row.legs
+        )
         middle = Surebet(
             id=row.id,
             sport=row.sport,
@@ -495,7 +513,7 @@ class TipGateTests(unittest.TestCase):
             period=row.period,
             market=row.market,
             line="22.5-23.5",
-            legs=row.legs,
+            legs=legs,
             profit=row.profit,
             detected_at=row.detected_at,
             flags=(),
@@ -503,15 +521,14 @@ class TipGateTests(unittest.TestCase):
             middle=Decimal("0.10"),
             middle_size=Decimal("1"),
         )
+        board = _longer_board()
+        self.assertIsNone(TipGate().reason(middle, NOW, board))
         self.assertEqual(
-            TipGate().reason(middle, NOW, _longer_board()), "middle_blocked"
+            TipGate(block_middle=True).reason(middle, NOW, board), "middle_blocked"
         )
-        self.assertEqual(
-            tips((middle,), [LiveFilter()], NOW, None, TipGate(), _longer_board())[
-                "surebets"
-            ],
-            [],
-        )
+        payload = tips((middle,), [LiveFilter()], NOW, None, TipGate(), board)
+        self.assertEqual(len(payload["surebets"]), 1)
+        self.assertEqual(payload["surebets"][0]["kind"], "middle")
 
     def test_double_chance_and_european_handicap_skip_the_longer_bar(self):
         short = (_matched(_pin_quote("9.00")),)
