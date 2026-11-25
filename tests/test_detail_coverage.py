@@ -27,9 +27,11 @@ from surebet_scanner.goldbet_live import (
     DETAIL_TARGET,
     GoldbetLiveSource,
     _detail_age,
+    _edge_specs,
     _needs_detail,
     parse_leo,
 )
+from surebet_scanner.models import SPORTS
 from surebet_scanner.match import EventMatcher, MatchedEvent
 from surebet_scanner.models import OVER, UNDER, Quote
 from surebet_scanner.scanner import Scanner, wanted_goldbet_ids
@@ -96,7 +98,7 @@ class DetailCoverageTests(unittest.TestCase):
         self.assertEqual(_detail_age(unknown), DETAIL_DONE)
 
     def test_detail_refresh_orders_gaps_then_oldest_complete(self):
-        # Mirrors the sort key in refresh_missing_spreads: Tennis ahead of other
+        # Mirrors the sort key in refresh_missing_spreads: Soccer ahead of other
         # sports, then missing markets first, then the oldest complete odds.
         from surebet_scanner.goldbet_live import _SPORT_DETAIL_PRIORITY
 
@@ -118,14 +120,14 @@ class DetailCoverageTests(unittest.TestCase):
             missing=frozenset({("Total", "FT")}),
             detail_at=NOW - timedelta(seconds=1),
         )
-        tennis_done = SimpleNamespace(
-            event_id="ten",
-            sport="Tennis",
+        basket_done = SimpleNamespace(
+            event_id="bb",
+            sport="Basketball",
             missing=frozenset(),
             detail_at=NOW - timedelta(seconds=0.5),
         )
         ordered = sorted(
-            [newer, older, incomplete, tennis_done],
+            [newer, older, incomplete, basket_done],
             key=lambda event: (
                 _SPORT_DETAIL_PRIORITY.get(event.sport, 9),
                 0 if event.missing else 1,
@@ -135,9 +137,20 @@ class DetailCoverageTests(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            [event.event_id for event in ordered], ["ten", "gap", "old", "new"]
+            [event.event_id for event in ordered], ["gap", "old", "new", "bb"]
         )
-        self.assertEqual(_SPORT_DETAIL_PRIORITY["Tennis"], -1)
+        self.assertEqual(_SPORT_DETAIL_PRIORITY["Soccer"], -1)
+        self.assertLess(
+            _SPORT_DETAIL_PRIORITY["Soccer"], _SPORT_DETAIL_PRIORITY["Basketball"]
+        )
+
+    def test_live_feeds_skip_tennis_and_open_soccer_then_basketball(self):
+        self.assertEqual(SPORTS, ("Soccer", "Basketball"))
+        self.assertNotIn("Tennis", SPORTS)
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+        specs = _edge_specs(source)
+        self.assertEqual([sport_ids for sport_ids, _floor in specs], [(1,), (2,)])
+        self.assertNotIn((5,), [sport_ids for sport_ids, _floor in specs])
 
     def test_basketball_and_tennis_refresh_complete_details_fast(self):
         list_items: list = []

@@ -38,6 +38,7 @@ from .models import (
     SET_PERIODS,
     SET_SPREAD,
     SET_TOTAL,
+    ALL_SPORTS,
     SPORTS,
     SPREAD,
     TOTAL,
@@ -110,7 +111,7 @@ def parse_goldbet(items: object, received_at: datetime) -> GoldbetParse:
         if bookmaker not in (None, "") and str(bookmaker).casefold() != "goldbet":
             continue
         sport = str(item.get("sport") or "")
-        if sport not in SPORTS:
+        if sport not in ALL_SPORTS:
             continue
         period = str(item.get("period") or "")
         if period not in PERIODS:

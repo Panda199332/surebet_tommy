@@ -150,14 +150,19 @@ class ContractTableTests(unittest.TestCase):
                 self.assertFalse(market_supported(sport, market, period))
 
     def test_every_scanned_market_is_selectable_on_the_page(self):
+        # Live page sports only; Tennis stays in markets.ALLOWED but is not requested.
         groups = {market: name for name, markets in MARKET_GROUPS.items() for market in markets}
         for (sport, market), _periods in SCREENSHOT.items():
+            if sport not in SPORT_MARKETS:
+                continue
             with self.subTest(sport=sport, market=market):
                 self.assertIn(market, groups, "the page cannot filter this market")
                 self.assertIn(groups[market], SPORT_MARKETS[sport])
 
     def test_every_scanned_period_is_selectable_on_the_page(self):
         for (sport, _market), periods in SCREENSHOT.items():
+            if sport not in SPORT_PERIODS:
+                continue
             for period in periods:
                 with self.subTest(sport=sport, period=period):
                     self.assertIn(period, SPORT_PERIODS[sport])

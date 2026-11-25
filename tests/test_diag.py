@@ -23,14 +23,14 @@ NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
 def q(**kwargs) -> Quote:
     base = dict(
         book="goldbet",
-        sport="Tennis",
+        sport="Soccer",
         source_event_id="1",
-        league="ATP",
-        home="Sinner",
-        away="Alcaraz",
+        league="Serie A",
+        home="Inter",
+        away="Milan",
         period="FT",
         market="Total",
-        line=Decimal("22.5"),
+        line=Decimal("2.5"),
         side=OVER,
         odds=Decimal("2.10"),
         score="1-0",
@@ -42,11 +42,11 @@ def q(**kwargs) -> Quote:
 
 def event(quotes, scores=None):
     return MatchedEvent(
-        id="Tennis|goldbet:1|pinnacle:2",
-        sport="Tennis",
+        id="Soccer|goldbet:1|pinnacle:2",
+        sport="Soccer",
         league="L",
-        home="Sinner",
-        away="Alcaraz",
+        home="Inter",
+        away="Milan",
         quotes=quotes,
         scores=scores or {"goldbet": "1-0", "pinnacle": "1-0"},
     )
@@ -167,23 +167,23 @@ class UnmatchedDropTests(DropBase):
     def test_the_closest_name_pair_and_the_reason_are_written(self):
         text = self.scanner_for(
             [
-                q(home="Sinner", away="Alcaraz", score="1-0"),
-                q(book="pinnacle", source_event_id="2", home="Sinner", away="Alcaraz", score="0-1"),
+                q(home="Inter", away="Milan", score="1-0"),
+                q(book="pinnacle", source_event_id="2", home="Inter", away="Milan", score="0-1"),
             ]
         )
         self.assertIn("stage=match reason=event_unmatched_score_disagree", text)
-        self.assertIn('nearest=pinnacle:2 "Sinner - Alcaraz" name=1.000', text)
+        self.assertIn('nearest=pinnacle:2 "Inter - Milan" name=1.000', text)
 
     def test_each_side_of_the_missing_match_is_counted(self):
-        text = self.scanner_for([q(home="Sinner", away="Alcaraz")])
+        text = self.scanner_for([q(home="Inter", away="Milan")])
         self.assertIn("stage=match reason=event_unmatched_goldbet", text)
         self.assertIn("reason=event_unmatched_no_candidate", text)
 
     def test_a_matched_event_is_not_described(self):
         text = self.scanner_for(
             [
-                q(home="Sinner", away="Alcaraz"),
-                q(book="pinnacle", source_event_id="2", home="Sinner", away="Alcaraz"),
+                q(home="Inter", away="Milan"),
+                q(book="pinnacle", source_event_id="2", home="Inter", away="Milan"),
             ]
         )
         self.assertNotIn("event_unmatched", text)
@@ -233,21 +233,21 @@ class GatedTipDropTests(DropBase):
 
     def test_a_stale_tip_is_counted_and_held_back(self):
         stats = DropStats(window=0)
-        payload = tips((self.tip(11.0),), [LiveFilter()], NOW, stats, TipGate())
+        payload = tips((self.tip(11.0),), [], NOW, stats, TipGate())
         stats.flush()
         self.assertEqual(payload["surebets"], [])
         self.assertIn("scope=tips stage=tips reason=pinnacle_stale", self.text())
 
     def test_a_gated_tip_is_not_counted_as_a_kept_filter_result(self):
         stats = DropStats(window=0)
-        tips((self.tip(11.0),), [LiveFilter()], NOW, stats, TipGate())
+        tips((self.tip(11.0),), [], NOW, stats, TipGate())
         stats.flush()
         self.assertNotIn("reason=kept", self.text())
 
     def test_an_incomplete_goldbet_selection_is_counted(self):
         stats = DropStats(window=0)
         empty = GoldbetPick(sel_id="", event_id="e", discipline_id="d")
-        payload = tips((self.tip(0.0, empty),), [LiveFilter()], NOW, stats, TipGate())
+        payload = tips((self.tip(0.0, empty),), [], NOW, stats, TipGate())
         stats.flush()
         self.assertEqual(payload["surebets"], [])
         self.assertIn("reason=goldbet_pick_incomplete", self.text())
@@ -303,16 +303,16 @@ class BoardAndTipsDropTests(DropBase):
     def test_board_buckets_stale_quotes_by_age(self):
         board = QuoteBoard()
         stale = q(book="pinnacle", received_at=NOW - timedelta(seconds=20))
-        board.replace_sport("pinnacle", "Tennis", [stale], NOW)
+        board.replace_sport("pinnacle", "Soccer", [stale], NOW)
         stats = DropStats(window=0)
         board.diagnose(NOW, timedelta(seconds=8), stats)
         stats.flush()
         self.assertIn("reason=quote_stale_pinnacle_to30s", self.text())
-        self.assertIn("gauge name=snapshot_age_pinnacle.Tennis", self.text())
+        self.assertIn("gauge name=snapshot_age_pinnacle.Soccer", self.text())
 
     def test_board_measures_the_kept_quote_age(self):
         board = QuoteBoard()
-        board.replace_sport("pinnacle", "Tennis", [q(book="pinnacle", received_at=NOW - timedelta(seconds=3))], NOW)
+        board.replace_sport("pinnacle", "Soccer", [q(book="pinnacle", received_at=NOW - timedelta(seconds=3))], NOW)
         stats = DropStats(window=0)
         board.diagnose(NOW, timedelta(seconds=8), stats)
         stats.flush()

@@ -1194,7 +1194,7 @@ class SourceTests(unittest.TestCase):
         def session_runner(current, session, sleep, sport_ids=None, loop_floor=None):
             with lock:
                 session.runs += 1
-                ready = len(sessions) == 3 and all(item.runs >= 2 for item in sessions)
+                ready = len(sessions) == 2 and all(item.runs >= 2 for item in sessions)
             if session.runs == 1:
                 raise RuntimeError("cdp")
             if ready:
@@ -1206,7 +1206,7 @@ class SourceTests(unittest.TestCase):
             patch.object(goldbet_live, "REOPEN_PAUSE", 0),
         ):
             goldbet_live.run_browser(source)
-        self.assertEqual(len(sessions), 3)
+        self.assertEqual(len(sessions), 2)
         for session in sessions:
             self.assertEqual(session.events[0], "open")
             self.assertIn("reconnect", session.events)
@@ -1305,7 +1305,8 @@ class SourceTests(unittest.TestCase):
         def session_runner(current, session, sleep, sport_ids=None, loop_floor=None):
             with lock:
                 state["runs"] += 1
-                ready = state["failures"] == 1 and len(sessions) >= 4 and state["runs"] >= 3
+                # Two live sports: one failed open plus reopen is enough to prove recovery.
+                ready = state["failures"] == 1 and len(sessions) >= 3 and state["runs"] >= 2
             if ready:
                 current._stop.set()
 
@@ -1316,8 +1317,8 @@ class SourceTests(unittest.TestCase):
         ):
             goldbet_live.run_browser(source)
         self.assertEqual(state["failures"], 1)
-        self.assertGreaterEqual(len(sessions), 4)
-        self.assertGreaterEqual(state["runs"], 3)
+        self.assertGreaterEqual(len(sessions), 3)
+        self.assertGreaterEqual(state["runs"], 2)
         self.assertTrue(any(session.events[:2] == ["open", "drop"] for session in sessions))
         self.assertTrue(all(session.events[-1] == "close" for session in sessions))
         self.assertEqual(REOPEN_PAUSE, 2)

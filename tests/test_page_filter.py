@@ -120,7 +120,14 @@ class PageFilterTests(unittest.TestCase):
         # Team totals are not offered on the page, so they never show.
         home = surebet(market="HomeTotal", line="0.5")
         self.assertFalse(keep(home, LiveFilter(), NOW))
-        self.assertTrue(keep(surebet(sport="Tennis", period="Set1", market="SetTotal", line="8.5"), LiveFilter(markets=frozenset({"total"})), NOW))
+        # Tennis is off the live page/feeds; totals from that sport never show.
+        self.assertFalse(
+            keep(
+                surebet(sport="Tennis", period="Set1", market="SetTotal", line="8.5"),
+                LiveFilter(markets=frozenset({"total"})),
+                NOW,
+            )
+        )
 
     def test_each_sport_shows_only_its_own_markets_and_periods(self):
         every = LiveFilter()
@@ -140,10 +147,8 @@ class PageFilterTests(unittest.TestCase):
         self.assertFalse(keep(surebet(period="Set1", **ball), every, NOW))
         self.assertFalse(keep(surebet(market="Moneyline", line="", period="Q1", **ball), every, NOW))
         tennis = dict(sport="Tennis", home="A", away="B")
-        self.assertTrue(keep(surebet(period="FT", **tennis), every, NOW))
-        self.assertTrue(keep(surebet(period="Set2", **tennis), every, NOW))
-        self.assertFalse(keep(surebet(period="1H", **tennis), every, NOW))
-        self.assertFalse(keep(surebet(market="Moneyline", line="", **tennis), every, NOW))
+        self.assertFalse(keep(surebet(period="FT", **tennis), every, NOW))
+        self.assertFalse(keep(surebet(period="Set2", **tennis), every, NOW))
 
     def test_double_chance_and_cross_market_are_always_allowed(self):
         for market in ("DC-01", "DC-03", "DC-05", "CrossMarket"):
@@ -526,7 +531,8 @@ class TipGateTests(unittest.TestCase):
         self.assertEqual(
             TipGate(block_middle=True).reason(middle, NOW, board), "middle_blocked"
         )
-        payload = tips((middle,), [LiveFilter()], NOW, None, TipGate(), board)
+        # Empty filter list = gate only (Tennis is no longer a page sport).
+        payload = tips((middle,), [], NOW, None, TipGate(), board)
         self.assertEqual(len(payload["surebets"]), 1)
         self.assertEqual(payload["surebets"][0]["kind"], "middle")
 
@@ -613,7 +619,7 @@ class TipGateTests(unittest.TestCase):
         )
         self.assertIsNone(TipGate().reason(row, NOW, empty))
         self.assertIsNone(TipGate().reason(row, NOW, short_spread))
-        kept = tips((row,), [LiveFilter()], NOW, None, TipGate(), empty)["surebets"]
+        kept = tips((row,), [], NOW, None, TipGate(), empty)["surebets"]
         self.assertEqual(len(kept), 1)
         self.assertEqual(kept[0]["market"], "CrossMarket")
 
@@ -627,10 +633,10 @@ class TipGateTests(unittest.TestCase):
     def test_tips_endpoint_holds_when_goldbet_is_not_longer(self):
         row = gated_tip()
         short = (_matched(_pin_quote("2.20")),)
-        payload = tips((row,), [LiveFilter()], NOW, None, TipGate(), short)
+        payload = tips((row,), [], NOW, None, TipGate(), short)
         self.assertEqual(payload["surebets"], [])
         longer = (_matched(_pin_quote("1.90")),)
-        self.assertEqual(len(tips((row,), [LiveFilter()], NOW, None, TipGate(), longer)["surebets"]), 1)
+        self.assertEqual(len(tips((row,), [], NOW, None, TipGate(), longer)["surebets"]), 1)
 
     def test_a_stale_reference_leg_is_refused(self):
         reason = TipGate().reason(
@@ -701,16 +707,16 @@ class TipGateTests(unittest.TestCase):
 class GatedTipsTests(unittest.TestCase):
     def test_a_stale_tip_is_held_back(self):
         stale = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
-        payload = tips((stale,), [LiveFilter()], NOW, None, TipGate(), _longer_board())
+        payload = tips((stale,), [], NOW, None, TipGate(), _longer_board())
         self.assertEqual(payload["surebets"], [])
 
     def test_a_current_tip_is_sent(self):
-        payload = tips((gated_tip(),), [LiveFilter()], NOW, None, TipGate(), _longer_board())
+        payload = tips((gated_tip(),), [], NOW, None, TipGate(), _longer_board())
         self.assertEqual(len(payload["surebets"]), 1)
 
     def test_without_a_gate_nothing_changes(self):
         stale = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
-        self.assertEqual(len(tips((stale,), [LiveFilter()], NOW)["surebets"]), 1)
+        self.assertEqual(len(tips((stale,), [], NOW)["surebets"]), 1)
 
     def test_gate_only_skips_the_filter_but_keeps_the_gate(self):
         self.assertEqual(

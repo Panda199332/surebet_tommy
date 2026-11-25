@@ -169,7 +169,6 @@ label.off { opacity: .4; }
       <legend>Sports</legend>
       <label><input type="checkbox" data-sport="Soccer" checked> Soccer</label>
       <label><input type="checkbox" data-sport="Basketball" checked> Basketball</label>
-      <label><input type="checkbox" data-sport="Tennis" checked> Tennis</label>
     </fieldset>
     <fieldset>
       <legend>Periods</legend>
@@ -180,11 +179,6 @@ label.off { opacity: .4; }
       <label><input type="checkbox" data-period="Q2" checked> Q2</label>
       <label><input type="checkbox" data-period="Q3" checked> Q3</label>
       <label><input type="checkbox" data-period="Q4" checked> Q4</label>
-      <label><input type="checkbox" data-period="Set1" checked> Set1</label>
-      <label><input type="checkbox" data-period="Set2" checked> Set2</label>
-      <label><input type="checkbox" data-period="Set3" checked> Set3</label>
-      <label><input type="checkbox" data-period="Set4" checked> Set4</label>
-      <label><input type="checkbox" data-period="Set5" checked> Set5</label>
     </fieldset>
     <fieldset>
       <legend>Markets</legend>
@@ -226,13 +220,11 @@ const MARKET_LABELS = {
 const STORAGE = "surebet-live-filter";
 const SPORT_MARKETS = {
   Soccer: ["1x2", "double_chance", "european_handicap", "draw_no_bet", "total"],
-  Basketball: ["total"],
-  Tennis: ["total"]
+  Basketball: ["total"]
 };
 const SPORT_PERIODS = {
   Soccer: ["FT", "1H"],
-  Basketball: ["1H", "Q1", "Q2", "Q3"],
-  Tennis: ["FT", "Set1", "Set2", "Set3", "Set4", "Set5"]
+  Basketball: ["1H", "Q1", "Q2", "Q3"]
 };
 const ALWAYS_GROUPS = ["double_chance", "cross_market"];
 const form = document.getElementById("filters");

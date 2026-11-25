@@ -443,7 +443,7 @@ class SourceWiringTests(unittest.TestCase):
         def runner(current, session, sleep, sport_ids=None, loop_floor=None, *, skip_nav=False):
             asked.append((sport_ids, loop_floor, skip_nav))
             # Stop after every sport worker has reported in.
-            if len(asked) >= 3:
+            if len(asked) >= 2:
                 current._stop.set()
 
         with (
@@ -458,7 +458,6 @@ class SourceWiringTests(unittest.TestCase):
             [
                 ((1,), source.interval, True),
                 ((2,), goldbet_live.BASKETBALL_OVERVIEW_PAUSE, True),
-                ((5,), source.interval, True),
             ],
         )
         self.assertEqual(sessions[0].mode, "tls")
@@ -493,7 +492,7 @@ class SourceWiringTests(unittest.TestCase):
         def runner(current, session, sleep, sport_ids=None, loop_floor=None):
             asked.append(sport_ids)
             deadline = time.monotonic() + 2
-            while len(sessions) < 3 and time.monotonic() < deadline:
+            while len(sessions) < 2 and time.monotonic() < deadline:
                 time.sleep(0.005)
             current._stop.set()
 
@@ -502,9 +501,9 @@ class SourceWiringTests(unittest.TestCase):
             patch.object(goldbet_live, "run_session", runner),
         ):
             goldbet_live.run_browser(source)
-        self.assertEqual(len(sessions), 3)
+        self.assertEqual(len(sessions), 2)
         self.assertTrue(all(session.mode == "browser" for session in sessions))
-        self.assertEqual(sorted(asked), [(1,), (2,), (5,)])
+        self.assertEqual(sorted(asked), [(1,), (2,)])
 
 
     def test_an_unknown_source_mode_reads_through_the_browser(self):
@@ -517,7 +516,7 @@ class SourceWiringTests(unittest.TestCase):
         every_sport = GoldbetLiveSource(runner=lambda _source: None)
         self.assertEqual(
             goldbet_live._id_groups(every_sport),
-            (((2,), goldbet_live.BASKETBALL_OVERVIEW_PAUSE), ((1, 5), every_sport.interval)),
+            (((2,), goldbet_live.BASKETBALL_OVERVIEW_PAUSE), ((1,), every_sport.interval)),
         )
 
 

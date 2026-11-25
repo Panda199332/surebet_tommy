@@ -32,7 +32,7 @@ from .models import (
 _PUSH_LINE_MARKETS = frozenset({TOTAL, SET_TOTAL, SPREAD, SET_SPREAD, GAME_SPREAD})
 
 BOOKS = ("goldbet", "pinnacle", "bet365")
-PAGE_SPORTS = ("Soccer", "Basketball", "Tennis")
+PAGE_SPORTS = ("Soccer", "Basketball")
 PAGE_PERIODS = (
     "FT",
     "1H",

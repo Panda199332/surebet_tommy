@@ -121,12 +121,10 @@ class AllowedMarketsTests(unittest.TestCase):
             frozenset({"1x2", "double_chance", "european_handicap", "draw_no_bet", "total"}),
         )
         self.assertEqual(SPORT_MARKETS["Basketball"], frozenset({"total"}))
-        self.assertEqual(SPORT_MARKETS["Tennis"], frozenset({"total"}))
+        self.assertNotIn("Tennis", SPORT_MARKETS)
         self.assertEqual(SPORT_PERIODS["Soccer"], frozenset({"FT", "1H"}))
         self.assertEqual(SPORT_PERIODS["Basketball"], frozenset({"1H", "Q1", "Q2", "Q3"}))
-        self.assertEqual(
-            SPORT_PERIODS["Tennis"], frozenset({"FT", "Set1", "Set2", "Set3", "Set4", "Set5"})
-        )
+        self.assertNotIn("Tennis", SPORT_PERIODS)
 
     def test_a_derivative_name_is_recognised(self):
         self.assertTrue(markets.derivative("Totale calci d'angolo"))

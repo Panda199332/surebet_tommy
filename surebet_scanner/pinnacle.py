@@ -59,6 +59,7 @@ from .models import (
     OVER,
     SET_SPREAD,
     SET_TOTAL,
+    SPORTS,
     SPREAD,
     TOTAL,
     UNDER,
@@ -1007,7 +1008,7 @@ class PinnacleSource:
     def __init__(
         self,
         api: PinnacleApi,
-        sports: tuple[str, ...] = ("Soccer", "Basketball", "Tennis"),
+        sports: tuple[str, ...] = SPORTS,
         rps: float = DEFAULT_RPS,
         refresh_interval: float = DEFAULT_REFRESH,
         protect: timedelta = PROTECT_WINDOW,

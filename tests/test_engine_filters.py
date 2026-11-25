@@ -14,14 +14,14 @@ NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
 def q(**kwargs) -> Quote:
     base = dict(
         book="goldbet",
-        sport="Tennis",
+        sport="Soccer",
         source_event_id="1",
-        league="ATP",
-        home="Sinner",
-        away="Alcaraz",
+        league="Serie A",
+        home="Inter",
+        away="Milan",
         period="FT",
         market="Total",
-        line=Decimal("22.5"),
+        line=Decimal("2.5"),
         side=OVER,
         odds=Decimal("2.10"),
         score="1-0",
@@ -31,33 +31,40 @@ def q(**kwargs) -> Quote:
     return Quote(**base)
 
 
-def event(quotes, sport="Tennis"):
+def event(quotes, sport="Soccer"):
     return MatchedEvent(
         id=f"{sport}|goldbet:1|pinnacle:2|bet365:3",
         sport=sport,
         league="L",
-        home="Sinner",
-        away="Alcaraz",
+        home="Inter",
+        away="Milan",
         quotes=quotes,
         scores={"goldbet": "1-0", "pinnacle": "1-0", "bet365": "1-0"},
     )
 
 
-def pair(sport="Tennis", period="FT", over=("goldbet", "2.10"), under=("pinnacle", "2.10")):
+def pair(sport="Soccer", period="FT", over=("goldbet", "2.10"), under=("pinnacle", "2.10")):
     return [
         q(sport=sport, period=period, book=over[0], side=OVER, odds=Decimal(over[1])),
-        q(sport=sport, period=period, book=under[0], side=UNDER, odds=Decimal(under[1]), source_event_id="2"),
+        q(
+            sport=sport,
+            period=period,
+            book=under[0],
+            side=UNDER,
+            odds=Decimal(under[1]),
+            source_event_id="2",
+        ),
     ]
 
 
 class FilterScopedEngineTests(unittest.TestCase):
     def test_no_specs_scans_every_sport(self):
-        rows = [event(pair("Tennis")), event(pair("Basketball", "Q1"), "Basketball")]
+        rows = [event(pair("Soccer")), event(pair("Basketball", "Q1"), "Basketball")]
         result = SurebetEngine(Settings()).update(rows, NOW)
-        self.assertEqual({item.sport for item in result.opened}, {"Tennis", "Basketball"})
+        self.assertEqual({item.sport for item in result.opened}, {"Soccer", "Basketball"})
 
-    def test_a_basketball_filter_never_builds_tennis(self):
-        rows = [event(pair("Tennis")), event(pair("Basketball", "Q1"), "Basketball")]
+    def test_a_basketball_filter_never_builds_soccer(self):
+        rows = [event(pair("Soccer")), event(pair("Basketball", "Q1"), "Basketball")]
         spec = LiveFilter(sports=frozenset({"Basketball"}))
         result = SurebetEngine(Settings()).update(rows, NOW, [spec])
         self.assertEqual({item.sport for item in result.opened}, {"Basketball"})
@@ -69,10 +76,13 @@ class FilterScopedEngineTests(unittest.TestCase):
         self.assertEqual(result.compares, ())
 
     def test_each_filter_keeps_its_own_period(self):
-        rows = [event(pair("Basketball", "Q1"), "Basketball"), event(pair("Tennis", "Set1"))]
+        rows = [
+            event(pair("Basketball", "Q1"), "Basketball"),
+            event(pair("Soccer", "1H"), "Soccer"),
+        ]
         specs = [
             LiveFilter(sports=frozenset({"Basketball"}), periods=frozenset({"Q1"})),
-            LiveFilter(sports=frozenset({"Tennis"}), periods=frozenset({"FT"})),
+            LiveFilter(sports=frozenset({"Soccer"}), periods=frozenset({"FT"})),
         ]
         result = SurebetEngine(Settings()).update(rows, NOW, specs)
         self.assertEqual([(item.sport, item.period) for item in result.opened], [("Basketball", "Q1")])
@@ -111,7 +121,7 @@ class FilterScopedEngineTests(unittest.TestCase):
 
     def test_overlapping_filters_report_one_row(self):
         rows = [event(pair())]
-        specs = [LiveFilter(), LiveFilter(sports=frozenset({"Tennis"}))]
+        specs = [LiveFilter(), LiveFilter(sports=frozenset({"Soccer"}))]
         result = SurebetEngine(Settings()).update(rows, NOW, specs)
         self.assertEqual(len(result.opened), 1)
 

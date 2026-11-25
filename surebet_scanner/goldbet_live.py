@@ -59,9 +59,9 @@ _timing_logger: logging.Logger | None = None
 
 HOME_URL = "https://www.goldbet.it/"
 LIVE_URL = "https://www.goldbet.it/scommesse/live"
-OVERVIEW_IDS = (1, 2, 5)
+OVERVIEW_IDS = (1, 2)
 BASKETBALL_OVERVIEW_IDS = (2,)
-OTHER_OVERVIEW_IDS = (1, 5)
+OTHER_OVERVIEW_IDS = (1,)
 BASKETBALL_OVERVIEW_PAUSE = 0.4
 OVERVIEW_PAUSE = 2.5
 INTERVAL_MAX = 8.0
@@ -87,15 +87,15 @@ DETAIL_OPEN = 1.0
 DETAIL_DONE = 5.0
 DETAIL_DONE_BY_SPORT = {
     "Basketball": 1.0,
-    # Tennis totals live on detail and tip within ~8s; refresh complete odds sooner.
+    # Kept for parser/unit tests; live SPORTS no longer requests Tennis.
     "Tennis": 0.75,
     "Soccer": 1.0,
 }
 DETAIL_MISS_CAP = 30.0
 # Clock jump used by tests to clear an open/miss backoff (not the done cadence).
 DETAIL_REFRESH = timedelta(seconds=6)
-# Tennis first among wanted events so tip legs stay under goldbet_max_age.
-_SPORT_DETAIL_PRIORITY = {"Tennis": -1, "Basketball": 0, "Soccer": 0}
+# Soccer first among wanted events so EH/DC tips stay fresh.
+_SPORT_DETAIL_PRIORITY = {"Soccer": -1, "Basketball": 0, "Tennis": 1}
 FRESH_HOLD = timedelta(seconds=8)
 REOPEN_PAUSE = 2
 
