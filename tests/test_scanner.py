@@ -15,7 +15,7 @@ from pathlib import Path
 
 from surebet_scanner.board import QuoteBoard
 from surebet_scanner.config import Settings
-from surebet_scanner.engine import SurebetEngine
+from surebet_scanner.value_engine import ValueEngine
 from surebet_scanner.goldbet import GoldbetFileSource, parse_goldbet
 from surebet_scanner.goldbet_live import parse_leo
 from surebet_scanner.match import EventMatcher
@@ -24,7 +24,7 @@ from surebet_scanner.page_filter import LiveFilter
 from surebet_scanner import pinnacle as pinnacle_mod
 from surebet_scanner.pinnacle import PinnacleApi, PinnacleError, PinnacleSource, RateLimit
 from surebet_scanner.scanner import Scanner, matched_goldbet_ids
-from surebet_scanner.sink import SurebetSink, attach_match_log, reset_match_log
+from surebet_scanner.sink import SurebetSink
 
 NOW = datetime(2026, 10, 20, 3, 0, tzinfo=timezone.utc)
 
@@ -108,7 +108,7 @@ class _IdleSocket:
 def scanner_with(gold, pinn, clock):
     settings = Settings(alias_path=str(Path("data") / "test-aliases-do-not-write.json"))
     matcher = EventMatcher()
-    engine = SurebetEngine(settings)
+    engine = ValueEngine(settings)
     sink = SurebetSink()
     # The page has to send a filter before anything is built.
     sink.specs = (LiveFilter(),)
@@ -822,7 +822,7 @@ class ConfigTests(unittest.TestCase):
                 self.ids = set(ids)
 
         source = Source()
-        scanner = Scanner(Settings(alias_path="data/aliases.json"), [source], EventMatcher(), SurebetEngine(Settings()), SurebetSink())
+        scanner = Scanner(Settings(alias_path="data/aliases.json"), [source], EventMatcher(), ValueEngine(Settings()), SurebetSink())
         scanner.run_once()
         self.assertEqual(source.ids, set())
         self.assertEqual(matched_goldbet_ids([]), set())
@@ -915,30 +915,31 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(result.opened), 1)
         self.assertEqual(len(scan.sink.surebets), 1)
 
-    def test_surebet_opens_and_closes(self):
+    def test_value_tip_opens_and_closes(self):
         phase = {"n": 0}
         clock = {"now": NOW}
 
         def gold(_now):
             if phase["n"] >= 2:
                 return "ok", []
-            return "ok", [
-                q(side="Over", odds=Decimal("2.10")),
-            ]
+            # Phase 1: soft odds collapse so EV falls below the floor and the tip closes.
+            odds = Decimal("1.50") if phase["n"] == 1 else Decimal("2.10")
+            return "ok", [q(side="Over", odds=odds)]
 
         def pinn(_now):
-            under = Decimal("1.80") if phase["n"] == 1 else Decimal("2.10")
             return "ok", [
                 q(book="pinnacle", source_event_id="9", side="Over", odds=Decimal("1.90")),
-                q(book="pinnacle", source_event_id="9", side="Under", odds=under),
+                q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.10")),
             ]
 
         scan = scanner_with(gold, pinn, lambda: clock["now"])
         with self.assertLogs("surebet", level=logging.INFO) as logs:
             opened = scan.run_once()
         self.assertEqual(len(opened.opened), 1)
+        self.assertEqual(opened.opened[0].kind, "value")
         text = "\n".join(logs.output)
-        self.assertIn("linked Soccer=1", text)
+        self.assertIn("matched=1", text)
+        self.assertIn("Soccer=1", text)
         self.assertIn("last_success", text)
 
         phase["n"] = 1
@@ -980,84 +981,11 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(result.closed), 1)
 
     def test_match_results_are_logged_once(self):
-        matcher = EventMatcher()
-        linked = matcher.match(
-            [
-                q(market="Moneyline", line=None, side="Home"),
-                q(book="pinnacle", market="Moneyline", line=None, source_event_id="9", side="Away"),
-            ]
-        )
-        sink = SurebetSink()
-        empty = CycleResult((), (), 0)
-        with self.assertLogs("surebet", level=logging.INFO) as logs:
-            sink.publish(empty, QuoteBoard(), linked, matcher.pending)
-        text = "\n".join(logs.output)
-        self.assertIn("match Soccer goldbet Juventus/Milan 1-0 #1 = pinnacle Juventus/Milan 1-0 #9", text)
-        with self.assertLogs("surebet", level=logging.INFO) as again:
-            sink.publish(empty, QuoteBoard(), linked, matcher.pending)
-        self.assertNotIn("match Soccer", "\n".join(again.output))
-        with self.assertLogs("surebet", level=logging.INFO) as gone:
-            sink.publish(empty, QuoteBoard(), [], [])
-        self.assertIn("match removed Soccer|goldbet:1|pinnacle:9", "\n".join(gone.output))
+        from surebet_scanner import app_log
 
-        review = EventMatcher()
-        waiting = review.match(
-            [
-                q(home="New York Yankees", away="New York Mets"),
-                q(book="pinnacle", source_event_id="9", home="New York Islanders", away="New York Rangers"),
-            ]
-        )
-        self.assertEqual(waiting, [])
-        with self.assertLogs("surebet", level=logging.INFO) as held:
-            SurebetSink().publish(empty, QuoteBoard(), waiting, review.pending)
-        held_text = "\n".join(held.output)
-        self.assertIn("match pending Soccer", held_text)
-        self.assertIn("Islanders", held_text)
-
-    def test_matched_prices_log_the_surebet_percent(self):
-        matcher = EventMatcher()
-        linked = matcher.match(
-            [
-                q(side="Over", odds=Decimal("1.50"), score="1-0"),
-                q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.20"), score="1-0"),
-            ]
-        )
-        self.assertEqual(len(linked), 1)
-        sink = SurebetSink()
-        board = QuoteBoard()
-        first = SurebetEngine(Settings()).update(linked, NOW)
-        self.assertEqual(first.opened, ())
-        self.assertEqual(len(first.compares), 1)
-        self.assertLess(first.compares[0].profit, 0)
-        with self.assertLogs("surebet", level=logging.INFO) as logs:
-            sink.publish(first, board, linked, [])
-        text = "\n".join(logs.output)
-        self.assertIn("compare Soccer Juventus vs Milan FT Total", text)
-        self.assertIn("goldbet Over 1.50", text)
-        self.assertIn("pinnacle Under 2.20", text)
-        self.assertIn("%", text)
-        with self.assertLogs("surebet", level=logging.INFO) as again:
-            sink.publish(first, board, linked, [])
-        self.assertNotIn("compare Soccer", "\n".join(again.output))
-        moved = matcher.match(
-            [
-                q(side="Over", odds=Decimal("1.50"), score="1-0"),
-                q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("4.50"), score="1-0"),
-            ]
-        )
-        second = SurebetEngine(Settings()).update(moved, NOW)
-        with self.assertLogs("surebet", level=logging.INFO) as changed:
-            sink.publish(second, board, moved, [])
-        changed_text = "\n".join(changed.output)
-        self.assertIn("pinnacle Under 4.50", changed_text)
-        self.assertIn("%", changed_text)
-        self.assertGreater(second.compares[0].profit, 0)
-
-    def test_match_lines_are_written_to_the_match_log(self):
         folder = Path(tempfile.mkdtemp())
-        path = folder / "match.log"
-        reset_match_log()
-        attach_match_log(path)
+        app_log.detach_all()
+        app_log.attach_all(folder)
         try:
             matcher = EventMatcher()
             linked = matcher.match(
@@ -1068,80 +996,111 @@ class LoopTests(unittest.TestCase):
             )
             sink = SurebetSink()
             empty = CycleResult((), (), 0)
-            match_logger = logging.getLogger("surebet")
-            previous_level = match_logger.level
-            match_logger.setLevel(logging.INFO)
-            try:
-                sink.publish(empty, QuoteBoard(), linked, matcher.pending)
-                sink.publish(empty, QuoteBoard(), linked, matcher.pending)
-                text = path.read_text(encoding="utf-8")
-                self.assertEqual(text.count("match Soccer goldbet Juventus/Milan 1-0 #1"), 1)
-                self.assertNotIn("cycle linked", text)
-                sink.publish(empty, QuoteBoard(), [], [])
-                text = path.read_text(encoding="utf-8")
-                self.assertIn("match removed Soccer|goldbet:1|pinnacle:9", text)
-            finally:
-                match_logger.setLevel(previous_level)
-        finally:
-            reset_match_log()
-            shutil.rmtree(folder, ignore_errors=True)
+            sink.publish(empty, QuoteBoard(), linked, matcher.pending)
+            sink.publish(empty, QuoteBoard(), linked, matcher.pending)
+            app_log.flush_all()
+            rows = [
+                json.loads(line)
+                for line in (folder / "match.jsonl").read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            matched = [row for row in rows if row.get("event_id") == linked[0].id]
+            self.assertEqual(len(matched), 1)
+            self.assertEqual(matched[0]["sport"], "Soccer")
+            sink.publish(empty, QuoteBoard(), [], [])
+            app_log.flush_all()
+            rows = [
+                json.loads(line)
+                for line in (folder / "match.jsonl").read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            self.assertTrue(any(row.get("kind") == "match_removed" for row in rows))
 
-
-class RawLogTests(unittest.TestCase):
-    def test_raw_log_keeps_body_and_omits_the_key(self):
-        folder = Path(tempfile.mkdtemp())
-        previous = pinnacle_mod.RAW_LOG_PATH
-        pinnacle_mod._reset_raw_logger()
-        pinnacle_mod.RAW_LOG_PATH = folder / "pinnacle.log"
-        try:
-            pinnacle_mod.log_raw(
-                "markets",
-                {"events": [{"home": "Juventus"}]},
-                url="https://pinnapi.com/kit/v1/markets?sport_id=1",
-                status=200,
+            review = EventMatcher()
+            waiting = review.match(
+                [
+                    q(home="New York Yankees", away="New York Mets"),
+                    q(
+                        book="pinnacle",
+                        source_event_id="9",
+                        home="New York Islanders",
+                        away="New York Rangers",
+                    ),
+                ]
             )
-            self.assertTrue(pinnacle_mod.flush_raw_log())
-            text = pinnacle_mod.RAW_LOG_PATH.read_text(encoding="utf-8")
-            self.assertIn("Juventus", text)
-            self.assertIn("sport_id=1", text)
-            self.assertNotIn("x-portal-apikey", text)
+            self.assertEqual(waiting, [])
+            SurebetSink().publish(empty, QuoteBoard(), waiting, review.pending)
+            app_log.flush_all()
+            rows = [
+                json.loads(line)
+                for line in (folder / "match.jsonl").read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            pending = [row for row in rows if row.get("kind") == "pending"]
+            self.assertTrue(pending)
+            self.assertTrue(any("Islanders" in str(row.get("right", "")) for row in pending))
         finally:
-            pinnacle_mod._reset_raw_logger()
-            pinnacle_mod.RAW_LOG_PATH = previous
+            app_log.detach_all()
             shutil.rmtree(folder, ignore_errors=True)
 
-    def test_raw_log_returns_while_the_writer_is_blocked_and_drops_when_full(self):
+    def test_matched_prices_log_value_compares(self):
+        from surebet_scanner import app_log
+
         folder = Path(tempfile.mkdtemp())
-        previous = pinnacle_mod.RAW_LOG_PATH
-        pinnacle_mod._reset_raw_logger()
-        pinnacle_mod.RAW_LOG_PATH = folder / "pinnacle.log"
-        release = threading.Event()
-        blocked = threading.Event()
+        app_log.detach_all()
+        app_log.attach_all(folder)
         try:
-            pinnacle_mod._ensure_raw_thread()
-            logger = pinnacle_mod._raw_file_logger()
-
-            def slow(message):
-                blocked.set()
-                release.wait(2)
-
-            logger.info = slow
-            pinnacle_mod.log_raw("ws", {"n": 0})
-            self.assertTrue(blocked.wait(1))
-            started = time.monotonic()
-            pinnacle_mod.log_raw("ws", {"n": 1})
-            self.assertLess(time.monotonic() - started, 0.2)
-            for number in range(pinnacle_mod._RAW_QUEUE_MAX + 8):
-                pinnacle_mod.log_raw("ws", {"n": number})
-            self.assertGreater(pinnacle_mod._raw_dropped, 0)
+            matcher = EventMatcher()
+            linked = matcher.match(
+                [
+                    q(side="Over", odds=Decimal("1.50"), score="1-0"),
+                    q(book="pinnacle", source_event_id="9", side="Over", odds=Decimal("1.90"), score="1-0"),
+                    q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.20"), score="1-0"),
+                ]
+            )
+            self.assertEqual(len(linked), 1)
+            sink = SurebetSink()
+            board = QuoteBoard()
+            first = ValueEngine(Settings(min_ev=Decimal("0"))).update(linked, NOW)
+            # Soft 1.50 vs fair ~1.90 is negative EV: view only, not opened.
+            self.assertEqual(first.opened, ())
+            self.assertEqual(len(first.compares), 1)
+            self.assertLess(first.compares[0].profit, 0)
+            sink.publish(first, board, linked, [])
+            sink.publish(first, board, linked, [])
+            app_log.flush_all()
+            rows = [
+                json.loads(line)
+                for line in (folder / "match.jsonl").read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            compares = [row for row in rows if row.get("kind") == "compare"]
+            self.assertEqual(len(compares), 1)
+            self.assertIn("goldbet", str(compares[0].get("legs")))
+            self.assertIn("1.50", compares[0]["text"])
+            moved = matcher.match(
+                [
+                    q(side="Over", odds=Decimal("2.30"), score="1-0"),
+                    q(book="pinnacle", source_event_id="9", side="Over", odds=Decimal("1.90"), score="1-0"),
+                    q(book="pinnacle", source_event_id="9", side="Under", odds=Decimal("2.20"), score="1-0"),
+                ]
+            )
+            second = ValueEngine(Settings(min_ev=Decimal("0"))).update(moved, NOW)
+            sink.publish(second, board, moved, [])
+            app_log.flush_all()
+            rows = [
+                json.loads(line)
+                for line in (folder / "match.jsonl").read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            compares = [row for row in rows if row.get("kind") == "compare"]
+            self.assertTrue(any("2.30" in row.get("text", "") for row in compares))
+            self.assertGreater(second.compares[0].profit, 0)
+            self.assertEqual(len(second.opened), 1)
         finally:
-            release.set()
-            pinnacle_mod._reset_raw_logger()
-            pinnacle_mod.RAW_LOG_PATH = previous
+            app_log.detach_all()
             shutil.rmtree(folder, ignore_errors=True)
 
-
-class IncrementalUpdateTests(unittest.TestCase):
     def test_live_update_parses_only_the_changed_event(self):
         first = {
             "event_id": 7,
@@ -1366,7 +1325,7 @@ class QuarterMoneylinePipelineTests(unittest.TestCase):
                 for quote in event.quotes:
                     log.info(_pipeline_quote("match", quote))
 
-            result = SurebetEngine(Settings()).update(matched, NOW)
+            result = ValueEngine(Settings()).update(matched, NOW)
             log.info("step=compare compared=%s opened=%s", result.compared, len(result.opened))
             for row in result.compares:
                 books = ",".join(f"{leg.book} {leg.side} {leg.odds}" for leg in row.legs)
@@ -1426,72 +1385,118 @@ class FunnelLogTests(unittest.TestCase):
         return Scanner(Settings(), [], None, Engine(), None)
 
     def test_the_funnel_names_both_books(self):
-        scanner = self._scanner()
-        quotes = [
-            q(sport="Soccer", source_event_id="1", home="Juventus", away="Milan"),
-            q(sport="Soccer", source_event_id="2", home="Inter", away="Roma"),
-            q(sport="Soccer", book="pinnacle", source_event_id="9", home="Juventus", away="Milan"),
-        ]
-        with self.assertLogs("surebet", level="INFO") as logs:
+        from surebet_scanner import app_log
+
+        folder = Path(tempfile.mkdtemp())
+        app_log.detach_all()
+        app_log.attach_all(folder)
+        try:
+            scanner = self._scanner()
+            quotes = [
+                q(sport="Soccer", source_event_id="1", home="Juventus", away="Milan"),
+                q(sport="Soccer", source_event_id="2", home="Inter", away="Roma"),
+                q(sport="Soccer", book="pinnacle", source_event_id="9", home="Juventus", away="Milan"),
+            ]
             scanner._log_match_funnel(quotes, [])
-        self.assertTrue(
-            any(
-                "match funnel sport=Soccer goldbet_events=2 pinnacle_events=1 matched=0" in line
-                for line in logs.output
-            ),
-            logs.output,
-        )
+            app_log.flush_all()
+            rows = [
+                json.loads(line)
+                for line in (folder / "funnel.jsonl").read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            self.assertTrue(
+                any(
+                    row.get("kind") == "match_funnel"
+                    and row.get("sport") == "Soccer"
+                    and row.get("goldbet_events") == 2
+                    and row.get("pinnacle_events") == 1
+                    and row.get("matched") == 0
+                    for row in rows
+                ),
+                rows,
+            )
+        finally:
+            app_log.detach_all()
+            shutil.rmtree(folder, ignore_errors=True)
 
     def test_the_funnel_says_it_once(self):
-        scanner = self._scanner()
-        quotes = [q(sport="Soccer")]
-        with self.assertLogs("surebet", level="INFO") as logs:
+        from surebet_scanner import app_log
+
+        folder = Path(tempfile.mkdtemp())
+        app_log.detach_all()
+        app_log.attach_all(folder)
+        try:
+            scanner = self._scanner()
+            quotes = [q(sport="Soccer")]
             scanner._log_match_funnel(quotes, [])
             scanner._log_match_funnel(quotes, [])
-        self.assertEqual(sum("match funnel" in line for line in logs.output), 1)
+            app_log.flush_all()
+            rows = [
+                json.loads(line)
+                for line in (folder / "funnel.jsonl").read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            self.assertEqual(sum(row.get("kind") == "match_funnel" for row in rows), 1)
+        finally:
+            app_log.detach_all()
+            shutil.rmtree(folder, ignore_errors=True)
 
     def test_soccer_cause_names_where_candidates_died(self):
-        scanner = self._scanner()
+        from surebet_scanner import app_log
 
-        class Stats:
-            enabled = True
-            drops = {("Soccer|goldbet:1|pinnacle:2", "FT", "Total"): "missing_side_Under"}
-            reasons = {"Soccer|goldbet:1|pinnacle:2|FT|DC-01|": "scan:below_min_profit"}
+        folder = Path(tempfile.mkdtemp())
+        app_log.detach_all()
+        app_log.attach_all(folder)
+        try:
+            scanner = self._scanner()
 
-        scanner.engine.stats = Stats()
+            class Stats:
+                enabled = True
+                drops = {("Soccer|goldbet:1|pinnacle:2", "FT", "Total"): "missing_side_Under"}
+                reasons = {"Soccer|goldbet:1|pinnacle:2|FT|DC-01|": "scan:below_min_profit"}
 
-        class Row:
-            def __init__(self):
-                self.event = type("E", (), {"sport": "Soccer"})()
-                self.reason = "score_disagree"
+            scanner.engine.stats = Stats()
 
-        scanner.matcher = type("M", (), {"unmatched": [Row()]})()
-        quotes = [
-            q(sport="Soccer", source_event_id="1"),
-            q(sport="Soccer", book="pinnacle", source_event_id="2"),
-        ]
-        from surebet_scanner.match import MatchedEvent
-        from surebet_scanner.models import CycleResult
+            class Row:
+                def __init__(self):
+                    self.event = type("E", (), {"sport": "Soccer"})()
+                    self.reason = "score_disagree"
 
-        matched = [
-            MatchedEvent(
-                id="Soccer|goldbet:1|pinnacle:2",
-                sport="Soccer",
-                league="Serie A",
-                home="Juventus",
-                away="Milan",
-                quotes=quotes,
-                scores={"goldbet": "0-0", "pinnacle": "0-0"},
-            )
-        ]
-        result = CycleResult((), (), 0, ())
-        with self.assertLogs("surebet", level="INFO") as logs:
+            scanner.matcher = type("M", (), {"unmatched": [Row()]})()
+            quotes = [
+                q(sport="Soccer", source_event_id="1"),
+                q(sport="Soccer", book="pinnacle", source_event_id="2"),
+            ]
+            from surebet_scanner.match import MatchedEvent
+            from surebet_scanner.models import CycleResult
+
+            matched = [
+                MatchedEvent(
+                    id="Soccer|goldbet:1|pinnacle:2",
+                    sport="Soccer",
+                    league="Serie A",
+                    home="Juventus",
+                    away="Milan",
+                    quotes=quotes,
+                    scores={"goldbet": "0-0", "pinnacle": "0-0"},
+                )
+            ]
+            result = CycleResult((), (), 0, [])
             scanner._log_soccer_cause(quotes, matched, matched, matched, result)
-        line = next(row for row in logs.output if "soccer cause" in row)
-        self.assertIn("matched=1", line)
-        self.assertIn("unmatched={'score_disagree': 1}", line)
-        self.assertIn("missing_side_Under", line)
-        self.assertIn("below_min_profit", line)
+            app_log.flush_all()
+            rows = [
+                json.loads(line)
+                for line in (folder / "funnel.jsonl").read_text(encoding="utf-8").splitlines()
+                if line
+            ]
+            row = next(item for item in rows if item.get("kind") == "soccer_cause")
+            self.assertEqual(row["matched"], 1)
+            self.assertEqual(row["unmatched"], {"score_disagree": 1})
+            self.assertIn("missing_side_Under", row["drops"])
+            self.assertIn("below_min_profit", row["drops"])
+        finally:
+            app_log.detach_all()
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 class TipGateSettingTests(unittest.TestCase):
@@ -1701,7 +1706,7 @@ class WatchdogTests(unittest.TestCase):
             Settings(**base),
             sources,
             EventMatcher(),
-            SurebetEngine(Settings(**base)),
+            ValueEngine(Settings(**base)),
             SurebetSink(),
             clock=lambda: NOW,
         )

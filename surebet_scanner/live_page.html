@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Live surebets</title>
+<title>Live value tips</title>
 <style>
   :root {
     color-scheme: light;
@@ -125,23 +125,23 @@ label.off { opacity: .4; }
 </head>
 <body>
 <header>
-  <h1>Live surebets</h1>
+  <h1>Live value tips</h1>
   <p id="status">Loading</p>
 </header>
 <main>
   <aside>
     <fieldset>
       <legend>Filters</legend>
-      <p class="hint">With no filter switched on, every tip-ready surebet is shown. With filters on, a surebet shows when any of them matches. A filter keeps its settings while it is switched off.</p>
+      <p class="hint">With no filter switched on, every tip-ready value bet is shown. With filters on, a tip shows when any of them matches. A filter keeps its settings while it is switched off.</p>
       <div id="savedFilters"></div>
       <button type="button" id="addFilter">Add</button>
     </fieldset>
   <form id="filters">
     <fieldset>
-      <legend>Surebet %</legend>
+      <legend>Min EV %</legend>
+      <p class="hint">Value tips below this EV percent are hidden. Leave blank for the server default.</p>
       <div class="pair">
-        <input id="minProfit" type="number" step="0.01" placeholder="Min">
-        <input id="maxProfit" type="number" step="0.01" placeholder="Max">
+        <input id="minEv" type="number" step="0.01" placeholder="Min EV">
       </div>
     </fieldset>
     <fieldset>
@@ -205,14 +205,12 @@ const GROUPS = {
   european_handicap: ["EuropeanHandicap"],
   draw_no_bet: ["DrawNoBet"],
   handicap: ["Spread", "SetSpread", "GameSpread"],
-  total: ["Total", "SetTotal"],
-  cross_market: ["CrossMarket"]
+  total: ["Total", "SetTotal"]
 };
 const MARKET_LABELS = {
   Moneyline: "1X2",
   DrawNoBet: "Draw no bet",
   EuropeanHandicap: "European handicap",
-  CrossMarket: "Cross market",
   "DC-01": "Double chance",
   "DC-03": "Double chance",
   "DC-05": "Double chance"
@@ -226,20 +224,17 @@ const SPORT_PERIODS = {
   Soccer: ["FT", "1H"],
   Basketball: ["1H", "Q1", "Q2", "Q3"]
 };
-const ALWAYS_GROUPS = ["double_chance", "cross_market"];
 const form = document.getElementById("filters");
 const list = document.getElementById("list");
 const status = document.getElementById("status");
 
 function groupChosen(group, markets) {
-  if (ALWAYS_GROUPS.includes(group)) return true;
   return markets.includes(group);
 }
 
 function sportAllows(sport, group, period) {
   const markets = SPORT_MARKETS[sport] || [];
   const periods = SPORT_PERIODS[sport] || [];
-  if (group === "cross_market") return sport === "Soccer" && periods.includes(period);
   return markets.includes(group) && periods.includes(period);
 }
 
@@ -282,13 +277,17 @@ function blank(value) {
   return value === "" || value == null;
 }
 
+function tipEvPercent(item) {
+  if (item.ev && item.ev.ev_percent != null) return Number(item.ev.ev_percent);
+  return Number(item.profit) * 100;
+}
+
 function keep(item, spec, now) {
   if (!spec.sports.includes(item.sport) || !spec.periods.includes(item.period)) return false;
   const group = groupOf(item.market);
   if (!group || !groupChosen(group, spec.markets) || !sportAllows(item.sport, group, item.period)) return false;
-  const percent = Number(item.profit) * 100;
-  if (!blank(spec.minProfit) && percent < Number(spec.minProfit)) return false;
-  if (!blank(spec.maxProfit) && percent > Number(spec.maxProfit)) return false;
+  const ev = tipEvPercent(item);
+  if (!blank(spec.minEv) && !(ev >= Number(spec.minEv))) return false;
   const age = (Date.parse(now) - Date.parse(item.detected_at)) / 1000;
   if (!blank(spec.minAge) && age < Number(spec.minAge)) return false;
   if (!blank(spec.maxAge) && age > Number(spec.maxAge)) return false;
@@ -314,8 +313,7 @@ function checked(selector) {
 
 function specFromForm() {
   return {
-    minProfit: document.getElementById("minProfit").value,
-    maxProfit: document.getElementById("maxProfit").value,
+    minEv: document.getElementById("minEv").value,
     minAge: document.getElementById("minAge").value,
     maxAge: document.getElementById("maxAge").value,
     minOdds: document.getElementById("minOdds").value,
@@ -340,7 +338,7 @@ function setChecked(selector, values) {
 }
 
 function applySpec(spec) {
-  for (const id of ["minProfit", "maxProfit", "minAge", "maxAge", "minOdds", "maxOdds"]) {
+  for (const id of ["minEv", "minAge", "maxAge", "minOdds", "maxOdds"]) {
     const value = spec && spec[id] != null ? spec[id] : "";
     document.getElementById(id).value = value;
   }
@@ -539,7 +537,7 @@ function render(data) {
   const rows = enabled.length
     ? source.filter(item => enabled.some(filter => keep(item, filter.spec, data.now)))
     : source.slice();
-  rows.sort((a, b) => Number(b.profit) - Number(a.profit));
+  rows.sort((a, b) => tipEvPercent(b) - tipEvPercent(a));
   status.textContent = rows.length + " tip-ready";
   if (!rows.length) {
     list.innerHTML = '<p class="empty">No tip-ready prices.</p>';
@@ -547,12 +545,11 @@ function render(data) {
   }
   list.innerHTML = rows.map(item => {
     const age = Math.max(0, Math.round((Date.parse(data.now) - Date.parse(item.detected_at)) / 1000));
-    const percent = Number(item.profit) * 100;
+    const percent = tipEvPercent(item);
     const profit = (percent > 0 ? "+" : "") + percent.toFixed(2);
     const extraLabel = item => {
       const parts = [];
-      if (item.kind === "middle") parts.push("middle " + Number(item.middle_size) + " +" + (Number(item.middle) * 100).toFixed(2) + "%");
-      else if (item.structure) parts.push(item.structure);
+      if (item.structure) parts.push(item.structure);
       return parts.length ? " \u00b7 " + esc(parts.join(" ")) : "";
     };
     const legs = item.legs.map(leg => {
@@ -685,7 +682,7 @@ function noteLatency(data) {
 
 async function tick() {
   try {
-    const response = await fetch("/api/tips?gate_only=1");
+    const response = await fetch("/api/tips?gate_only=0");
     if (!response.ok) throw new Error(String(response.status));
     latest = await response.json();
     render(latest);

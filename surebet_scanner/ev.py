@@ -1,11 +1,17 @@
 """Shadow-mode EV validation of a Goldbet selection against Pinnacle.
 
-Nothing here filters or changes a signal. It reads Pinnacle's Over and Under
-prices at the exact same event, period, market and line as the Goldbet
-selection, turns them into no-vig probabilities, and reports what the Goldbet
-price is worth. A quarter line is refused because its split settlement is not
-implemented, and an integer line is reported only as the EV conditional on no
-push unless the push probability is supplied.
+Nothing here filters or changes a signal. It reads Pinnacle's opposing prices at
+the same event, period, market and line as the Goldbet selection, turns them into
+no-vig probabilities, and reports what the Goldbet price is worth.
+
+Supported:
+- Totals / SetTotal (2-way Over/Under)
+- DrawNoBet (2-way Home/Away; EV conditional on no draw)
+- Moneyline and EuropeanHandicap (3-way Home/Draw/Away)
+
+A quarter line is refused because split settlement is not implemented. An integer
+total/EH line is reported only as the EV conditional on no push unless a push
+probability is supplied.
 """
 
 from __future__ import annotations
@@ -13,10 +19,16 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Mapping
 
-from .ev_audit import log_ev_audit
 from .models import (
+    AWAY,
+    DRAW,
+    DRAW_NO_BET,
+    EUROPEAN_HANDICAP,
+    HOME,
     LINE_QUANT,
+    MONEYLINE,
     OVER,
     SET_TOTAL,
     TOTAL,
@@ -32,7 +44,15 @@ _ONE = Decimal(1)
 _HUNDRED = Decimal(100)
 DEFAULT_MAX_AGE = timedelta(seconds=10)
 PINNACLE_SYNC_MAX = timedelta(seconds=3)
-SUPPORTED_MARKETS = frozenset({TOTAL, SET_TOTAL})
+
+TWO_WAY_TOTAL_MARKETS = frozenset({TOTAL, SET_TOTAL})
+TWO_WAY_DNB_MARKETS = frozenset({DRAW_NO_BET})
+THREE_WAY_MARKETS = frozenset({MONEYLINE, EUROPEAN_HANDICAP})
+SUPPORTED_MARKETS = TWO_WAY_TOTAL_MARKETS | TWO_WAY_DNB_MARKETS | THREE_WAY_MARKETS
+
+TWO_WAY_TOTAL_SIDES = (OVER, UNDER)
+TWO_WAY_DNB_SIDES = (HOME, AWAY)
+THREE_WAY_SIDES = (HOME, DRAW, AWAY)
 
 OK = "ok"
 INTEGER_CONDITIONAL = "integer_line_conditional"
@@ -49,6 +69,9 @@ class EvResult:
     goldbet_odds: Decimal | None = None
     pinnacle_over_odds: Decimal | None = None
     pinnacle_under_odds: Decimal | None = None
+    pinnacle_home_odds: Decimal | None = None
+    pinnacle_draw_odds: Decimal | None = None
+    pinnacle_away_odds: Decimal | None = None
     reference_side: str = ""
     reference_probability: Decimal | None = None
     ev_percent: Decimal | None = None
@@ -79,6 +102,9 @@ class EvResult:
             "goldbet_odds": _text(self.goldbet_odds),
             "pinnacle_over_odds": _text(self.pinnacle_over_odds),
             "pinnacle_under_odds": _text(self.pinnacle_under_odds),
+            "pinnacle_home_odds": _text(self.pinnacle_home_odds),
+            "pinnacle_draw_odds": _text(self.pinnacle_draw_odds),
+            "pinnacle_away_odds": _text(self.pinnacle_away_odds),
             "reference_side": self.reference_side,
             "reference_probability": _text(self.reference_probability),
             "ev_percent": _text(self.ev_percent),
@@ -92,18 +118,28 @@ class EvResult:
         }
 
 
-def no_vig_probability(over_odds, under_odds) -> tuple[Decimal, Decimal] | None:
-    """The two probabilities Pinnacle's Over and Under prices imply without the vig."""
-    over = parse_decimal(over_odds)
-    under = parse_decimal(under_odds)
-    if over is None or under is None or over <= _ONE or under <= _ONE:
+def no_vig_probabilities(odds_by_side: Mapping[str, object]) -> dict[str, Decimal] | None:
+    """No-vig probabilities for any complete set of decimal prices."""
+    raw: dict[str, Decimal] = {}
+    for side, value in odds_by_side.items():
+        price = parse_decimal(value)
+        if price is None or price <= _ONE:
+            return None
+        raw[side] = _ONE / price
+    if len(raw) < 2:
         return None
-    over_raw = _ONE / over
-    under_raw = _ONE / under
-    total = over_raw + under_raw
+    total = sum(raw.values(), Decimal(0))
     if total <= 0:
         return None
-    return over_raw / total, under_raw / total
+    return {side: weight / total for side, weight in raw.items()}
+
+
+def no_vig_probability(over_odds, under_odds) -> tuple[Decimal, Decimal] | None:
+    """The two probabilities Pinnacle's Over and Under prices imply without the vig."""
+    probs = no_vig_probabilities({OVER: over_odds, UNDER: under_odds})
+    if probs is None:
+        return None
+    return probs[OVER], probs[UNDER]
 
 
 def expected_value(win_prob, odds, push_probability=None) -> tuple[Decimal, str] | None:
@@ -165,22 +201,56 @@ def _calculate(
     gold = next((leg for leg in item.legs if leg.book == "goldbet"), None)
     if gold is None:
         return _unavailable("no_goldbet_leg", now)
-    if gold.side not in (OVER, UNDER):
+
+    if market in TWO_WAY_TOTAL_MARKETS:
+        return _calculate_two_way(
+            item,
+            event,
+            gold,
+            now,
+            max_age,
+            push_probability,
+            sides=TWO_WAY_TOTAL_SIDES,
+            require_line=True,
+            missing_prefix="missing_pinnacle",
+        )
+    if market in TWO_WAY_DNB_MARKETS:
+        return _calculate_two_way(
+            item,
+            event,
+            gold,
+            now,
+            max_age,
+            push_probability,
+            sides=TWO_WAY_DNB_SIDES,
+            require_line=False,
+            missing_prefix="missing_pinnacle",
+            decisive_basis="conditional_no_draw",
+        )
+    return _calculate_three_way(item, event, gold, now, max_age, push_probability)
+
+
+def _calculate_two_way(
+    item: Surebet,
+    event,
+    gold: Leg,
+    now: datetime,
+    max_age: timedelta,
+    push_probability,
+    *,
+    sides: tuple[str, str],
+    require_line: bool,
+    missing_prefix: str,
+    decisive_basis: str | None = None,
+) -> EvResult:
+    side_a, side_b = sides
+    if gold.side not in sides:
         return _unavailable("goldbet_side_not_two_way", now)
 
-    line = _line(gold, item)
-    if line is None:
-        return _unavailable("line_missing", now, goldbet_side=gold.side)
-    line = line.quantize(LINE_QUANT)
-    kind = line_kind(line)
-    if kind == "quarter":
-        return _unavailable(
-            "quarter_line_unsupported",
-            now,
-            goldbet_side=gold.side,
-            line=line_token(line),
-            line_kind=kind,
-        )
+    line, kind, early = _resolve_line(gold, item, now, require_line=require_line)
+    if early is not None:
+        return early
+    line_text = line_token(line) if line is not None else ""
 
     gold_quote = _pick(
         [
@@ -189,8 +259,8 @@ def _calculate(
             if quote.book == "goldbet"
             and quote.side == gold.side
             and quote.period == item.period
-            and quote.market == market
-            and _same_line(quote.line, line)
+            and quote.market == item.market
+            and _line_matches(quote.line, line, require_line)
         ]
     )
     if gold_quote is None:
@@ -198,7 +268,7 @@ def _calculate(
             "goldbet_missing",
             now,
             goldbet_side=gold.side,
-            line=line_token(line),
+            line=line_text,
             line_kind=kind,
         )
     gold_context = {
@@ -211,117 +281,96 @@ def _calculate(
             "goldbet_stale",
             now,
             goldbet_odds=gold_quote.odds,
-            line=line_token(line),
+            line=line_text,
             line_kind=kind,
             **gold_context,
         )
 
-    references = _references(event.quotes, item.period, market, line)
+    references = _references(
+        event.quotes,
+        item.period,
+        item.market,
+        line,
+        sides,
+        require_line=require_line,
+        missing_prefix=missing_prefix,
+    )
     if isinstance(references, str):
         return _unavailable(
             references,
             now,
             goldbet_odds=gold_quote.odds,
-            line=line_token(line),
+            line=line_text,
             line_kind=kind,
             **gold_context,
         )
-    over_quote, under_quote = references
-    raw_over = _ONE / over_quote.odds if over_quote.odds > _ONE else None
-    raw_under = _ONE / under_quote.odds if under_quote.odds > _ONE else None
-    probabilities = no_vig_probability(over_quote.odds, under_quote.odds)
-    normalized_over = probabilities[0] if probabilities is not None else None
-    normalized_under = probabilities[1] if probabilities is not None else None
+
+    quote_a, quote_b = references[side_a], references[side_b]
+    probs = no_vig_probabilities({side_a: quote_a.odds, side_b: quote_b.odds})
+    raw = {
+        side_a: _ONE / quote_a.odds if quote_a.odds > _ONE else None,
+        side_b: _ONE / quote_b.odds if quote_b.odds > _ONE else None,
+    }
+    odds_fields = _two_way_odds_fields(sides, quote_a, quote_b)
+    time_fields = _two_way_time_fields(sides, quote_a, quote_b)
     reference_context = {
         **gold_context,
-        "pinnacle_over_received_at": over_quote.received_at,
-        "pinnacle_under_received_at": under_quote.received_at,
+        **odds_fields,
+        **time_fields,
+        "raw_over_probability": raw.get(OVER) or raw.get(HOME),
+        "raw_under_probability": raw.get(UNDER) or raw.get(AWAY),
+        "normalized_over_probability": None if probs is None else probs.get(side_a),
+        "normalized_under_probability": None if probs is None else probs.get(side_b),
         "pinnacle_quote_time_difference_ms": _milliseconds(
-            over_quote.received_at, under_quote.received_at
+            quote_a.received_at, quote_b.received_at
         ),
-        "pinnacle_over_quote": over_quote,
-        "pinnacle_under_quote": under_quote,
-        "raw_over_probability": raw_over,
-        "raw_under_probability": raw_under,
-        "normalized_over_probability": normalized_over,
-        "normalized_under_probability": normalized_under,
     }
-    if now - over_quote.received_at > max_age or now - under_quote.received_at > max_age:
+    if now - quote_a.received_at > max_age or now - quote_b.received_at > max_age:
         return _unavailable(
             "pinnacle_stale",
             now,
             goldbet_odds=gold_quote.odds,
-            pinnacle_over_odds=over_quote.odds,
-            pinnacle_under_odds=under_quote.odds,
             reference_side=gold.side,
-            line=line_token(line),
+            line=line_text,
             line_kind=kind,
             **reference_context,
         )
-    if abs(over_quote.received_at - under_quote.received_at) > PINNACLE_SYNC_MAX:
+    if abs(quote_a.received_at - quote_b.received_at) > PINNACLE_SYNC_MAX:
         return _unavailable(
             "pinnacle_quote_time_mismatch",
             now,
             goldbet_odds=gold_quote.odds,
-            pinnacle_over_odds=over_quote.odds,
-            pinnacle_under_odds=under_quote.odds,
             reference_side=gold.side,
-            line=line_token(line),
+            line=line_text,
             line_kind=kind,
             **reference_context,
         )
-
-    if probabilities is None:
+    if probs is None:
         return _unavailable(
             "invalid_pinnacle_odds",
             now,
             goldbet_odds=gold_quote.odds,
-            pinnacle_over_odds=over_quote.odds,
-            pinnacle_under_odds=under_quote.odds,
             reference_side=gold.side,
-            line=line_token(line),
+            line=line_text,
             line_kind=kind,
             **reference_context,
         )
-    p_over, p_under = probabilities
-    reference_probability = p_over if gold.side == OVER else p_under
 
-    status = OK
-    reason = None
-    basis = ""
-    push = None
-    if kind == "half":
-        push = Decimal(0)
-        outcome = expected_value(reference_probability, gold_quote.odds, push)
-    elif push_probability is None:
-        outcome = expected_value(reference_probability, gold_quote.odds)
-        if outcome is not None:
-            status = INTEGER_CONDITIONAL
-            reason = "push_probability_unavailable"
-    else:
-        push = parse_decimal(push_probability)
-        outcome = expected_value(reference_probability, gold_quote.odds, push)
-        if outcome is None:
-            return _unavailable(
-                "invalid_push_probability",
-                now,
-                goldbet_odds=gold_quote.odds,
-                pinnacle_over_odds=over_quote.odds,
-                pinnacle_under_odds=under_quote.odds,
-                reference_side=gold.side,
-                line=line_token(line),
-                line_kind=kind,
-                **reference_context,
-            )
+    reference_probability = probs[gold.side]
+    status, reason, basis, push, outcome = _ev_from_probability(
+        kind,
+        reference_probability,
+        gold_quote.odds,
+        push_probability,
+        decisive_basis=decisive_basis,
+    )
     if outcome is None:
         return _unavailable(
-            "invalid_ev_input",
+            reason or "invalid_ev_input",
             now,
             goldbet_odds=gold_quote.odds,
-            pinnacle_over_odds=over_quote.odds,
-            pinnacle_under_odds=under_quote.odds,
             reference_side=gold.side,
-            line=line_token(line),
+            line=line_text,
             line_kind=kind,
             **reference_context,
         )
@@ -331,17 +380,229 @@ def _calculate(
         reason=reason,
         calculated_at=now,
         goldbet_odds=gold_quote.odds,
-        pinnacle_over_odds=over_quote.odds,
-        pinnacle_under_odds=under_quote.odds,
         reference_side=gold.side,
         reference_probability=reference_probability,
         ev_percent=ev * _HUNDRED,
-        line=line_token(line),
+        line=line_text,
         line_kind=kind,
         ev_basis=basis,
         push_probability=push,
         **reference_context,
     )
+
+
+def _calculate_three_way(
+    item: Surebet,
+    event,
+    gold: Leg,
+    now: datetime,
+    max_age: timedelta,
+    push_probability,
+) -> EvResult:
+    if gold.side not in THREE_WAY_SIDES:
+        return _unavailable("goldbet_side_not_three_way", now)
+
+    require_line = item.market == EUROPEAN_HANDICAP
+    line, kind, early = _resolve_line(gold, item, now, require_line=require_line)
+    if early is not None:
+        return early
+    line_text = line_token(line) if line is not None else ""
+
+    gold_quote = _pick(
+        [
+            quote
+            for quote in event.quotes
+            if quote.book == "goldbet"
+            and quote.side == gold.side
+            and quote.period == item.period
+            and quote.market == item.market
+            and _line_matches(quote.line, line, require_line)
+        ]
+    )
+    if gold_quote is None:
+        return _unavailable(
+            "goldbet_missing",
+            now,
+            goldbet_side=gold.side,
+            line=line_text,
+            line_kind=kind,
+        )
+    gold_context = {
+        "goldbet_side": gold.side,
+        "goldbet_received_at": gold_quote.received_at,
+        "goldbet_quote": gold_quote,
+    }
+    if now - gold_quote.received_at > max_age:
+        return _unavailable(
+            "goldbet_stale",
+            now,
+            goldbet_odds=gold_quote.odds,
+            line=line_text,
+            line_kind=kind,
+            **gold_context,
+        )
+
+    references = _references(
+        event.quotes,
+        item.period,
+        item.market,
+        line,
+        THREE_WAY_SIDES,
+        require_line=require_line,
+        missing_prefix="missing_pinnacle",
+    )
+    if isinstance(references, str):
+        return _unavailable(
+            references,
+            now,
+            goldbet_odds=gold_quote.odds,
+            line=line_text,
+            line_kind=kind,
+            **gold_context,
+        )
+
+    home_q, draw_q, away_q = references[HOME], references[DRAW], references[AWAY]
+    received = [home_q.received_at, draw_q.received_at, away_q.received_at]
+    reference_context = {
+        **gold_context,
+        "pinnacle_home_odds": home_q.odds,
+        "pinnacle_draw_odds": draw_q.odds,
+        "pinnacle_away_odds": away_q.odds,
+        "pinnacle_quote_time_difference_ms": int(
+            (max(received) - min(received)).total_seconds() * 1000
+        ),
+        "normalized_over_probability": None,
+        "normalized_under_probability": None,
+    }
+    if any(now - stamp > max_age for stamp in received):
+        return _unavailable(
+            "pinnacle_stale",
+            now,
+            goldbet_odds=gold_quote.odds,
+            reference_side=gold.side,
+            line=line_text,
+            line_kind=kind,
+            **reference_context,
+        )
+    if max(received) - min(received) > PINNACLE_SYNC_MAX:
+        return _unavailable(
+            "pinnacle_quote_time_mismatch",
+            now,
+            goldbet_odds=gold_quote.odds,
+            reference_side=gold.side,
+            line=line_text,
+            line_kind=kind,
+            **reference_context,
+        )
+
+    probs = no_vig_probabilities(
+        {HOME: home_q.odds, DRAW: draw_q.odds, AWAY: away_q.odds}
+    )
+    if probs is None:
+        return _unavailable(
+            "invalid_pinnacle_odds",
+            now,
+            goldbet_odds=gold_quote.odds,
+            reference_side=gold.side,
+            line=line_text,
+            line_kind=kind,
+            **reference_context,
+        )
+
+    reference_probability = probs[gold.side]
+    # Moneyline never pushes. EH uses the same half/integer/quarter rules as totals.
+    if item.market == MONEYLINE:
+        status, reason, basis, push, outcome = (
+            OK,
+            None,
+            "unconditional",
+            Decimal(0),
+            expected_value(reference_probability, gold_quote.odds, Decimal(0)),
+        )
+    else:
+        status, reason, basis, push, outcome = _ev_from_probability(
+            kind, reference_probability, gold_quote.odds, push_probability
+        )
+    if outcome is None:
+        return _unavailable(
+            reason or "invalid_ev_input",
+            now,
+            goldbet_odds=gold_quote.odds,
+            reference_side=gold.side,
+            line=line_text,
+            line_kind=kind,
+            **reference_context,
+        )
+    ev, basis = outcome
+    return EvResult(
+        status=status,
+        reason=reason,
+        calculated_at=now,
+        goldbet_odds=gold_quote.odds,
+        reference_side=gold.side,
+        reference_probability=reference_probability,
+        ev_percent=ev * _HUNDRED,
+        line=line_text,
+        line_kind=kind,
+        ev_basis=basis,
+        push_probability=push,
+        **reference_context,
+    )
+
+
+def _ev_from_probability(
+    kind: str,
+    reference_probability: Decimal,
+    gold_odds: Decimal,
+    push_probability,
+    *,
+    decisive_basis: str | None = None,
+):
+    """Returns status, reason, basis hint, push, and expected_value outcome."""
+    if decisive_basis is not None:
+        # DNB (and similar): two-way prices already condition on a decisive result.
+        outcome = expected_value(reference_probability, gold_odds)
+        if outcome is None:
+            return UNAVAILABLE, "invalid_ev_input", "", None, None
+        ev, _ = outcome
+        return OK, None, decisive_basis, None, (ev, decisive_basis)
+    if kind == "half" or kind == "":
+        push = Decimal(0)
+        outcome = expected_value(reference_probability, gold_odds, push)
+        return OK, None, "", push, outcome
+    if push_probability is None:
+        outcome = expected_value(reference_probability, gold_odds)
+        if outcome is None:
+            return UNAVAILABLE, "invalid_ev_input", "", None, None
+        return INTEGER_CONDITIONAL, "push_probability_unavailable", "", None, outcome
+    push = parse_decimal(push_probability)
+    outcome = expected_value(reference_probability, gold_odds, push)
+    if outcome is None:
+        return UNAVAILABLE, "invalid_push_probability", "", None, None
+    return OK, None, "", push, outcome
+
+
+def _resolve_line(gold: Leg, item: Surebet, now: datetime, *, require_line: bool):
+    line = _line(gold, item)
+    if require_line and line is None:
+        return None, "", _unavailable("line_missing", now, goldbet_side=gold.side)
+    if line is None:
+        return None, "", None
+    line = line.quantize(LINE_QUANT)
+    kind = line_kind(line)
+    if kind == "quarter":
+        return (
+            line,
+            kind,
+            _unavailable(
+                "quarter_line_unsupported",
+                now,
+                goldbet_side=gold.side,
+                line=line_token(line),
+                line_kind=kind,
+            ),
+        )
+    return line, kind, None
 
 
 def calculate(
@@ -353,10 +614,8 @@ def calculate(
     source: str = "scanner",
     tip_gate: str | None = None,
 ) -> EvResult:
-    """Calculate once and send exactly that result to the persistent audit."""
-    result = _calculate(item, event, now, max_age, push_probability)
-    log_ev_audit(item, event, result, source=source, tip_gate=tip_gate)
-    return result
+    """Calculate EV for one tip against the matched event quotes."""
+    return _calculate(item, event, now, max_age, push_probability)
 
 
 def annotate(
@@ -395,13 +654,20 @@ def refresh_ev(
     """Recomputes from the current quotes, or says the matched event is gone."""
     event = find_event(item, matches)
     if event is None:
-        result = _unavailable("matched_event_unavailable", now)
-        log_ev_audit(item, None, result, source=source, tip_gate=tip_gate)
-        return result
+        return _unavailable("matched_event_unavailable", now)
     return calculate(item, event, now, max_age, source=source, tip_gate=tip_gate)
 
 
-def _references(quotes, period: str, market: str, line: Decimal) -> tuple[Quote, Quote] | str:
+def _references(
+    quotes,
+    period: str,
+    market: str,
+    line: Decimal | None,
+    sides: tuple[str, ...],
+    *,
+    require_line: bool,
+    missing_prefix: str,
+) -> dict[str, Quote] | str:
     pinnacle = [quote for quote in quotes if quote.book == "pinnacle"]
     if not pinnacle:
         return "pinnacle_missing"
@@ -411,22 +677,67 @@ def _references(quotes, period: str, market: str, line: Decimal) -> tuple[Quote,
     same_market = [quote for quote in same_period if quote.market == market]
     if not same_market:
         return "market_mismatch"
-    same_line = [quote for quote in same_market if _same_line(quote.line, line)]
+    same_line = [
+        quote for quote in same_market if _line_matches(quote.line, line, require_line)
+    ]
     if not same_line:
         return "line_mismatch"
-    over = _pick([quote for quote in same_line if quote.side == OVER])
-    under = _pick([quote for quote in same_line if quote.side == UNDER])
-    if over is None:
-        return "missing_pinnacle_over"
-    if under is None:
-        return "missing_pinnacle_under"
-    return over, under
+    found: dict[str, Quote] = {}
+    for side in sides:
+        picked = _pick([quote for quote in same_line if quote.side == side])
+        if picked is None:
+            label = side.lower()
+            if side == OVER:
+                label = "over"
+            elif side == UNDER:
+                label = "under"
+            return f"{missing_prefix}_{label}"
+        found[side] = picked
+    return found
+
+
+def _two_way_odds_fields(sides: tuple[str, str], quote_a: Quote, quote_b: Quote) -> dict:
+    side_a, side_b = sides
+    if sides == TWO_WAY_TOTAL_SIDES:
+        return {
+            "pinnacle_over_odds": quote_a.odds,
+            "pinnacle_under_odds": quote_b.odds,
+            "pinnacle_over_quote": quote_a,
+            "pinnacle_under_quote": quote_b,
+        }
+    # DNB Home/Away
+    return {
+        "pinnacle_home_odds": quote_a.odds if side_a == HOME else quote_b.odds,
+        "pinnacle_away_odds": quote_b.odds if side_b == AWAY else quote_a.odds,
+        "pinnacle_over_quote": quote_a,
+        "pinnacle_under_quote": quote_b,
+    }
+
+
+def _two_way_time_fields(sides: tuple[str, str], quote_a: Quote, quote_b: Quote) -> dict:
+    if sides == TWO_WAY_TOTAL_SIDES:
+        return {
+            "pinnacle_over_received_at": quote_a.received_at,
+            "pinnacle_under_received_at": quote_b.received_at,
+        }
+    return {
+        "pinnacle_over_received_at": quote_a.received_at,
+        "pinnacle_under_received_at": quote_b.received_at,
+    }
 
 
 def _pick(quotes: list[Quote]) -> Quote | None:
     if not quotes:
         return None
     return max(quotes, key=lambda quote: (quote.received_at, quote.odds))
+
+
+def _line_matches(left: Decimal | None, right: Decimal | None, require_line: bool) -> bool:
+    if not require_line:
+        return True
+    return left is not None and right is not None and left.quantize(LINE_QUANT) == right.quantize(
+        LINE_QUANT
+    )
 
 
 def _same_line(left: Decimal | None, right: Decimal) -> bool:
@@ -459,6 +770,9 @@ def _unavailable(
     goldbet_quote: Quote | None = None,
     pinnacle_over_odds: Decimal | None = None,
     pinnacle_under_odds: Decimal | None = None,
+    pinnacle_home_odds: Decimal | None = None,
+    pinnacle_draw_odds: Decimal | None = None,
+    pinnacle_away_odds: Decimal | None = None,
     pinnacle_over_received_at: datetime | None = None,
     pinnacle_under_received_at: datetime | None = None,
     pinnacle_quote_time_difference_ms: int | None = None,
@@ -482,6 +796,9 @@ def _unavailable(
         goldbet_quote=goldbet_quote,
         pinnacle_over_odds=pinnacle_over_odds,
         pinnacle_under_odds=pinnacle_under_odds,
+        pinnacle_home_odds=pinnacle_home_odds,
+        pinnacle_draw_odds=pinnacle_draw_odds,
+        pinnacle_away_odds=pinnacle_away_odds,
         pinnacle_over_received_at=pinnacle_over_received_at,
         pinnacle_under_received_at=pinnacle_under_received_at,
         pinnacle_quote_time_difference_ms=pinnacle_quote_time_difference_ms,

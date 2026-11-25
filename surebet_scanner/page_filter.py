@@ -54,11 +54,9 @@ MARKET_GROUPS = {
     "draw_no_bet": frozenset({DRAW_NO_BET}),
     "handicap": frozenset({SPREAD, SET_SPREAD, GAME_SPREAD}),
     "total": frozenset({TOTAL, SET_TOTAL}),
-    "cross_market": frozenset({"CrossMarket"}),
 }
-# Double chance and cross market are always allowed for their sport, without a
-# checkbox. The other groups follow the chosen markets.
-_ALWAYS_GROUPS = frozenset({"double_chance", "cross_market"})
+# No market group is forced on; checkboxes alone decide what the page shows.
+_ALWAYS_GROUPS: frozenset[str] = frozenset()
 # What each sport offers on the page. It is read from `markets.ALLOWED`, so the
 # page, the scanner and the parsers can never drift apart: a market outside that
 # table is never shown.
@@ -78,6 +76,7 @@ _HUNDRED = Decimal(100)
 class LiveFilter:
     min_profit: Decimal | None = None
     max_profit: Decimal | None = None
+    min_ev: Decimal | None = None
     min_age: Decimal | None = None
     max_age: Decimal | None = None
     min_odds: Decimal | None = None
@@ -104,12 +103,11 @@ class TipGate:
     usually already moved, which is why tips looked worse than a faster feed.
     When `require_goldbet_longer` is on and matched quotes are passed in, a tip
     is held unless Goldbet is strictly longer than Pinnacle on the same
-    market, period, line and side as the Goldbet selection. Soccer double chance,
-    European handicap and CrossMarket (EH/DC surebet) tips skip that bar: they
-    are surebets, not same-side edge picks. Tennis totals still compare and must
-    clear `tennis_longer_margin` (not a one-tick edge). Tennis soft legs use the
-    shorter `tennis_goldbet_max_age`. Middles are allowed (`block_middle` off by
-    default); turn it on to hold them back.
+    market, period, line and side as the Goldbet selection. Soccer double chance
+    and European handicap tips skip that bar (legacy surebet shapes). Tennis
+    totals still compare and must clear `tennis_longer_margin` (not a one-tick
+    edge). Tennis soft legs use the shorter `tennis_goldbet_max_age`. Middles
+    are allowed (`block_middle` off by default); turn it on to hold them back.
     Tennis tips also refuse extreme leg odds and require a live match board for
     the longer check so a click cannot land on a dead late-match price.
     """
@@ -123,6 +121,8 @@ class TipGate:
     block_integer: bool = True
     block_middle: bool = False
     require_goldbet_longer: bool = True
+    # Value tips: default EV floor (%) when no page filter sets min_ev.
+    min_ev: Decimal | None = None
     # Tennis Total/SetTotal: Goldbet must beat same-side Pin by at least this.
     tennis_longer_margin: Decimal | None = Decimal("0.12")
     # Tennis Total/SetTotal: a leg above this is usually a late/dead board price.
@@ -160,7 +160,7 @@ class TipGate:
             longer = _goldbet_longer_reason(surebet, matches, self.tennis_longer_margin)
             if longer is not None:
                 return longer
-        elif self.require_goldbet_longer and matches is not None:
+        elif self.require_goldbet_longer and surebet.kind != "value" and matches is not None:
             longer = _goldbet_longer_reason(surebet, matches, None)
             if longer is not None:
                 return longer
@@ -173,9 +173,7 @@ class TipGate:
 
 
 _LONGER_EXEMPT = frozenset({EUROPEAN_HANDICAP, *DC_CODES})
-# CrossMarket wraps EH/DC surebet legs against a Pinnacle handicap; Pin has no
-# matching EH face, so same-side longer would always miss and kill the tip.
-_LONGER_EXEMPT_ITEMS = frozenset({EUROPEAN_HANDICAP, *DC_CODES, "CrossMarket"})
+_LONGER_EXEMPT_ITEMS = frozenset({EUROPEAN_HANDICAP, *DC_CODES})
 _TENNIS_TOTAL_MARKETS = frozenset({TOTAL, SET_TOTAL})
 
 
@@ -292,11 +290,21 @@ def reject_reason(surebet: Surebet, spec: LiveFilter, now: datetime) -> str | No
         return "market"
     if not _sport_allows(surebet.sport, group, surebet.period):
         return "sport_market_period"
-    percent = surebet.profit * _HUNDRED
-    if spec.min_profit is not None and percent < spec.min_profit:
-        return "min_profit"
-    if spec.max_profit is not None and percent > spec.max_profit:
-        return "max_profit"
+    if surebet.kind == "value":
+        ev = getattr(getattr(surebet, "ev", None), "ev_percent", None)
+        if spec.min_ev is not None:
+            if ev is None or ev < spec.min_ev:
+                return "min_ev"
+        elif spec.min_profit is not None:
+            # Value tips store profit as EV fraction; fall back to Min Profit as Min EV.
+            if ev is None or ev < spec.min_profit:
+                return "min_ev"
+    else:
+        percent = surebet.profit * _HUNDRED
+        if spec.min_profit is not None and percent < spec.min_profit:
+            return "min_profit"
+        if spec.max_profit is not None and percent > spec.max_profit:
+            return "max_profit"
     age = Decimal(str((now - surebet.detected_at).total_seconds()))
     if spec.min_age is not None and age < spec.min_age:
         return "min_age"
@@ -348,6 +356,7 @@ def _parse_spec(item: object) -> LiveFilter | None:
         return LiveFilter(
             min_profit=_bound(item.get("minProfit")),
             max_profit=_bound(item.get("maxProfit")),
+            min_ev=_bound(item.get("minEv")),
             min_age=_bound(item.get("minAge")),
             max_age=_bound(item.get("maxAge")),
             min_odds=_bound(item.get("minOdds")),
@@ -399,8 +408,6 @@ def _chosen(group: str, markets: frozenset[str]) -> bool:
 
 
 def _sport_allows(sport: str, group: str, period: str) -> bool:
-    if group == "cross_market":
-        return sport == "Soccer" and period in SPORT_PERIODS.get(sport, frozenset())
     offered = SPORT_MARKETS.get(sport, frozenset())
     return group in offered and period in SPORT_PERIODS.get(sport, frozenset())
 

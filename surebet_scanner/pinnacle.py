@@ -69,16 +69,6 @@ from .models import (
 )
 
 logger = logging.getLogger("surebet")
-RAW_LOG_PATH = Path("logs") / "pinnacle.log"
-_raw_lock = threading.Lock()
-_raw_logger: logging.Logger | None = None
-_RAW_QUEUE_MAX = 1024
-_RAW_DROP_REPORT_SECONDS = 10.0
-_raw_queue: queue.Queue = queue.Queue(maxsize=_RAW_QUEUE_MAX)
-_raw_thread: threading.Thread | None = None
-_raw_thread_lock = threading.Lock()
-_raw_dropped = 0
-
 SPORT_IDS = {"Soccer": 1, "Tennis": 2, "Basketball": 3}
 # Which sports say where their payload went, and how often at most.
 FUNNEL_SPORTS = frozenset({"Soccer"})
@@ -853,118 +843,6 @@ def _match_score(event: dict, sport: str) -> str:
     return f"{home[key]}-{away[key]}"
 
 
-def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
-    """Passes only the received Pinnacle body to the queue. The socket thread does not wait for the file write."""
-    record = {
-        "ts": datetime.now(timezone.utc).isoformat(),
-        "kind": kind,
-        "url": url,
-        "status": status,
-        "body": body,
-    }
-    _ensure_raw_thread()
-    try:
-        _raw_queue.put_nowait(record)
-    except queue.Full:
-        global _raw_dropped
-        with _raw_lock:
-            _raw_dropped += 1
-
-
-def flush_raw_log(timeout: float = 5) -> bool:
-    """Drains the queue before tests read the file."""
-    with _raw_thread_lock:
-        thread = _raw_thread
-    if thread is None or not thread.is_alive():
-        return True
-    done = threading.Event()
-    try:
-        _raw_queue.put(("flush", done), timeout=timeout)
-    except queue.Full:
-        return False
-    return done.wait(timeout)
-
-
-def _ensure_raw_thread() -> None:
-    global _raw_thread
-    with _raw_thread_lock:
-        if _raw_thread is not None and _raw_thread.is_alive():
-            return
-        _raw_thread = threading.Thread(target=_raw_worker, name="pinnacle-raw-log", daemon=True)
-        _raw_thread.start()
-
-
-def _raw_worker() -> None:
-    reported = 0
-    reported_at = 0.0
-    while True:
-        item = _raw_queue.get()
-        if item is None:
-            return
-        if isinstance(item, tuple) and item and item[0] == "flush":
-            item[1].set()
-            continue
-        try:
-            line = json.dumps(item, ensure_ascii=False, default=str)
-            _raw_file_logger().info(line)
-        except Exception:
-            logger.warning("pinnacle raw log failed")
-        with _raw_lock:
-            dropped = _raw_dropped
-        if dropped > reported and time.monotonic() - reported_at >= _RAW_DROP_REPORT_SECONDS:
-            logger.warning("pinnacle raw log dropped %s lines (total %s)", dropped - reported, dropped)
-            reported = dropped
-            reported_at = time.monotonic()
-
-
-def _raw_file_logger() -> logging.Logger:
-    global _raw_logger
-    with _raw_lock:
-        if _raw_logger is not None:
-            return _raw_logger
-        RAW_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        raw = logging.getLogger("surebet.pinnacle.raw")
-        raw.setLevel(logging.INFO)
-        raw.propagate = False
-        handler = logging.FileHandler(RAW_LOG_PATH, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        raw.addHandler(handler)
-        _raw_logger = raw
-        return raw
-
-
-def _reset_raw_logger() -> None:
-    global _raw_logger, _raw_thread, _raw_dropped
-    with _raw_thread_lock:
-        thread = _raw_thread
-        _raw_thread = None
-    if thread is not None and thread.is_alive():
-        try:
-            _raw_queue.put_nowait(None)
-        except queue.Full:
-            try:
-                _raw_queue.get_nowait()
-            except queue.Empty:
-                pass
-            try:
-                _raw_queue.put_nowait(None)
-            except queue.Full:
-                pass
-        thread.join(timeout=5)
-    while True:
-        try:
-            _raw_queue.get_nowait()
-        except queue.Empty:
-            break
-    with _raw_lock:
-        _raw_dropped = 0
-        if _raw_logger is not None:
-            for handler in list(_raw_logger.handlers):
-                handler.close()
-                _raw_logger.removeHandler(handler)
-        _raw_logger = None
-
-
 def urllib_transport(url: str, headers: dict[str, str], timeout: float = 10) -> tuple[int, object]:
     req = request.Request(url, headers={**headers, "User-Agent": "surebet-scanner"})
     try:
@@ -993,8 +871,6 @@ class PinnacleApi:
             f"?sport_id={sport_id}&event_type=live&when_stale=hide"
         )
         status, payload = self.transport(url, {"x-portal-apikey": self.key})
-        if log:
-            log_raw("markets", payload, url=url, status=status)
         if status == 429:
             raise RateLimit()
         if status != 200 or not isinstance(payload, dict):
@@ -1044,20 +920,23 @@ class PinnacleSource:
             self._funnel_at[sport] = now
             stored = len(self._events.get(sport, {}))
         counts = parsed.counts
-        logger.info(
-            "pinnacle funnel sport=%s via=%s stored=%s events=%s not_live=%s no_odds=%s "
-            "no_periods=%s matchups=%s parents=%s children=%s quotes=%s",
-            sport,
-            via,
-            stored,
-            counts.get("events"),
-            counts.get("not_live"),
-            counts.get("no_odds"),
-            counts.get("no_periods"),
-            counts.get("matchups"),
-            counts.get("parents"),
-            counts.get("children"),
-            counts.get("quotes"),
+        from . import app_log
+
+        app_log.emit_funnel(
+            {
+                "kind": "pinnacle_funnel",
+                "sport": sport,
+                "via": via,
+                "stored": stored,
+                "events": counts.get("events"),
+                "not_live": counts.get("not_live"),
+                "no_odds": counts.get("no_odds"),
+                "no_periods": counts.get("no_periods"),
+                "matchups": counts.get("matchups"),
+                "parents": counts.get("parents"),
+                "children": counts.get("children"),
+                "quotes": counts.get("quotes"),
+            }
         )
 
     def silent_seconds(self, now: datetime) -> float | None:
@@ -1478,7 +1357,6 @@ class LiveFeed:
             self._conn = conn
         try:
             if conn.denied is not None:
-                log_raw("ws", conn.denied, url=FEED_URL, status=conn.status)
                 self.source.handle(conn.denied, self._board, datetime.now(timezone.utc))
                 return
             message = self.source.subscribe_message()
@@ -1497,12 +1375,9 @@ class LiveFeed:
                 try:
                     message = json.loads(text)
                 except json.JSONDecodeError:
-                    log_raw("ws", text, url=FEED_URL)
                     continue
                 if not isinstance(message, dict):
-                    log_raw("ws", message, url=FEED_URL)
                     continue
-                log_raw("ws", message, url=FEED_URL)
                 action = self.source.handle(message, self._board, datetime.now(timezone.utc))
                 if action == "pong":
                     _send_text(conn, json.dumps({"type": "pong"}))

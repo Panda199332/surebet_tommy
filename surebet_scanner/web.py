@@ -17,9 +17,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from dataclasses import replace
+
 from .ev import DEFAULT_MAX_AGE, refresh_ev
 from .models import AWAY, EUROPEAN_HANDICAP, GAME_SPREAD, SET_SPREAD, SPREAD, Surebet
 from .page_filter import TipGate, keep_any, parse_filter_specs, reject_reason
+
+_HUNDRED = Decimal("100")
 
 logger = logging.getLogger("surebet")
 
@@ -45,17 +49,11 @@ def tips(
 
     The filter decides what the client asked for. The gate then removes the tips
     whose reference leg is stale, whose socket went quiet, or whose goldbet
-    selection is incomplete: the client verifies none of those itself. The EV
-    is recomputed from the current quotes for information only; it never holds
-    a tip back and never filters a signal. Without a matched event the EV says
-    the event is unavailable instead of repeating an older result.
-
-    With `gate_only` the filter is skipped and every opened surebet that the
-    gate would allow is returned. The page uses that view to show the prices it
-    could actually send. With an empty filter list the same rule applies: every
-    opened surebet that passes the tip gate is a tip.
+    selection is incomplete. For ``kind=value`` tips the live EV is recomputed
+    and tips below ``min_ev`` (filter or TipGate default) are held back.
     """
     moment = now or datetime.now(timezone.utc)
+    window = max_age or DEFAULT_MAX_AGE
     if gate_only or not specs:
         allowed = tuple(surebets)
     else:
@@ -74,12 +72,28 @@ def tips(
         if stats is not None and stats.enabled:
             for reason, item in held:
                 stats.item("tips", reason, item, False, "tips")
+    refreshed: list = []
+    for item in kept:
+        ok, reason, annotated = _apply_value_ev(
+            item,
+            moment,
+            matches,
+            window,
+            specs=() if gate_only else specs,
+            gate=gate,
+            source="api_tips",
+        )
+        if ok:
+            refreshed.append(annotated)
+        elif stats is not None and stats.enabled:
+            stats.item("tips", reason or "below_min_ev", item, False, "tips")
     if stats is not None and stats.enabled:
         _count_tip_drops(surebets, allowed, specs, moment, stats)
-    ev_lookup = None
-    if matches is not None:
-        window = max_age or DEFAULT_MAX_AGE
-        ev_lookup = lambda item: refresh_ev(
+
+    def ev_lookup(item):
+        if matches is None:
+            return getattr(item, "ev", None)
+        return refresh_ev(
             item,
             matches,
             moment,
@@ -87,7 +101,10 @@ def tips(
             source="api_tips",
             tip_gate=gate.reason(item, moment, matches) if gate is not None else None,
         )
-    return snapshot(kept, (), moment, ev_lookup)
+
+    payload = snapshot(tuple(refreshed), (), moment, ev_lookup)
+    _emit_tip_rows(payload["surebets"], moment)
+    return payload
 
 
 def tip_status(
@@ -98,40 +115,39 @@ def tip_status(
     gate: TipGate | None = None,
     matches: tuple | None = None,
     max_age=None,
+    specs: list | None = None,
 ) -> dict:
     """Whether the client may still bet this tip, asked right before it bets.
 
-    The queue can be older than the feed, and the client re-reads only the goldbet
-    price, so this is the last chance to withdraw a surebet that has closed or
-    whose reference price has moved. With `matches`, the tip gate runs again on
-    the current board: stale Goldbet, quiet Pinnacle, and (for Tennis totals)
-    Goldbet no longer beating same-side Pinnacle all refuse the bet. The odds
-    are compared the way the client compares them: rounded to two decimals,
-    ties to even. The EV is recomputed from the current quotes as information
-    only; when the event is gone it says so instead of repeating an older result.
+    Re-runs the tip gate and, for value tips, the live EV floor. The client's
+    screen Goldbet price must still match. EV below ``min_ev`` refuses the bet.
     """
     moment = now or datetime.now(timezone.utc)
     item = next((row for row in surebets if row.id == tip_id), None)
     if item is None:
         return {"valid": False, "reason": "not_open"}
-    # Gate re-runs on the live board: Tennis totals need matches for longer,
-    # refuse extreme/stale odds, then compare the client's screen price.
-    response = _tip_check(item, odds, moment, gate, matches)
-    if matches is not None:
-        gate_reason = gate.reason(item, moment, matches) if gate is not None else None
-        ev = refresh_ev(
-            item,
-            matches,
-            moment,
-            max_age or DEFAULT_MAX_AGE,
-            source="api_tip",
-            tip_gate=gate_reason,
-        )
-        response["ev"] = ev.as_dict()
+    response = _tip_check(
+        item,
+        odds,
+        moment,
+        gate,
+        matches,
+        specs=specs or (),
+        max_age=max_age,
+    )
     return response
 
 
-def _tip_check(item: Surebet, odds: str, moment: datetime, gate: TipGate | None, matches=None) -> dict:
+def _tip_check(
+    item: Surebet,
+    odds: str,
+    moment: datetime,
+    gate: TipGate | None,
+    matches=None,
+    *,
+    specs: list = (),
+    max_age=None,
+) -> dict:
     if gate is not None:
         reason = gate.reason(item, moment, matches)
         if reason is not None:
@@ -140,7 +156,59 @@ def _tip_check(item: Surebet, odds: str, moment: datetime, gate: TipGate | None,
     screen = _goldbet_odds(item)
     if sent is not None and screen is not None and sent != screen:
         return {"valid": False, "reason": "goldbet_moved"}
-    return {"valid": True, "reason": "open"}
+    window = max_age or DEFAULT_MAX_AGE
+    if item.kind == "value":
+        ok, reason, annotated = _apply_value_ev(
+            item, moment, matches, window, specs=specs, gate=gate, source="api_tip"
+        )
+        response = {"valid": ok, "reason": "open" if ok else (reason or "below_min_ev")}
+        if getattr(annotated, "ev", None) is not None:
+            response["ev"] = annotated.ev.as_dict()
+        return response
+    response = {"valid": True, "reason": "open"}
+    if matches is not None:
+        gate_reason = gate.reason(item, moment, matches) if gate is not None else None
+        ev = refresh_ev(
+            item, matches, moment, window, source="api_tip", tip_gate=gate_reason
+        )
+        response["ev"] = ev.as_dict()
+    return response
+
+
+def _apply_value_ev(
+    item: Surebet,
+    moment: datetime,
+    matches,
+    max_age,
+    *,
+    specs: list,
+    gate: TipGate | None,
+    source: str,
+) -> tuple[bool, str | None, Surebet]:
+    """Refresh EV for value tips and enforce the min_ev floor.
+
+    Non-value tips pass through unchanged. Without matches, value tips stay as
+    opened (EV cannot be re-checked here).
+    """
+    if item.kind != "value":
+        return True, None, item
+    if matches is None:
+        return True, None, item
+    gate_reason = gate.reason(item, moment, matches) if gate is not None else None
+    ev = refresh_ev(item, matches, moment, max_age, source=source, tip_gate=gate_reason)
+    profit = (ev.ev_percent / _HUNDRED) if ev.ev_percent is not None else Decimal(0)
+    annotated = replace(item, ev=ev, profit=profit)
+    if not ev.available or ev.ev_percent is None:
+        return False, ev.reason or "ev_unavailable", annotated
+    if specs:
+        if not keep_any(annotated, specs, moment):
+            reasons = [reject_reason(annotated, spec, moment) for spec in specs]
+            return False, next((row for row in reasons if row), "filter"), annotated
+        return True, None, annotated
+    floor = gate.min_ev if gate is not None else None
+    if floor is not None and ev.ev_percent < floor:
+        return False, "below_min_ev", annotated
+    return True, None, annotated
 
 
 def _two_decimals(value: object) -> Decimal | None:
@@ -169,6 +237,49 @@ def _count_tip_drops(surebets: tuple, kept: tuple, specs: list, now: datetime, s
             continue
         reasons = [reject_reason(item, spec, now) or "kept" for spec in specs]
         stats.item("tips", "+".join(sorted(set(reasons))), item, False, "tips")
+
+
+def _emit_tip_rows(rows: list, moment: datetime) -> None:
+    """One tip.jsonl row per tip the API would send (create/send ≈ API expose time)."""
+    from . import app_log
+
+    send_ts = moment.astimezone(timezone.utc).isoformat()
+    for row in rows:
+        gold = next((leg for leg in row.get("legs") or [] if leg.get("book") == "goldbet"), None)
+        pin = next((leg for leg in row.get("legs") or [] if leg.get("book") == "pinnacle"), None)
+        ev = row.get("ev") or {}
+        app_log.emit_tip(
+            {
+                "tip_id": row.get("id"),
+                "sport": row.get("sport"),
+                "league": row.get("league"),
+                "home": row.get("home"),
+                "away": row.get("away"),
+                "period": row.get("period"),
+                "market": row.get("market"),
+                "line": row.get("line"),
+                "side": gold.get("side") if gold else None,
+                "tip_create_ts": row.get("detected_at"),
+                "tip_send_ts": send_ts,
+                "match_ts": None,
+                "detail_ts": gold.get("received_at") if gold else None,
+                "goldbet_odds": gold.get("odds") if gold else None,
+                "pinnacle_odds": pin.get("odds") if pin else None,
+                "goldbet_home_away": _book_ha(row, "goldbet"),
+                "pinnacle_home_away": _book_ha(row, "pinnacle"),
+                "ev": ev.get("ev_percent"),
+                "ev_status": ev.get("status"),
+                "ev_reason": ev.get("reason"),
+            }
+        )
+
+
+def _book_ha(row: dict, book: str) -> dict:
+    out = {}
+    for leg in row.get("legs") or []:
+        if leg.get("book") == book and leg.get("side") in {"Home", "Away", "Over", "Under", "1", "X", "2", "1X", "X2", "12"}:
+            out[str(leg.get("side"))] = leg.get("odds")
+    return out
 
 
 def snapshot(
@@ -477,6 +588,7 @@ def _handler(sink):
                         getattr(sink, "gate", None),
                         getattr(sink, "matches", ()),
                         getattr(sink, "ev_max_age", None),
+                        list(specs),
                     ),
                     ensure_ascii=False,
                 ).encode("utf-8")
@@ -517,8 +629,11 @@ def _handler(sink):
                 self._send(200, "text/plain; charset=utf-8", b"ok")
                 return
             if path == "/api/latency":
+                from . import app_log
+
                 for record in latency_records(payload):
-                    _latency_file().info(json.dumps(record, ensure_ascii=False))
+                    # Page paint latency folds into tip.jsonl rather than a separate file.
+                    app_log.emit_tip({"kind": "page_latency", **record})
                 self._send(200, "text/plain; charset=utf-8", b"ok")
                 return
             if path == "/api/aliases":

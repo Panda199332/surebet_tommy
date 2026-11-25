@@ -314,6 +314,9 @@ def _row_dict(row: BetPlacement) -> dict:
 
 def _log(record: dict) -> None:
     try:
+        from . import app_log
+
+        app_log.emit_clv(record)
         if _audit.attached:
             _audit.log(record)
     except Exception:

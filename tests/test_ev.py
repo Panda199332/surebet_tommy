@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from surebet_scanner.config import Settings
-from surebet_scanner.engine import SurebetEngine
+from surebet_scanner.value_engine import ValueEngine
 from surebet_scanner.ev import (
     INTEGER_CONDITIONAL,
     UNAVAILABLE,
@@ -15,11 +15,18 @@ from surebet_scanner.ev import (
     calculate,
     expected_value,
     line_kind,
+    no_vig_probabilities,
     no_vig_probability,
     refresh_ev,
 )
 from surebet_scanner.match import MatchedEvent
 from surebet_scanner.models import (
+    AWAY,
+    DRAW,
+    DRAW_NO_BET,
+    EUROPEAN_HANDICAP,
+    HOME,
+    MONEYLINE,
     ODDS_QUANT,
     OVER,
     SET_TOTAL,
@@ -379,7 +386,7 @@ class SignalIntegrationTests(unittest.TestCase):
                 q("pinnacle", UNDER, "2.10", source="2"),
             ]
         )
-        result = SurebetEngine(Settings()).update([matched], NOW)
+        result = ValueEngine(Settings()).update([matched], NOW)
         self.assertEqual(len(result.opened), 1)
         annotated = annotate(result, [matched], NOW)
         self.assertEqual([row.id for row in annotated.opened], [row.id for row in result.opened])
@@ -387,12 +394,21 @@ class SignalIntegrationTests(unittest.TestCase):
         self.assertEqual(annotated.opened[0].ev.status, "ok")
         self.assertGreater(annotated.opened[0].ev.ev_percent, 0)
 
-    def test_non_total_markets_are_marked_unavailable_instead_of_guessed(self):
-        matched = event([q("goldbet", "Home", "2.10", market="Moneyline")])
-        item = item_for(matched, market="Moneyline", side="Home", line=None)
+    def test_unsupported_markets_are_marked_unavailable_instead_of_guessed(self):
+        matched = event([q("goldbet", "Home", "2.10", market="Spread", line="1.5")])
+        item = item_for(matched, market="Spread", side="Home", line="1.5")
         result = calculate(item, matched, NOW)
         self.assertEqual(result.status, UNAVAILABLE)
         self.assertEqual(result.reason, "market_not_supported")
+
+        moneyline = event([q("goldbet", HOME, "2.10", market=MONEYLINE, line=None)])
+        incomplete = calculate(
+            item_for(moneyline, market=MONEYLINE, side=HOME, line=None),
+            moneyline,
+            NOW,
+        )
+        self.assertEqual(incomplete.status, UNAVAILABLE)
+        self.assertEqual(incomplete.reason, "pinnacle_missing")
 
 
 class ApiTests(unittest.TestCase):
@@ -604,7 +620,9 @@ class ShadowModeTests(unittest.TestCase):
                 q("pinnacle", UNDER, "3.00", source="2"),
             ]
         )
-        result = SurebetEngine(Settings()).update([matched], NOW)
+        # Annotate never drops an already-opened tip, even when EV is negative.
+        item = item_for(matched, goldbet_odds="1.60")
+        result = CycleResult((item,), (), 1, ())
         self.assertEqual(len(result.opened), 1)
         annotated = annotate(result, [matched], NOW)
         self.assertEqual(len(annotated.opened), 1)
@@ -620,6 +638,118 @@ class ShadowModeTests(unittest.TestCase):
         self.assertEqual(len(payload["surebets"]), 1)
         self.assertEqual(payload["surebets"][0]["id"], annotated.opened[0].id)
         self.assertLess(Decimal(payload["surebets"][0]["ev"]["ev_percent"]), 0)
+
+
+class TwoAndThreeWayEvTests(unittest.TestCase):
+    def test_no_vig_probabilities_normalize_three_ways(self):
+        probs = no_vig_probabilities(
+            {HOME: Decimal("2.10"), DRAW: Decimal("3.40"), AWAY: Decimal("3.60")}
+        )
+        self.assertIsNotNone(probs)
+        self.assertAlmostEqual(float(sum(probs.values())), 1.0, places=12)
+        self.assertEqual(set(probs), {HOME, DRAW, AWAY})
+
+    def test_draw_no_bet_uses_home_away_fair_price(self):
+        matched = event(
+            [
+                q("goldbet", HOME, "2.20", line=None, market=DRAW_NO_BET),
+                q("pinnacle", HOME, "1.90", line=None, market=DRAW_NO_BET, source="2"),
+                q("pinnacle", AWAY, "1.95", line=None, market=DRAW_NO_BET, source="2"),
+            ]
+        )
+        result = calculate(
+            item_for(matched, side=HOME, line=None, market=DRAW_NO_BET, goldbet_odds="2.20"),
+            matched,
+            NOW,
+        )
+        probs = no_vig_probabilities({HOME: Decimal("1.90"), AWAY: Decimal("1.95")})
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.ev_basis, "conditional_no_draw")
+        self.assertEqual(result.reference_side, HOME)
+        self.assertEqual(result.reference_probability, probs[HOME])
+        self.assertEqual(result.pinnacle_home_odds, Decimal("1.900"))
+        self.assertEqual(result.pinnacle_away_odds, Decimal("1.950"))
+        self.assertAlmostEqual(
+            float(result.ev_percent),
+            float((probs[HOME] * Decimal("2.20") - 1) * 100),
+            places=9,
+        )
+
+    def test_moneyline_three_way_ev(self):
+        matched = event(
+            [
+                q("goldbet", HOME, "2.50", line=None, market=MONEYLINE),
+                q("pinnacle", HOME, "2.20", line=None, market=MONEYLINE, source="2"),
+                q("pinnacle", DRAW, "3.40", line=None, market=MONEYLINE, source="2"),
+                q("pinnacle", AWAY, "3.50", line=None, market=MONEYLINE, source="2"),
+            ]
+        )
+        result = calculate(
+            item_for(matched, side=HOME, line=None, market=MONEYLINE, goldbet_odds="2.50"),
+            matched,
+            NOW,
+        )
+        probs = no_vig_probabilities(
+            {HOME: Decimal("2.20"), DRAW: Decimal("3.40"), AWAY: Decimal("3.50")}
+        )
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.ev_basis, "unconditional")
+        self.assertEqual(result.reference_side, HOME)
+        self.assertEqual(result.pinnacle_home_odds, Decimal("2.200"))
+        self.assertEqual(result.pinnacle_draw_odds, Decimal("3.400"))
+        self.assertEqual(result.pinnacle_away_odds, Decimal("3.500"))
+        self.assertAlmostEqual(
+            float(result.ev_percent),
+            float((probs[HOME] * Decimal("2.50") - 1) * 100),
+            places=9,
+        )
+
+    def test_european_handicap_half_line_ev(self):
+        matched = event(
+            [
+                q("goldbet", HOME, "2.05", line="0.5", market=EUROPEAN_HANDICAP),
+                q("pinnacle", HOME, "1.85", line="0.5", market=EUROPEAN_HANDICAP, source="2"),
+                q("pinnacle", DRAW, "3.60", line="0.5", market=EUROPEAN_HANDICAP, source="2"),
+                q("pinnacle", AWAY, "4.20", line="0.5", market=EUROPEAN_HANDICAP, source="2"),
+            ]
+        )
+        result = calculate(
+            item_for(
+                matched,
+                side=HOME,
+                line="0.5",
+                market=EUROPEAN_HANDICAP,
+                goldbet_odds="2.05",
+            ),
+            matched,
+            NOW,
+        )
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.line_kind, "half")
+        self.assertEqual(result.ev_basis, "unconditional")
+        self.assertGreater(result.ev_percent, 0)
+
+    def test_european_handicap_missing_draw_is_unavailable(self):
+        matched = event(
+            [
+                q("goldbet", HOME, "2.05", line="0.5", market=EUROPEAN_HANDICAP),
+                q("pinnacle", HOME, "1.85", line="0.5", market=EUROPEAN_HANDICAP, source="2"),
+                q("pinnacle", AWAY, "4.20", line="0.5", market=EUROPEAN_HANDICAP, source="2"),
+            ]
+        )
+        result = calculate(
+            item_for(
+                matched,
+                side=HOME,
+                line="0.5",
+                market=EUROPEAN_HANDICAP,
+                goldbet_odds="2.05",
+            ),
+            matched,
+            NOW,
+        )
+        self.assertEqual(result.status, UNAVAILABLE)
+        self.assertEqual(result.reason, "missing_pinnacle_draw")
 
 
 if __name__ == "__main__":

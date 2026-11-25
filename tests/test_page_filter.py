@@ -150,19 +150,6 @@ class PageFilterTests(unittest.TestCase):
         self.assertFalse(keep(surebet(period="FT", **tennis), every, NOW))
         self.assertFalse(keep(surebet(period="Set2", **tennis), every, NOW))
 
-    def test_double_chance_and_cross_market_are_always_allowed(self):
-        for market in ("DC-01", "DC-03", "DC-05", "CrossMarket"):
-            with self.subTest(market=market):
-                item = surebet(market=market, line="")
-                self.assertTrue(keep(item, LiveFilter(markets=frozenset()), NOW))
-                self.assertTrue(keep(item, LiveFilter(markets=frozenset({"total"})), NOW))
-        for market in ("DC-02", "DC-04", "DC-06"):
-            with self.subTest(market=market):
-                self.assertFalse(keep(surebet(market=market, line=""), LiveFilter(), NOW))
-        self.assertFalse(
-            keep(surebet(market="CrossMarket", line="", sport="Tennis"), LiveFilter(), NOW)
-        )
-
     def test_enabled_filters_combine_and_an_empty_list_rejects(self):
         soccer = LiveFilter(sports=frozenset({"Soccer"}))
         basketball = LiveFilter(sports=frozenset({"Basketball"}))
@@ -177,6 +164,7 @@ class PageFilterTests(unittest.TestCase):
     def test_page_spec_json_feeds_only_matching_tips(self):
         specs = parse_filter_specs([
             {
+                "minEv": "1.5",
                 "minProfit": "",
                 "maxProfit": "",
                 "minAge": "",
@@ -194,6 +182,7 @@ class PageFilterTests(unittest.TestCase):
         ])
         self.assertEqual(len(specs), 1)
         self.assertIsNone(specs[0].min_profit)
+        self.assertEqual(specs[0].min_ev, Decimal("1.5"))
         self.assertEqual(specs[0].sports, frozenset({"Soccer"}))
         self.assertEqual(parse_filter_specs({"filters": []}), [])
         self.assertEqual(parse_filter_specs([]), [])
@@ -568,61 +557,6 @@ class TipGateTests(unittest.TestCase):
                 )
                 self.assertIsNone(TipGate().reason(row, NOW, short))
 
-    def test_cross_market_eh_surebet_skips_the_longer_bar(self):
-        # Goldbet EH has no same-side Pinnacle EH face; longer must not kill the tip.
-        empty = (_matched(),)
-        short_spread = (
-            _matched(
-                _pin_quote("1.50", side=HOME, line="-0.5", market=SPREAD),
-            ),
-        )
-        gold = Leg(
-            book="goldbet",
-            side=AWAY,
-            odds=Decimal("3.35"),
-            stake=Decimal("0.4"),
-            received_at=NOW,
-            source_event_id="1",
-            home="Chanthaburi",
-            away="Pattaya United",
-            goldbet=GoldbetPick(sel_id="s1", event_id="e1", discipline_id="d1"),
-            line="1",
-            market=EUROPEAN_HANDICAP,
-            period="FT",
-        )
-        pin = Leg(
-            book="pinnacle",
-            side=HOME,
-            odds=Decimal("2.43"),
-            stake=Decimal("0.6"),
-            received_at=NOW,
-            source_event_id="2",
-            home="Chanthaburi",
-            away="Pattaya United",
-            line="-0.5",
-            market=SPREAD,
-            period="FT",
-        )
-        row = Surebet(
-            id="soccer|cross|1",
-            sport="Soccer",
-            league="Thai L2",
-            home="Chanthaburi",
-            away="Pattaya United",
-            period="FT",
-            market="CrossMarket",
-            line="",
-            legs=(gold, pin),
-            profit=Decimal("0.40"),
-            detected_at=NOW,
-            flags=(),
-        )
-        self.assertIsNone(TipGate().reason(row, NOW, empty))
-        self.assertIsNone(TipGate().reason(row, NOW, short_spread))
-        kept = tips((row,), [], NOW, None, TipGate(), empty)["surebets"]
-        self.assertEqual(len(kept), 1)
-        self.assertEqual(kept[0]["market"], "CrossMarket")
-
     def test_tennis_total_still_requires_goldbet_longer_than_pinnacle(self):
         row = gated_tip()
         short = (_matched(_pin_quote("2.20")),)
@@ -835,53 +769,3 @@ class TipStatusTests(unittest.TestCase):
         status = tip_status((row,), row.id, "5.88", NOW, TipGate(), _longer_board())
         self.assertEqual(status["valid"], False)
         self.assertEqual(status["reason"], "extreme_odds")
-
-    def test_cross_market_still_valid_at_bet_time_without_same_side_pin(self):
-        gold = Leg(
-            book="goldbet",
-            side=AWAY,
-            odds=Decimal("3.35"),
-            stake=Decimal("0.4"),
-            received_at=NOW,
-            source_event_id="1",
-            home="A",
-            away="B",
-            goldbet=GoldbetPick(sel_id="s1", event_id="e1", discipline_id="d1"),
-            line="1",
-            market=EUROPEAN_HANDICAP,
-            period="FT",
-        )
-        pin = Leg(
-            book="pinnacle",
-            side=HOME,
-            odds=Decimal("2.43"),
-            stake=Decimal("0.6"),
-            received_at=NOW,
-            source_event_id="2",
-            home="A",
-            away="B",
-            line="-0.5",
-            market=SPREAD,
-            period="FT",
-        )
-        row = Surebet(
-            id="soccer|cross|bet",
-            sport="Soccer",
-            league="L",
-            home="A",
-            away="B",
-            period="FT",
-            market="CrossMarket",
-            line="",
-            legs=(gold, pin),
-            profit=Decimal("0.40"),
-            detected_at=NOW,
-            flags=(),
-        )
-        status = tip_status((row,), row.id, "3.35", NOW, TipGate(), (_matched(),))
-        self.assertEqual(status["valid"], True)
-        self.assertEqual(status["reason"], "open")
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -47,13 +47,7 @@ from .goldbet import parse_goldbet
 from .models import LINE_QUANT, ODDS_QUANT, SPORTS, line_token, parse_decimal
 
 logger = logging.getLogger("surebet")
-RAW_LOG_PATH = Path("logs") / "goldbet.log"
 TIMING_LOG_PATH = Path("logs") / "goldbet-timing.log"
-_raw_lock = threading.Lock()
-_raw_logger: logging.Logger | None = None
-_raw_queue: queue.Queue = queue.Queue(maxsize=8)
-_raw_thread: threading.Thread | None = None
-_raw_thread_lock = threading.Lock()
 _timing_lock = threading.Lock()
 _timing_logger: logging.Logger | None = None
 
@@ -529,13 +523,17 @@ def run_session(
             }
             timing.update(source.take_overview_diag())
             log_timing(timing)
-            logger.info(
-                "goldbet interval overview=%.3f sleep=%.3f next=%.3f ok=%s sports=%s",
-                overview_s,
-                pause,
-                nxt,
-                overview_ok,
-                ",".join(str(sport_id) for sport_id in sport_ids),
+            from . import app_log
+
+            app_log.emit_health(
+                {
+                    "kind": "goldbet_overview_interval",
+                    "overview_s": round(overview_s, 3),
+                    "sleep_s": round(pause, 3),
+                    "next_s": round(nxt, 3),
+                    "ok": overview_ok,
+                    "sports": list(sport_ids),
+                }
             )
             interval = nxt
             if source.stopped():
@@ -1342,8 +1340,13 @@ def next_interval(current: float, floor: float, overview_ok: bool) -> float:
 
 
 def log_timing(row: dict) -> None:
-    """Keeps only one cycle's measurements. The odds body is not included."""
+    """Records overview/detail loop timing into feed_timing.jsonl (no odds body)."""
+    from . import app_log
+
     record = {"ts": datetime.now(timezone.utc).isoformat(), **row}
+    if app_log.attached():
+        app_log.emit_feed_timing(record)
+        return
     _timing_file_logger().info(json.dumps(record, ensure_ascii=False))
 
 
@@ -1374,39 +1377,6 @@ def _reset_timing_logger() -> None:
         _timing_logger = None
 
 
-def _compact_raw_body(kind: str, body: object) -> object:
-    """Keeps goldbet.log small: success payloads store counts, not the full leo/detail JSON.
-
-    Miss rows (leo-miss / detail-miss) and other kinds stay as given. A full dump of
-    every overview made the log grow past a gigabyte in one evening.
-    """
-    if kind not in {"leo", "detail"} or not isinstance(body, dict):
-        return body
-    if body.get("error"):
-        return body
-    if kind == "leo":
-        leo = body.get("leo")
-        return {"ok": True, "leo_events": len(leo) if isinstance(leo, list) else 0}
-    keys = sorted(str(key) for key in body.keys())
-    return {"ok": True, "keys": keys[:16], "key_count": len(keys)}
-
-
-def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
-    """Passes the received Goldbet body to another thread. Proxy and cookies are not included."""
-    record = {
-        "ts": datetime.now(timezone.utc).isoformat(),
-        "kind": kind,
-        "url": url,
-        "status": status,
-        "body": _compact_raw_body(kind, body),
-    }
-    _ensure_raw_thread()
-    try:
-        _raw_queue.put_nowait(record)
-    except queue.Full:
-        return
-
-
 def _exception_label(exc: BaseException) -> str:
     name = type(exc).__name__
     text = str(exc).strip()
@@ -1424,88 +1394,21 @@ def log_fetch_miss(
     blocked: bool = False,
     **extra,
 ) -> None:
-    """Writes a compact goldbet.log row when overview/detail did not yield a usable body.
+    """Records overview/detail misses on health.jsonl."""
+    from . import app_log
 
-    Success still goes through log_raw with the full payload. Misses used to leave no
-    status at all, so a TLS hang or non-200 could not be told from a quiet book.
-    """
     body = {"error": error or "request_failed", **extra}
     if blocked:
         body["blocked"] = True
-    log_raw(kind, body, url=url, status=status)
-
-
-def flush_raw_log(timeout: float = 5) -> bool:
-    """Drains the queue before tests read the file."""
-    with _raw_thread_lock:
-        thread = _raw_thread
-    if thread is None or not thread.is_alive():
-        return True
-    done = threading.Event()
-    _raw_queue.put(("flush", done))
-    return done.wait(timeout)
-
-
-def _ensure_raw_thread() -> None:
-    global _raw_thread
-    with _raw_thread_lock:
-        if _raw_thread is not None and _raw_thread.is_alive():
-            return
-        _raw_thread = threading.Thread(target=_raw_worker, name="goldbet-raw-log", daemon=True)
-        _raw_thread.start()
-
-
-def _raw_worker() -> None:
-    while True:
-        item = _raw_queue.get()
-        if item is None:
-            return
-        if isinstance(item, tuple) and item and item[0] == "flush":
-            item[1].set()
-            continue
-        try:
-            line = json.dumps(item, ensure_ascii=False, default=str)
-            _raw_file_logger().info(line)
-        except Exception:
-            logger.warning("goldbet raw log failed")
-
-
-def _raw_file_logger() -> logging.Logger:
-    global _raw_logger
-    with _raw_lock:
-        if _raw_logger is not None:
-            return _raw_logger
-        RAW_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        raw = logging.getLogger("surebet.goldbet.raw")
-        raw.setLevel(logging.INFO)
-        raw.propagate = False
-        handler = logging.FileHandler(RAW_LOG_PATH, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        raw.addHandler(handler)
-        _raw_logger = raw
-        return raw
-
-
-def _reset_raw_logger() -> None:
-    global _raw_logger, _raw_thread
-    with _raw_thread_lock:
-        thread = _raw_thread
-        _raw_thread = None
-    if thread is not None and thread.is_alive():
-        _raw_queue.put(None)
-        thread.join(timeout=5)
-    while True:
-        try:
-            _raw_queue.get_nowait()
-        except queue.Empty:
-            break
-    with _raw_lock:
-        if _raw_logger is None:
-            return
-        for handler in list(_raw_logger.handlers):
-            handler.close()
-            _raw_logger.removeHandler(handler)
-        _raw_logger = None
+    app_log.emit_health(
+        {
+            "kind": "goldbet_fetch_miss",
+            "fetch": kind,
+            "url": url,
+            "status": status,
+            **body,
+        }
+    )
 
 
 def _free_port() -> int:
@@ -2139,12 +2042,6 @@ class CdpSession:
         if payload is not None:
             response = params.get("response") or {}
             status = response.get("status")
-            log_raw(
-                "leo",
-                payload,
-                url=str(response.get("url") or ""),
-                status=status if isinstance(status, int) else None,
-            )
             self._on_leo(payload)
 
 
@@ -2610,14 +2507,18 @@ class GoldbetLiveSource:
                 if event.sport == sport and event.detail_items is not None
             )
         keys = Counter((quote.market, quote.period) for quote in parsed.quotes)
-        logger.info(
-            "goldbet funnel sport=%s events=%s with_detail=%s items=%s quotes=%s keys=%s",
-            sport,
-            events,
-            details,
-            len(items),
-            len(parsed.quotes),
-            dict(sorted(keys.items())),
+        from . import app_log
+
+        app_log.emit_funnel(
+            {
+                "kind": "goldbet_funnel",
+                "sport": sport,
+                "events": events,
+                "with_detail": details,
+                "items": len(items),
+                "quotes": len(parsed.quotes),
+                "keys": {f"{market}|{period}": n for (market, period), n in sorted(keys.items())},
+            }
         )
 
     def _remember_quotes(self, sport: str, items: list[dict], when: datetime, gen: int) -> None:
@@ -2728,7 +2629,6 @@ class GoldbetLiveSource:
                 body_head=body_text[:200],
             )
             return False
-        log_raw("leo", payload, url=url, status=status if status is not None else 200)
         leo = payload.get("leo") if isinstance(payload, dict) else None
         if not isinstance(leo, list):
             log_fetch_miss(
@@ -2955,7 +2855,6 @@ class GoldbetLiveSource:
                     body_head=body_text[:200],
                 )
                 continue
-            log_raw("detail", payload, url=detail_url, status=status if status is not None else 200)
             applied = apply_detail(event, payload)
             if applied is None:
                 log_fetch_miss(
@@ -2982,6 +2881,16 @@ class GoldbetLiveSource:
                 current.list_items = _retarget_score(current.list_items, current.score)
                 current.detail_items = items
                 current.detail_at = self._now()
+                from . import app_log
+
+                app_log.emit_feed_timing(
+                    {
+                        "event_id": current.event_id,
+                        "sport": current.sport,
+                        "detail_ts": current.detail_at.astimezone(timezone.utc).isoformat(),
+                        "loop": "detail_apply",
+                    }
+                )
                 # A round that added nothing makes the next wait longer, so a market
                 # the book never sends is not asked for at the same pace forever.
                 left = len(_missing_keys(current, current.detail_at))

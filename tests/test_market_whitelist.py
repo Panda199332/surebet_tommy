@@ -232,7 +232,7 @@ class ScannerGateTests(unittest.TestCase):
 
     def test_a_refused_market_is_named_once(self):
         scanner = _scanner()
-        with self.assertLogs("surebet", level="INFO") as logs:
+        with self.assertLogs("surebet", level="DEBUG") as logs:
             scanner._allowed_matches([self._event(_quote(TOTAL, "2H"))])
             scanner._allowed_matches([self._event(_quote(TOTAL, "2H"))])
         named = [line for line in logs.output if "market out of scope" in line]

@@ -152,6 +152,8 @@ def _seconds(settings: "Settings", env: str, field: str, low: float, high: float
 class Settings:
     books: tuple[str, ...] = ("goldbet", "pinnacle")
     min_profit: Decimal = Decimal("0.005")
+    # Value tips: minimum EV percent (same units as LiveFilter min_ev / page Min EV).
+    min_ev: Decimal = Decimal("0")
     # Hard product cap for value-bet middles: never wider than one line step.
     max_middle_gap: Decimal | None = Decimal("1")
     max_leg_age: timedelta = timedelta(seconds=10)
@@ -311,6 +313,8 @@ class Settings:
         settings = _seconds(settings, "SUREBET_CLV_SAMPLE_AFTER", "clv_sample_after", 5.0, 3600.0)
         if os.environ.get("SUREBET_MIN_PROFIT"):
             settings = replace(settings, min_profit=Decimal(os.environ["SUREBET_MIN_PROFIT"]))
+        if os.environ.get("SUREBET_MIN_EV"):
+            settings = replace(settings, min_ev=Decimal(os.environ["SUREBET_MIN_EV"]))
         raw_gap = os.environ.get("SUREBET_MAX_MIDDLE_GAP")
         if raw_gap is not None:
             text = raw_gap.strip().casefold()

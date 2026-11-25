@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from . import markets
 from .board import QuoteBoard
 from .config import PINNACLE_SOURCE_HUB, Settings
-from .engine import SurebetEngine
+from .value_engine import ValueEngine
 from .ev import annotate
 from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
@@ -76,7 +76,8 @@ class Scanner:
             if mark:
                 mark(wanted)
         allowed = self._allowed_matches(matches)
-        listed = self._price_edge_matches(allowed, now)
+        # Value tips use EV vs Pinnacle fair odds; same-side "longer" is not required.
+        listed = allowed
         specs = getattr(self.sink, "specs", ())
         result = self.engine.update(listed, now, specs or None)
         result = annotate(result, listed, now, self.settings.max_leg_age)
@@ -130,7 +131,7 @@ class Scanner:
         if key in self._refused:
             return
         self._refused.add(key)
-        logger.info(
+        logger.debug(
             "market out of scope sport=%s market=%s period=%s book=%s label=%s",
             quote.sport,
             quote.market,
@@ -190,12 +191,16 @@ class Scanner:
             if last is not None and (now - last).total_seconds() < FUNNEL_SECONDS:
                 continue
             self._funnel_at[sport] = now
-            logger.info(
-                "match funnel sport=%s goldbet_events=%s pinnacle_events=%s matched=%s",
-                sport,
-                len(events.get((sport, "goldbet"), ())),
-                len(events.get((sport, "pinnacle"), ())),
-                matched.get(sport, 0),
+            from . import app_log
+
+            app_log.emit_funnel(
+                {
+                    "kind": "match_funnel",
+                    "sport": sport,
+                    "goldbet_events": len(events.get((sport, "goldbet"), ())),
+                    "pinnacle_events": len(events.get((sport, "pinnacle"), ())),
+                    "matched": matched.get(sport, 0),
+                }
             )
 
     def _log_soccer_cause(self, quotes, matches, allowed, listed, result) -> None:
@@ -249,19 +254,22 @@ class Scanner:
             if str(item_id).startswith(f"{_SOCCER}|"):
                 drops[str(reason).split(":", 1)[-1]] += 1
 
-        logger.info(
-            "soccer cause goldbet=%s pinnacle=%s matched=%s edge=%s gold=%s->%s "
-            "compares=%s open=%s unmatched=%s drops=%s",
-            len(books.get("goldbet", ())),
-            len(books.get("pinnacle", ())),
-            matched_n,
-            edge_n,
-            gold_before,
-            gold_after,
-            compares_n,
-            open_n,
-            dict(unmatched.most_common(5)) or "-",
-            dict(drops.most_common(6)) or "-",
+        from . import app_log
+
+        app_log.emit_funnel(
+            {
+                "kind": "soccer_cause",
+                "goldbet": len(books.get("goldbet", ())),
+                "pinnacle": len(books.get("pinnacle", ())),
+                "matched": matched_n,
+                "edge": edge_n,
+                "gold_before": gold_before,
+                "gold_after": gold_after,
+                "compares": compares_n,
+                "open": open_n,
+                "unmatched": dict(unmatched.most_common(5)),
+                "drops": dict(drops.most_common(6)),
+            }
         )
 
     def _count_unmatched(self, matches) -> None:
@@ -587,7 +595,7 @@ def build(settings: Settings) -> Scanner:
     sink.aliases = matcher.aliases
     sink.ev_max_age = settings.max_leg_age
     sink.clv = ClvBook()
-    scanner = Scanner(settings, sources, matcher, SurebetEngine(settings), sink, resolver=resolver)
+    scanner = Scanner(settings, sources, matcher, ValueEngine(settings), sink, resolver=resolver)
     for source in sources:
         start = getattr(source, "start", None)
         if start:
@@ -607,6 +615,7 @@ def tip_gate(settings: Settings, pinnacle_source):
     block_integer = bool(getattr(settings, "block_integer_tips", True))
     goldbet_age = getattr(settings, "goldbet_leg_max_age", timedelta(seconds=3))
     require_longer = bool(getattr(settings, "require_goldbet_longer", True))
+    min_ev = getattr(settings, "min_ev", None)
     if not settings.pinnacle_confirm:
         return TipGate(
             max_age=None,
@@ -615,6 +624,7 @@ def tip_gate(settings: Settings, pinnacle_source):
             silent_seconds=None,
             block_integer=block_integer,
             require_goldbet_longer=require_longer,
+            min_ev=min_ev,
         )
     return TipGate(
         max_age=settings.pinnacle_leg_max_age,
@@ -623,5 +633,6 @@ def tip_gate(settings: Settings, pinnacle_source):
         silent_seconds=silent,
         block_integer=block_integer,
         require_goldbet_longer=require_longer,
+        min_ev=min_ev,
     )
 

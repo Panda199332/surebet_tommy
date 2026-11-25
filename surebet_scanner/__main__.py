@@ -6,13 +6,10 @@ import argparse
 import logging
 import time
 
+from .app_log import attach_all, detach_all
 from .config import Settings, load_env_file
-from .diag import DropStats, attach_drop_log, attach_funnel_log
-from .clv import attach_clv_audit
-from .ev_audit import attach_ev_audit
-from .middle_audit import attach_middle_audit
+from .diag import DropStats
 from .scanner import build
-from .sink import attach_match_log
 from .web import start_live_page
 
 
@@ -25,12 +22,7 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     load_env_file()
-    attach_match_log()
-    attach_drop_log()
-    attach_funnel_log()
-    attach_ev_audit()
-    attach_middle_audit()
-    attach_clv_audit()
+    attach_all()
     settings = Settings.from_env()
     updates = {}
     if args.goldbet:
@@ -59,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         if page is not None:
             page.stop()
         scanner.close()
+        detach_all()
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
-"""Live surebet scanner between Goldbet and Pinnacle."""
+"""Live value-bet scanner between Goldbet and Pinnacle."""
 
-from .engine import SurebetEngine
 from .models import Quote, Surebet
 from .scanner import Scanner, build
+from .value_engine import ValueEngine
 
-__all__ = ["Quote", "Scanner", "Surebet", "SurebetEngine", "build"]
+__all__ = ["Quote", "Scanner", "Surebet", "ValueEngine", "build"]

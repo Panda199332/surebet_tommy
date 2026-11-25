@@ -3,14 +3,8 @@
 Every place that discards something calls this module with a reason, so the log
 shows exactly which step removed it. Nothing here changes a result.
 
-logs/drop.log holds these lines:
-- "drop count": one line per scope, stage, reason, sport, period and market over a
-  window. n is how often it happened summed over cycles. units is how many distinct
-  events, quotes or surebets it hit.
-- "drop detail": one line when a case appears, naming the event, lines, odds and
-  leg ages. It is written again only after the case went away and came back.
-- "drop gauge": count, average and maximum of a measured value such as a quote age.
-- "drop note": the enabled filters, written when they change.
+DropStats stays in memory for ValueEngine and tip gating. Funnel and tip_drop
+rows go through app_log JSONL channels.
 
 A scope is "all" without page filters, "filterN" for the Nth enabled filter and
 "tips" for the tips endpoint.
@@ -21,50 +15,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from pathlib import Path
 
 drop_logger = logging.getLogger("surebet.drop")
 drop_logger.propagate = False
-DROP_LOG_PATH = Path("logs") / "drop.log"
-FUNNEL_LOG_PATH = Path("logs") / "funnel.log"
-_funnel_handler: logging.Handler | None = None
-
-
-class _FunnelOnly(logging.Filter):
-    """Keeps the funnel lines and drops everything else."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            return " funnel " in record.getMessage()
-        except Exception:
-            return False
-
-
-def attach_funnel_log(path: Path | None = None) -> None:
-    """Writes the per-sport funnel lines to their own file, next to the console."""
-    global _funnel_handler
-    with _drop_lock:
-        if _funnel_handler is not None:
-            return
-        target = path or FUNNEL_LOG_PATH
-        target.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(target, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
-        handler.addFilter(_FunnelOnly())
-        logging.getLogger("surebet").addHandler(handler)
-        _funnel_handler = handler
-
-
-def detach_funnel_log() -> None:
-    global _funnel_handler
-    with _drop_lock:
-        if _funnel_handler is None:
-            return
-        logging.getLogger("surebet").removeHandler(_funnel_handler)
-        _funnel_handler.close()
-        _funnel_handler = None
-_drop_lock = threading.Lock()
-_drop_handler: logging.Handler | None = None
 _quiet_lock = threading.Lock()
 _quiet_seen: set[tuple[str, str]] = set()
 
@@ -82,31 +35,6 @@ def log_drop(logger: logging.Logger, name: str, message: str, *args) -> None:
             return
         _quiet_seen.add(key)
     logger.debug(message, *args)
-
-
-def attach_drop_log(path: Path | None = None) -> None:
-    """Writes the drop lines to their own file. They never reach the terminal or match.log."""
-    global _drop_handler
-    target = path or DROP_LOG_PATH
-    with _drop_lock:
-        if _drop_handler is not None:
-            return
-        target.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(target, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
-        drop_logger.addHandler(handler)
-        drop_logger.setLevel(logging.INFO)
-        _drop_handler = handler
-
-
-def reset_drop_log() -> None:
-    global _drop_handler
-    with _drop_lock:
-        if _drop_handler is None:
-            return
-        drop_logger.removeHandler(_drop_handler)
-        _drop_handler.close()
-        _drop_handler = None
 
 
 def age_bucket(seconds: float) -> str:
@@ -188,6 +116,22 @@ class DropStats:
             return
         self.count(stage, reason, item.sport, item.period, item.market, item.id, scope)
         self.reasons[item.id] = f"{stage}:{reason}"
+        if (scope or self.scope) == "tips":
+            from . import app_log
+
+            app_log.emit_tip_drop(
+                {
+                    "stage": stage,
+                    "reason": reason,
+                    "tip_id": item.id,
+                    "sport": item.sport,
+                    "home": item.home,
+                    "away": item.away,
+                    "period": item.period,
+                    "market": item.market,
+                    "line": str(item.line) if item.line is not None else None,
+                }
+            )
         if detail:
             self.detail(
                 (stage, reason, item.id),
@@ -259,7 +203,8 @@ class DropStats:
             self.note(
                 f"filter{index} sports={sorted(spec.sports)} periods={sorted(spec.periods)} "
                 f"markets={sorted(spec.markets)} books={sorted(spec.books)} required={sorted(spec.required)} "
-                f"profit={_range(spec.min_profit, spec.max_profit)} odds={_range(spec.min_odds, spec.max_odds)} "
+                f"profit={_range(spec.min_profit, spec.max_profit)} min_ev={'' if getattr(spec, 'min_ev', None) is None else spec.min_ev} "
+                f"odds={_range(spec.min_odds, spec.max_odds)} "
                 f"age={_range(spec.min_age, spec.max_age)} hide_integer={spec.hide_integer} "
                 f"hide_quarter={spec.hide_quarter}"
             )
@@ -284,6 +229,9 @@ class DropStats:
             elapsed = self.clock() - self._started
             self._started = self.clock()
         drop_logger.info("drop summary window=%.1fs cycles=%s suppressed_details=%s", elapsed, cycles, suppressed)
+        from . import app_log
+
+        funnel_rows = []
         order = sorted(counts, key=lambda key: (key[0], key[1], -counts[key][0], key[2:]))
         for key in order:
             scope, stage, reason, sport, period, market = key
@@ -292,9 +240,47 @@ class DropStats:
                 "drop count scope=%s stage=%s reason=%s sport=%s period=%s market=%s n=%s units=%s",
                 scope, stage, reason, sport or "-", period or "-", market or "-", total, len(units),
             )
+            funnel_rows.append(
+                {
+                    "scope": scope,
+                    "stage": stage,
+                    "reason": reason,
+                    "sport": sport or "-",
+                    "period": period or "-",
+                    "market": market or "-",
+                    "n": total,
+                    "units": len(units),
+                }
+            )
+            if scope == "tips":
+                app_log.emit_tip_drop(
+                    {
+                        "kind": "count",
+                        "scope": scope,
+                        "stage": stage,
+                        "reason": reason,
+                        "sport": sport or "-",
+                        "period": period or "-",
+                        "market": market or "-",
+                        "n": total,
+                        "units": len(units),
+                    }
+                )
+        gauge_rows = []
         for name in sorted(gauges):
             count, total, maximum = gauges[name]
             drop_logger.info("drop gauge name=%s n=%s avg=%.2f max=%.2f", name, count, total / count, maximum)
+            gauge_rows.append({"name": name, "n": count, "avg": total / count, "max": maximum})
+        app_log.emit_funnel(
+            {
+                "kind": "drop_window",
+                "window_s": round(elapsed, 1),
+                "cycles": cycles,
+                "suppressed_details": suppressed,
+                "counts": funnel_rows,
+                "gauges": gauge_rows,
+            }
+        )
 
 
 NULL_STATS = DropStats(enabled=False)
