@@ -460,8 +460,11 @@ class TipGateTests(unittest.TestCase):
 
     def test_goldbet_must_be_longer_than_same_side_pinnacle(self):
         row = gated_tip()
-        matches = (_matched(_pin_quote("2.00")),)
+        # Tennis needs Gold 2.10 >= Pin + 0.12, so Pin 1.98 clears and 2.00 does not.
+        matches = (_matched(_pin_quote("1.98")),)
         self.assertIsNone(TipGate().reason(row, NOW, matches))
+        thin = (_matched(_pin_quote("2.00")),)
+        self.assertEqual(TipGate().reason(row, NOW, thin), "goldbet_not_longer")
         short = (_matched(_pin_quote("2.20")),)
         self.assertEqual(TipGate().reason(row, NOW, short), "goldbet_not_longer")
         tied = (_matched(_pin_quote("2.10")),)
@@ -471,6 +474,44 @@ class TipGateTests(unittest.TestCase):
             "pinnacle_same_side_missing",
         )
         self.assertIsNone(TipGate(require_goldbet_longer=False).reason(row, NOW, short))
+
+    def test_tennis_longer_margin_is_twelve_points(self):
+        row = gated_tip()
+        # Exactly 0.12 clears; 0.11 does not.
+        self.assertIsNone(TipGate().reason(row, NOW, (_matched(_pin_quote("1.98")),)))
+        self.assertEqual(
+            TipGate().reason(row, NOW, (_matched(_pin_quote("1.99")),)),
+            "goldbet_not_longer",
+        )
+
+    def test_middle_tips_are_blocked(self):
+        row = gated_tip()
+        middle = Surebet(
+            id=row.id,
+            sport=row.sport,
+            league=row.league,
+            home=row.home,
+            away=row.away,
+            period=row.period,
+            market=row.market,
+            line="22.5-23.5",
+            legs=row.legs,
+            profit=row.profit,
+            detected_at=row.detected_at,
+            flags=(),
+            kind="middle",
+            middle=Decimal("0.10"),
+            middle_size=Decimal("1"),
+        )
+        self.assertEqual(
+            TipGate().reason(middle, NOW, _longer_board()), "middle_blocked"
+        )
+        self.assertEqual(
+            tips((middle,), [LiveFilter()], NOW, None, TipGate(), _longer_board())[
+                "surebets"
+            ],
+            [],
+        )
 
     def test_double_chance_and_european_handicap_skip_the_longer_bar(self):
         short = (_matched(_pin_quote("9.00")),)
@@ -581,22 +622,22 @@ class TipGateTests(unittest.TestCase):
         self.assertEqual(reason, "pinnacle_stale")
 
     def test_a_stale_goldbet_leg_is_refused(self):
-        # Soft-book prices move fast on site; tips hold back when Goldbet is older than 8s.
+        # Tennis soft age is 5s; older Goldbet prices are held as goldbet_stale.
         reason = TipGate().reason(
-            gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle"))), NOW, _longer_board()
+            gated_tip(ages=((5.1, "goldbet"), (0.0, "pinnacle"))), NOW, _longer_board()
         )
         self.assertEqual(reason, "goldbet_stale")
 
     def test_a_goldbet_leg_inside_the_soft_limit_is_sent(self):
         self.assertIsNone(
             TipGate().reason(
-                gated_tip(ages=((8.0, "goldbet"), (0.0, "pinnacle"))), NOW, _longer_board()
+                gated_tip(ages=((5.0, "goldbet"), (0.0, "pinnacle"))), NOW, _longer_board()
             )
         )
 
     def test_dual_leg_freshness_both_must_pass(self):
         # Either soft or reference aging out alone kills the tip before longer runs.
-        soft = gated_tip(ages=((9.0, "goldbet"), (0.0, "pinnacle")))
+        soft = gated_tip(ages=((5.1, "goldbet"), (0.0, "pinnacle")))
         ref = gated_tip(ages=((0.0, "goldbet"), (11.0, "pinnacle")))
         self.assertEqual(TipGate().reason(soft, NOW, _longer_board()), "goldbet_stale")
         self.assertEqual(TipGate().reason(ref, NOW, _longer_board()), "pinnacle_stale")

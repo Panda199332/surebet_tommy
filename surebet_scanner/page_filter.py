@@ -106,17 +106,24 @@ class TipGate:
     is held unless Goldbet is strictly longer than Pinnacle on the same
     market, period, line and side as the Goldbet selection. Soccer double chance,
     European handicap and CrossMarket (EH/DC surebet) tips skip that bar: they
-    are surebets, not same-side edge picks. Tennis totals still compare.
+    are surebets, not same-side edge picks. Tennis totals still compare and must
+    clear `tennis_longer_margin` (not a one-tick edge). Tennis soft legs use the
+    shorter `tennis_goldbet_max_age`. Middles never become tips.
     Tennis tips also refuse extreme leg odds and require a live match board for
     the longer check so a click cannot land on a dead late-match price.
     """
 
     max_age: timedelta | None = timedelta(seconds=10)
     goldbet_max_age: timedelta | None = timedelta(seconds=8)
+    # Tennis totals move faster than soccer EH; keep soft legs under this age.
+    tennis_goldbet_max_age: timedelta | None = timedelta(seconds=5)
     ws_max_silence: float | None = 20.0
     silent_seconds: Callable[[datetime], float | None] | None = None
     block_integer: bool = True
+    block_middle: bool = True
     require_goldbet_longer: bool = True
+    # Tennis Total/SetTotal: Goldbet must beat same-side Pin by at least this.
+    tennis_longer_margin: Decimal | None = Decimal("0.12")
     # Tennis Total/SetTotal: a leg above this is usually a late/dead board price.
     extreme_odds_cap: Decimal | None = Decimal("4")
 
@@ -124,14 +131,17 @@ class TipGate:
         """Why this surebet may not be a tip, or None when it may."""
         if _pick_incomplete(surebet):
             return "goldbet_pick_incomplete"
+        if self.block_middle and surebet.kind == "middle":
+            return "middle_blocked"
         if self.block_integer and integer_line_tip(surebet):
             return "integer_line_blocked"
         extreme = _tennis_extreme_odds_reason(surebet, self.extreme_odds_cap)
         if extreme is not None:
             return extreme
-        if self.goldbet_max_age is not None:
+        soft_limit = self._soft_age_limit(surebet)
+        if soft_limit is not None:
             gold_ages = [now - leg.received_at for leg in surebet.legs if leg.book == "goldbet"]
-            if gold_ages and max(gold_ages) > self.goldbet_max_age:
+            if gold_ages and max(gold_ages) > soft_limit:
                 return "goldbet_stale"
         if self.max_age is not None:
             ages = [now - leg.received_at for leg in surebet.legs if leg.book != "goldbet"]
@@ -146,14 +156,19 @@ class TipGate:
         if self.require_goldbet_longer and _tennis_total_tip(surebet):
             if matches is None:
                 return "pinnacle_same_side_missing"
-            longer = _goldbet_longer_reason(surebet, matches)
+            longer = _goldbet_longer_reason(surebet, matches, self.tennis_longer_margin)
             if longer is not None:
                 return longer
         elif self.require_goldbet_longer and matches is not None:
-            longer = _goldbet_longer_reason(surebet, matches)
+            longer = _goldbet_longer_reason(surebet, matches, None)
             if longer is not None:
                 return longer
         return None
+
+    def _soft_age_limit(self, surebet: Surebet) -> timedelta | None:
+        if _tennis_total_tip(surebet) and self.tennis_goldbet_max_age is not None:
+            return self.tennis_goldbet_max_age
+        return self.goldbet_max_age
 
 
 _LONGER_EXEMPT = frozenset({EUROPEAN_HANDICAP, *DC_CODES})
@@ -177,8 +192,14 @@ def _tennis_extreme_odds_reason(surebet: Surebet, cap: Decimal | None) -> str | 
     return None
 
 
-def _goldbet_longer_reason(surebet: Surebet, matches) -> str | None:
-    """Refuse tips where Goldbet is not strictly longer than same-side Pinnacle."""
+def _goldbet_longer_reason(
+    surebet: Surebet, matches, margin: Decimal | None = None
+) -> str | None:
+    """Refuse tips where Goldbet is not long enough vs same-side Pinnacle.
+
+    Without `margin`, Goldbet must be strictly longer. With a margin (Tennis),
+    Goldbet must beat Pin by at least that many decimal odds points.
+    """
     if surebet.market in _LONGER_EXEMPT_ITEMS:
         return None
     gold = next((leg for leg in surebet.legs if leg.book == "goldbet"), None)
@@ -200,7 +221,10 @@ def _goldbet_longer_reason(surebet: Surebet, matches) -> str | None:
     pin = pinnacle_same_side(matches, surebet.id, gold.side, period, market, str(line or ""))
     if pin is None:
         return "pinnacle_same_side_missing"
-    if gold.odds <= pin.odds:
+    if margin is not None:
+        if gold.odds < pin.odds + margin:
+            return "goldbet_not_longer"
+    elif gold.odds <= pin.odds:
         return "goldbet_not_longer"
     return None
 
