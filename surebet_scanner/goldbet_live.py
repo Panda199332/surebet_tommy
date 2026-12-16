@@ -1407,6 +1407,42 @@ def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None
         return
 
 
+_overview_log_lock = threading.Lock()
+
+
+def _overview_log_path() -> Path:
+    return RAW_LOG_PATH.with_name("goldbet-overview.txt")
+
+
+def _overview_text(value: object) -> str:
+    return str(value or "").replace("|", "/").replace("\r", " ").replace("\n", " ").strip()
+
+
+def log_overview_markets(events, when: datetime) -> None:
+    """Writes every parsed overview selection as time | event | market | line | odds."""
+    items = [item for event in events for item in event.list_items]
+    quotes = parse_goldbet({"ok": True, "items": items}, when).quotes
+    if not quotes:
+        return
+    stamp = when.strftime("%H:%M:%S")
+    rows = []
+    for quote in quotes:
+        raw_name = quote.goldbet.mark_name if quote.goldbet is not None else ""
+        market = raw_name or quote.market
+        if quote.side:
+            market = f"{market} {quote.side}"
+        line = line_token(quote.line) if quote.line is not None else "-"
+        rows.append(
+            f"{stamp} | {_overview_text(quote.home)} vs {_overview_text(quote.away)} | "
+            f"{_overview_text(market)} | {line} | {format(quote.odds, 'f')}"
+        )
+    path = _overview_log_path()
+    with _overview_log_lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(rows) + "\n")
+
+
 def _exception_label(exc: BaseException) -> str:
     name = type(exc).__name__
     text = str(exc).strip()
@@ -2680,7 +2716,9 @@ class GoldbetLiveSource:
             self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
             gen = self._sport_gen[sport]
             items = self._sport_items_locked(sport)
-        self._remember_quotes(sport, items, self._now(), gen)
+        when = self._now()
+        self._remember_quotes(sport, items, when, gen)
+        log_overview_markets([event for event in parsed.events if event.sport == sport], when)
         return True
 
     def take_overview_diag(self) -> dict:
