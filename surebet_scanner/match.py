@@ -114,6 +114,9 @@ class MatchedEvent:
     away: str
     quotes: list[Quote]
     scores: dict[str, str]
+    raw_names: dict[str, tuple[str, str]] = field(default_factory=dict)
+    source_ids: dict[str, str] = field(default_factory=dict)
+    flipped: dict[str, bool] = field(default_factory=dict)
 
 
 @dataclass
@@ -468,6 +471,9 @@ class EventMatcher:
         away_key = self.aliases.lookup(root.event.book, root.event.away) or " ".join(tokens(root.event.away))
         quotes: list[Quote] = []
         scores: dict[str, str] = {}
+        raw_names: dict[str, tuple[str, str]] = {}
+        source_ids: dict[str, str] = {}
+        flipped: dict[str, bool] = {}
         for member in cluster.values():
             self.aliases.learn(member.event.book, _aligned(member, "home"), home_key)
             self.aliases.learn(member.event.book, _aligned(member, "away"), away_key)
@@ -476,6 +482,9 @@ class EventMatcher:
             scores[member.event.book] = (
                 swap_score_text(member.event.score) if member.flipped else member.event.score
             )
+            raw_names[member.event.book] = (member.event.home, member.event.away)
+            source_ids[member.event.book] = str(member.event.source_event_id)
+            flipped[member.event.book] = bool(member.flipped)
         members = sorted(member.event.uid for member in cluster.values())
         return MatchedEvent(
             id=f"{sport}|{'|'.join(members)}",
@@ -485,7 +494,30 @@ class EventMatcher:
             away=away_can,
             quotes=quotes,
             scores=scores,
+            raw_names=raw_names,
+            source_ids=source_ids,
+            flipped=flipped,
         )
+
+
+def refresh_match(match: MatchedEvent, quotes: list[Quote]) -> MatchedEvent | None:
+    """Replaces a registered match's quotes with the board's latest ones."""
+    if not match.source_ids:
+        return match
+    grouped: dict[tuple[str, str], list[Quote]] = {}
+    for quote in quotes:
+        grouped.setdefault((quote.book, str(quote.source_event_id)), []).append(quote)
+    refreshed: list[Quote] = []
+    scores: dict[str, str] = {}
+    for book, source_id in match.source_ids.items():
+        rows = grouped.get((book, source_id))
+        if not rows:
+            return None
+        flip = bool(match.flipped.get(book, False))
+        refreshed.extend(orient(quote, flip) for quote in rows)
+        raw_score = next((row.score for row in rows if row.score.strip()), "")
+        scores[book] = swap_score_text(raw_score) if flip else raw_score
+    return replace(match, quotes=refreshed, scores=scores)
 
 
 def orient(quote: Quote, flipped: bool) -> Quote:

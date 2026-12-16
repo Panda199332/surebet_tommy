@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .board import QuoteBoard
@@ -21,7 +23,7 @@ _match_handler: logging.Handler | None = None
 class _MatchLine(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
-        return message.startswith("match") or message.startswith("compare")
+        return bool(re.match(r"^\d{2}:\d{2}:\d{2} \| ", message))
 
 
 def attach_match_log(path: Path | None = None) -> None:
@@ -33,7 +35,7 @@ def attach_match_log(path: Path | None = None) -> None:
             return
         target.parent.mkdir(parents=True, exist_ok=True)
         handler = logging.FileHandler(target, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        handler.setFormatter(logging.Formatter("%(message)s"))
         handler.addFilter(_MatchLine())
         logger.addHandler(handler)
         _match_handler = handler
@@ -149,14 +151,16 @@ class SurebetSink:
 
 
 def _match_text(match: MatchedEvent) -> str:
-    sides: dict[str, str] = {}
+    stamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    sides = {
+        book: f"{names[0]} vs {names[1]}"
+        for book, names in getattr(match, "raw_names", {}).items()
+    }
     for quote in match.quotes:
-        sides.setdefault(
-            quote.book,
-            f"{quote.home}/{quote.away} {quote.score} #{quote.source_event_id}",
-        )
-    books = " = ".join(f"{book} {sides[book]}" for book in sorted(sides))
-    return f"match {match.sport} {books}"
+        sides.setdefault(quote.book, f"{quote.home} vs {quote.away}")
+    goldbet = sides.get("goldbet", "-")
+    pinnacle = sides.get("pinnacle", "-")
+    return f"{stamp} | {match.sport} | {goldbet} | {pinnacle}"
 
 
 def _compare_text(item) -> str:

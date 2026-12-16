@@ -17,7 +17,7 @@ from .ev import annotate
 from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
 from .alias_ai import AliasResolver
-from .match import AliasBook, EventMatcher
+from .match import AliasBook, EventMatcher, MatchedEvent, refresh_match
 from .models import MONEYLINE, OVER, TOTAL, UNDER, CycleResult
 from .page_filter import TipGate
 from .pinnacle import PinnacleApi, PinnacleSource
@@ -30,6 +30,7 @@ _QUARTER_PERIODS = frozenset({"Q1", "Q2", "Q3", "Q4"})
 FUNNEL_SPORTS = frozenset({"Soccer"})
 FUNNEL_SECONDS = 10.0
 _SOCCER = "Soccer"
+MATCH_GRACE = timedelta(seconds=20)
 
 
 class Scanner:
@@ -48,6 +49,10 @@ class Scanner:
         self._health_ok_at: float | None = None
         self._last_recover_at: float = 0.0
         self._book_dead_at: dict[str, float] = {}
+        self._registered_matches: dict[str, MatchedEvent] = {}
+        self._match_seen: dict[str, datetime] = {}
+        self._overview_marker = None
+        self._detail_ids_by_source: dict[int, set[str]] = {}
 
     def run_once(self) -> CycleResult:
         now = self.clock()
@@ -65,18 +70,27 @@ class Scanner:
         self.board.diagnose(now, self.settings.max_leg_age, self.engine.stats)
         collected = clock()
         quotes = self.board.active(now, self.settings.max_leg_age)
-        matches = self.matcher.match(quotes)
+        marker = self._overview_marker_now()
+        if marker is None or marker != self._overview_marker:
+            self._overview_marker = marker
+            matches = self._match_for_cycle(quotes, now, full=marker is None)
+        else:
+            matches = self._refresh_registered_matches(quotes, now)
         events = build_event_board(quotes, matches)
-        self._count_unmatched(matches)
+        self._count_unmatched(self.matcher.unmatched)
         self._log_match_funnel(quotes, matches)
         self._warn_duplicate_matches(matches)
         self._drain_aliases()
         matched_at = clock()
         wanted = wanted_goldbet_ids(matches, self.matcher.unmatched)
+        detail_ids = self._registered_goldbet_ids(quotes)
         for source in self.sources:
             mark = getattr(source, "set_wanted_ids", None) or getattr(source, "set_matched_ids", None)
             if mark:
                 mark(wanted)
+            register = getattr(source, "set_detail_ids", None)
+            if register:
+                register(detail_ids)
         allowed = self._allowed_matches(matches)
         listed = self._price_edge_matches(allowed, now)
         specs = getattr(self.sink, "specs", ())
@@ -91,6 +105,101 @@ class Scanner:
         self._watch_health(quotes, now)
         self._count_stages(started, collected, matched_at, computed, clock())
         return result
+
+    def _overview_marker_now(self):
+        parts = []
+        for source in self.sources:
+            getter = getattr(source, "overview_generation", None)
+            if not callable(getter):
+                continue
+            try:
+                parts.append((id(source), getter()))
+            except Exception:
+                return None
+        return tuple(parts) if parts else None
+
+    def _match_for_cycle(self, quotes, now, *, full: bool) -> list[MatchedEvent]:
+        if full:
+            matches = self.matcher.match(quotes)
+            self._registered_matches = {match.id: match for match in matches}
+            self._match_seen = {match.id: now for match in matches}
+            return matches
+        current = {(quote.book, str(quote.source_event_id)) for quote in quotes}
+        current.update(("goldbet", event_id) for event_id in self._goldbet_overview_ids())
+        for key, match in list(self._registered_matches.items()):
+            keys = {(book, str(source_id)) for book, source_id in match.source_ids.items()}
+            if keys and keys <= current:
+                self._match_seen[key] = now
+            elif now - self._match_seen.get(key, now) > MATCH_GRACE:
+                self._registered_matches.pop(key, None)
+                self._match_seen.pop(key, None)
+        mapped = {
+            (book, str(source_id))
+            for match in self._registered_matches.values()
+            for book, source_id in match.source_ids.items()
+        }
+        new_quotes = [
+            quote
+            for quote in self._matching_quotes(quotes)
+            if (quote.book, str(quote.source_event_id)) not in mapped
+        ]
+        for match in self.matcher.match(new_quotes):
+            self._registered_matches[match.id] = match
+            self._match_seen[match.id] = now
+        return self._refresh_registered_matches(quotes, now)
+
+    def _matching_quotes(self, active_quotes) -> list:
+        seen = {
+            (quote.book, str(quote.source_event_id), quote.period, quote.market, quote.side, str(quote.line))
+            for quote in active_quotes
+        }
+        quotes = list(active_quotes)
+        for source in self.sources:
+            getter = getattr(source, "current_quotes", None)
+            if not callable(getter):
+                continue
+            try:
+                extras = getter()
+            except Exception:
+                continue
+            for quote in extras or ():
+                key = (quote.book, str(quote.source_event_id), quote.period, quote.market, quote.side, str(quote.line))
+                if key in seen:
+                    continue
+                seen.add(key)
+                quotes.append(quote)
+        return quotes
+
+    def _refresh_registered_matches(self, quotes, now) -> list[MatchedEvent]:
+        fresh: list[MatchedEvent] = []
+        for key, match in list(self._registered_matches.items()):
+            updated = refresh_match(match, quotes)
+            if updated is None:
+                continue
+            self._registered_matches[key] = updated
+            self._match_seen[key] = now
+            fresh.append(updated)
+        return fresh
+
+    def _goldbet_overview_ids(self) -> set[str]:
+        found: set[str] = set()
+        for source in self.sources:
+            getter = getattr(source, "overview_event_ids", None)
+            if not callable(getter):
+                continue
+            try:
+                found.update(str(item) for item in getter())
+            except Exception:
+                continue
+        return found
+
+    def _registered_goldbet_ids(self, quotes=None) -> set[str]:
+        found: set[str] = set()
+        for match in self._registered_matches.values():
+            source_id = match.source_ids.get("goldbet")
+            if source_id:
+                found.add(str(source_id))
+        return found
 
     def _allowed_matches(self, matches) -> list:
         """The events with only the markets the boards may offer.

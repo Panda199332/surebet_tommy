@@ -34,6 +34,20 @@ class OverviewLogTests(unittest.TestCase):
         self.assertTrue(all(len(line.split(" | ")) == 5 for line in lines))
         self.assertFalse(any("Mercato Sconosciuto" in line for line in lines))
 
+    def test_disabled_old_logs_write_no_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            raw = Path(folder) / "goldbet.log"
+            timing = Path(folder) / "goldbet-timing.log"
+            with (
+                patch.object(goldbet_live, "RAW_LOG_PATH", raw),
+                patch.object(goldbet_live, "TIMING_LOG_PATH", timing),
+                patch.object(goldbet_live, "OLD_LOGS_ENABLED", False),
+            ):
+                goldbet_live.log_raw("leo", {"leo": []})
+                goldbet_live.log_timing({"loop": "overview"})
+            self.assertFalse(raw.exists())
+            self.assertFalse(timing.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

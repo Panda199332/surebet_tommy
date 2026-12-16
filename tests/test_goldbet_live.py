@@ -1348,7 +1348,7 @@ class WireTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertIsInstance(scanner.sources[0], GoldbetLiveSource)
             self.assertEqual(started["proxy"], "http://127.0.0.1:8080")
-            self.assertEqual(scanner.sources[0].interval, 1.0)
+            self.assertEqual(scanner.sources[0].interval, 10.0)
         finally:
             scanner.close()
         self.assertFalse(scanner.sources[0]._thread.is_alive())
@@ -1637,8 +1637,8 @@ class IntervalTests(unittest.TestCase):
     def test_failure_backs_off_and_success_returns_toward_the_setting(self):
         self.assertEqual(goldbet_live.next_interval(1.5, 1.5, False), 3)
         self.assertEqual(goldbet_live.next_interval(3, 1.5, False), 6)
-        self.assertEqual(goldbet_live.next_interval(6, 1.5, False), 8)
-        self.assertEqual(goldbet_live.next_interval(8, 1.5, True), 4.75)
+        self.assertEqual(goldbet_live.next_interval(6, 1.5, False), 12)
+        self.assertEqual(goldbet_live.next_interval(12, 1.5, True), 6.75)
         self.assertEqual(goldbet_live.next_interval(1.5, 1.5, True), 1.5)
 
     def test_http_overview_returns_the_browser_shape(self):

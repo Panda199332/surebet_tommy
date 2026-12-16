@@ -992,10 +992,10 @@ class LoopTests(unittest.TestCase):
         with self.assertLogs("surebet", level=logging.INFO) as logs:
             sink.publish(empty, QuoteBoard(), linked, matcher.pending)
         text = "\n".join(logs.output)
-        self.assertIn("match Soccer goldbet Juventus/Milan 1-0 #1 = pinnacle Juventus/Milan 1-0 #9", text)
+        self.assertIn("| Soccer | Juventus vs Milan | Juventus vs Milan", text)
         with self.assertLogs("surebet", level=logging.INFO) as again:
             sink.publish(empty, QuoteBoard(), linked, matcher.pending)
-        self.assertNotIn("match Soccer", "\n".join(again.output))
+        self.assertNotIn("| Soccer | Juventus vs Milan | Juventus vs Milan", "\n".join(again.output))
         with self.assertLogs("surebet", level=logging.INFO) as gone:
             sink.publish(empty, QuoteBoard(), [], [])
         self.assertIn("match removed Soccer|goldbet:1|pinnacle:9", "\n".join(gone.output))
@@ -1075,11 +1075,12 @@ class LoopTests(unittest.TestCase):
                 sink.publish(empty, QuoteBoard(), linked, matcher.pending)
                 sink.publish(empty, QuoteBoard(), linked, matcher.pending)
                 text = path.read_text(encoding="utf-8")
-                self.assertEqual(text.count("match Soccer goldbet Juventus/Milan 1-0 #1"), 1)
+                self.assertEqual(text.count("| Soccer | Juventus vs Milan | Juventus vs Milan"), 1)
                 self.assertNotIn("cycle linked", text)
                 sink.publish(empty, QuoteBoard(), [], [])
                 text = path.read_text(encoding="utf-8")
-                self.assertIn("match removed Soccer|goldbet:1|pinnacle:9", text)
+                self.assertNotIn("match removed", text)
+                self.assertNotIn("compare", text)
             finally:
                 match_logger.setLevel(previous_level)
         finally:

@@ -538,8 +538,8 @@ def _handler(sink):
                 self._send(200, "text/plain; charset=utf-8", b"ok")
                 return
             if path == "/api/latency":
-                for record in latency_records(payload):
-                    _latency_file().info(json.dumps(record, ensure_ascii=False))
+                # for record in latency_records(payload):
+                #     _latency_file().info(json.dumps(record, ensure_ascii=False))
                 self._send(200, "text/plain; charset=utf-8", b"ok")
                 return
             if path == "/api/aliases":

@@ -1,4 +1,4 @@
-"""Turns the pinnapi live WebSocket into Quotes.
+﻿"""Turns the pinnapi live WebSocket into Quotes.
 
 wss://pinnapi.com/ws/feed sends live Soccer, Basketball, and Tennis frames.
 When it drops, backfill with GET /kit/v1/markets?sport_id=&event_type=live&when_stale=hide.
@@ -994,7 +994,7 @@ class PinnacleApi:
         )
         status, payload = self.transport(url, {"x-portal-apikey": self.key})
         if log:
-            log_raw("markets", payload, url=url, status=status)
+            pass
         if status == 429:
             raise RateLimit()
         if status != 200 or not isinstance(payload, dict):
@@ -1478,7 +1478,7 @@ class LiveFeed:
             self._conn = conn
         try:
             if conn.denied is not None:
-                log_raw("ws", conn.denied, url=FEED_URL, status=conn.status)
+                # log_raw("ws", conn.denied, url=FEED_URL, status=conn.status)
                 self.source.handle(conn.denied, self._board, datetime.now(timezone.utc))
                 return
             message = self.source.subscribe_message()
@@ -1497,12 +1497,12 @@ class LiveFeed:
                 try:
                     message = json.loads(text)
                 except json.JSONDecodeError:
-                    log_raw("ws", text, url=FEED_URL)
+                    # log_raw("ws", text, url=FEED_URL)
                     continue
                 if not isinstance(message, dict):
-                    log_raw("ws", message, url=FEED_URL)
+                    # log_raw("ws", message, url=FEED_URL)
                     continue
-                log_raw("ws", message, url=FEED_URL)
+                # log_raw("ws", message, url=FEED_URL)
                 action = self.source.handle(message, self._board, datetime.now(timezone.utc))
                 if action == "pong":
                     _send_text(conn, json.dumps({"type": "pong"}))

@@ -176,7 +176,7 @@ class Settings:
     pinnacle_hub_token: str = ""
     goldbet_path: str = ""
     goldbet_proxy: str = ""
-    goldbet_interval: float = 1.0
+    goldbet_interval: float = 10.0
     # Integer totals/spreads push; without a push model they leave tips.
     block_integer_tips: bool = True
     # Tips only when Goldbet is strictly longer than same-side Pinnacle.

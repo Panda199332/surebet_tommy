@@ -1,4 +1,4 @@
-"""Reads the Goldbet live board from installed Microsoft Edge and passes it on as Quotes.
+﻿"""Reads the Goldbet live board from installed Microsoft Edge and passes it on as Quotes.
 
 After Edge opens the session, it reads the overview and details with the same cookies,
 either through the page itself (browser mode) or with a direct request whose TLS and
@@ -30,8 +30,8 @@ import time
 import uuid
 import urllib.error
 import urllib.request
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -49,6 +49,12 @@ from .models import LINE_QUANT, ODDS_QUANT, SPORTS, line_token, parse_decimal
 logger = logging.getLogger("surebet")
 RAW_LOG_PATH = Path("logs") / "goldbet.log"
 TIMING_LOG_PATH = Path("logs") / "goldbet-timing.log"
+OLD_LOGS_ENABLED = True
+
+
+def disable_old_logs() -> None:
+    global OLD_LOGS_ENABLED
+    OLD_LOGS_ENABLED = False
 _raw_lock = threading.Lock()
 _raw_logger: logging.Logger | None = None
 _raw_queue: queue.Queue = queue.Queue(maxsize=8)
@@ -62,16 +68,16 @@ LIVE_URL = "https://www.goldbet.it/scommesse/live"
 OVERVIEW_IDS = (1, 2)
 BASKETBALL_OVERVIEW_IDS = (2,)
 OTHER_OVERVIEW_IDS = (1,)
-BASKETBALL_OVERVIEW_PAUSE = 0.4
-OVERVIEW_PAUSE = 2.5
-INTERVAL_MAX = 8.0
+BASKETBALL_OVERVIEW_PAUSE = 10.0
+OVERVIEW_PAUSE = 10.0
+INTERVAL_MAX = 60.0
 # A detail round is paced by the time it takes, not by a fixed hour budget: the
 # boards need every wanted market, so the batch is as large as the last round allows
 # and shrinks on its own when a round is slow. Basketball and tennis totals live on
 # the detail payload and move in seconds, so the target cycle stays near 2 s.
-DETAIL_BATCH = 64
-DETAIL_BATCH_MIN = 16
-DETAIL_BATCH_STEP = 8
+DETAIL_BATCH = 10
+DETAIL_BATCH_MIN = 4
+DETAIL_BATCH_STEP = 2
 # Keep a detail round plus its pause near one second so matched Goldbet legs
 # stay inside the tip freshness window more often.
 DETAIL_TARGET = 1.0
@@ -444,7 +450,7 @@ def run_session(
             jobs = 0
             detail_ok = True
             try:
-                jobs = source.refresh_missing_spreads(session, detail_sports)
+                jobs = source.refresh_details(session, detail_sports)
             except GoldbetBlocked:
                 detail_ok = False
                 # A block is answered with a long pause and the smallest batch, so the
@@ -455,7 +461,7 @@ def run_session(
                 detail_ok = False
                 done.set()
                 spent = time.monotonic() - started
-                pause = source.note_detail_round(spent, jobs, key=pace_key)
+                pause = source.detail_pause(spent, jobs, key=pace_key)
                 state = source.detail_state(key=pace_key)
                 timing = {
                     "loop": "detail",
@@ -476,7 +482,7 @@ def run_session(
                 detail_ok = False
                 logger.warning("goldbet detail loop failed")
             spent = time.monotonic() - started
-            pause = source.note_detail_round(spent, jobs, key=pace_key)
+            pause = source.detail_pause(spent, jobs, key=pace_key)
             state = source.detail_state(key=pace_key)
             if source.stopped() or done.is_set() or source.session_needs_recover():
                 return
@@ -1343,6 +1349,8 @@ def next_interval(current: float, floor: float, overview_ok: bool) -> float:
 
 def log_timing(row: dict) -> None:
     """Keeps only one cycle's measurements. The odds body is not included."""
+    if not OLD_LOGS_ENABLED:
+        return
     record = {"ts": datetime.now(timezone.utc).isoformat(), **row}
     _timing_file_logger().info(json.dumps(record, ensure_ascii=False))
 
@@ -1393,6 +1401,8 @@ def _compact_raw_body(kind: str, body: object) -> object:
 
 def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
     """Passes the received Goldbet body to another thread. Proxy and cookies are not included."""
+    if not OLD_LOGS_ENABLED:
+        return
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "kind": kind,
@@ -1441,6 +1451,29 @@ def log_overview_markets(events, when: datetime) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
             handle.write("\n".join(rows) + "\n")
+
+
+_detail_log_lock = threading.Lock()
+
+
+def _detail_log_path() -> Path:
+    return RAW_LOG_PATH.with_name("goldbet-detail.txt")
+
+
+def log_detail_batch(call_no: int, requested_at: datetime, entries, deadline: float) -> None:
+    rows = [f"=== [{call_no}] {requested_at.strftime('%H:%M:%S')} ==="]
+    for index, (elapsed, sport, home, away, markets) in enumerate(entries, start=1):
+        shown = str(markets) if markets is not None else "ERROR"
+        rows.append(
+            f"{index}. +{elapsed:.3f}s | {_overview_text(sport)} | "
+            f"{_overview_text(home)} vs {_overview_text(away)} | {shown}"
+        )
+    rows.append(f"=== 마감 +{deadline:.3f}s ===")
+    path = _detail_log_path()
+    with _detail_log_lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(rows) + "\n\n")
 
 
 def _exception_label(exc: BaseException) -> str:
@@ -2400,6 +2433,12 @@ class GoldbetLiveSource:
         self.impersonate = impersonate or DEFAULT_GOLDBET_IMPERSONATE
         self._matched_ids: set[str] = set()
         self._wanted_ids: set[str] = set()
+        self._detail_ids: set[str] = set()
+        self._detail_queue: deque[str] = deque()
+        self._detail_inflight: set[str] = set()
+        self._detail_slots = threading.Semaphore(DETAIL_BATCH)
+        self._detail_registry_active = False
+        self._detail_call_no = 0
         self._detail_batch_by: dict[str, int] = {}
         self._detail_blocked_until_by: dict[str, datetime | None] = {}
         self._detail_pending_by: dict[str, int] = {}
@@ -2507,6 +2546,29 @@ class GoldbetLiveSource:
         with self._lock:
             self._wanted_ids = {str(item) for item in ids}
             self._matched_ids = set(self._wanted_ids)
+
+    def overview_generation(self):
+        with self._lock:
+            return tuple(sorted(self._overview_applied.items()))
+
+    def overview_event_ids(self) -> set[str]:
+        with self._lock:
+            return set(self._events)
+
+    def current_quotes(self) -> list:
+        with self._lock:
+            return [quote for quotes in self._quotes.values() for quote in quotes]
+
+    def set_detail_ids(self, ids) -> None:
+        wanted = {str(item) for item in ids}
+        with self._lock:
+            self._detail_registry_active = True
+            self._detail_ids = wanted
+            queue = deque(item for item in self._detail_queue if item in wanted)
+            present = set(queue) | self._detail_inflight
+            for item in sorted(wanted - present):
+                queue.append(item)
+            self._detail_queue = queue
 
     def reopen_live(self, session) -> None:
         with self._reopen_lock:
@@ -3040,6 +3102,236 @@ class GoldbetLiveSource:
             statuses=[row.get("status") for row in diag_rows],
         )
         return len(jobs)
+
+    def refresh_details(self, session, sports: set[str] | None = None) -> int:
+        if self._detail_registry_active:
+            return self.refresh_registered_details(session, sports)
+        return self.refresh_missing_spreads(session, sports)
+
+    def refresh_registered_details(self, session, sports: set[str] | None = None) -> int:
+        cursor_key = "*" if sports is None else ",".join(sorted(sports))
+        now = self._now()
+        started = time.monotonic()
+        with self._lock:
+            blocked = self._detail_blocked_until_by.get(cursor_key)
+            if blocked is not None and now < blocked:
+                return 0
+            selected: list[LiveEvent] = []
+            skipped = 0
+            limit = len(self._detail_queue)
+            while self._detail_queue and len(selected) < DETAIL_BATCH and skipped < limit:
+                event_id = self._detail_queue.popleft()
+                if event_id not in self._detail_ids:
+                    continue
+                event = self._events.get(event_id)
+                if event is None:
+                    continue
+                if sports is not None and event.sport not in sports:
+                    self._detail_queue.append(event_id)
+                    skipped += 1
+                    continue
+                selected.append(event)
+            for event in selected:
+                self._detail_inflight.add(event.event_id)
+            if not selected:
+                return 0
+            self._detail_pending_by[cursor_key] = len(self._detail_queue)
+            before = {event.event_id: len(_missing_keys(event, now)) for event in selected}
+            seqs: dict[str, int] = {}
+            for event in selected:
+                issued = self._detail_issued.get(event.event_id, 0) + 1
+                self._detail_issued[event.event_id] = issued
+                seqs[event.event_id] = issued
+            self._detail_call_no += 1
+            call_no = self._detail_call_no
+        jobs = [{"sid": event.sid, "eid": event.event_id} for event in selected]
+        by_eid = {event.event_id: event for event in selected}
+        elapsed_by_eid: dict[str, float] = {}
+        result_by_eid: dict[str, dict] = {}
+        diag_rows: list[dict] = []
+        pool = ThreadPoolExecutor(max_workers=min(DETAIL_BATCH, len(jobs)))
+        futures = {
+            pool.submit(self._fetch_one_detail, session, job): job["eid"]
+            for job in jobs
+        }
+        try:
+            for future in as_completed(futures):
+                event_id = futures[future]
+                elapsed_by_eid[event_id] = time.monotonic() - started
+                try:
+                    result_by_eid[event_id] = future.result()
+                except GoldbetBlocked:
+                    raise
+                except GoldbetSessionDead:
+                    raise
+                except Exception as exc:
+                    label = _exception_label(exc)
+                    result_by_eid[event_id] = {
+                        "eid": event_id,
+                        "ok": False,
+                        "error": label,
+                        "via": "detail",
+                    }
+        except (GoldbetBlocked, GoldbetSessionDead):
+            self._release_detail_batch(selected, cursor_key)
+            raise
+        finally:
+            pool.shutdown(wait=True)
+        ok_count = 0
+        log_entries = []
+        for event in selected:
+            event_id = event.event_id
+            result = result_by_eid.get(event_id) or {
+                "eid": event_id,
+                "ok": False,
+                "error": "no_response",
+                "via": "detail",
+            }
+            entry, markets = self._apply_detail_row(
+                event, result, seqs.get(event_id, 0), before
+            )
+            diag_rows.append(entry)
+            if entry.get("ok") and markets is not None:
+                ok_count += 1
+            log_entries.append(
+                (
+                    elapsed_by_eid.get(event_id, time.monotonic() - started),
+                    event.sport,
+                    event.home,
+                    event.away,
+                    markets,
+                )
+            )
+        deadline = time.monotonic() - started
+        log_detail_batch(call_no, now, log_entries, deadline)
+        self._release_detail_batch(selected, cursor_key)
+        self._set_detail_diag(
+            jobs=len(jobs),
+            ok=ok_count,
+            rows=diag_rows,
+            statuses=[row.get("status") for row in diag_rows],
+        )
+        return len(jobs)
+
+    def _release_detail_batch(self, selected: list[LiveEvent], cursor_key: str) -> None:
+        with self._lock:
+            queued = set(self._detail_queue)
+            for event in selected:
+                self._detail_inflight.discard(event.event_id)
+                if event.event_id in self._detail_ids and event.event_id not in queued:
+                    self._detail_queue.append(event.event_id)
+                    queued.add(event.event_id)
+            self._detail_pending_by[cursor_key] = len(self._detail_queue)
+
+    def _fetch_one_detail(self, session, job: dict) -> dict:
+        with self._detail_slots:
+            return self._fetch_one_detail_inner(session, job)
+
+    def _fetch_one_detail_inner(self, session, job: dict) -> dict:
+        try:
+            rows = session.fetch_details([job])
+        except GoldbetBlocked:
+            self._set_detail_diag(jobs=1, error="blocked")
+            raise
+        except GoldbetSessionDead:
+            raise
+        except Exception as exc:
+            label = _exception_label(exc)
+            log_fetch_miss("detail-miss", error=label, via="detail", jobs=1)
+            self._set_detail_diag(jobs=1, error=label)
+            logger.warning("goldbet odds request failed (%s)", label)
+            if _session_dead_error(exc):
+                self.mark_session_dead(exc)
+                raise GoldbetSessionDead(label) from exc
+            return {"eid": str(job["eid"]), "ok": False, "error": label, "via": "detail"}
+        if not isinstance(rows, list) or not rows:
+            return {"eid": str(job["eid"]), "ok": False, "error": "empty", "via": "detail"}
+        result = rows[0] if isinstance(rows[0], dict) else {}
+        result = dict(result)
+        result.setdefault("eid", str(job["eid"]))
+        return result
+
+    def _apply_detail_row(self, event: LiveEvent, result: dict, seq: int, before: dict):
+        eid = str(result.get("eid") or event.event_id)
+        status = _row_status(result)
+        entry = {
+            "eid": eid,
+            "ok": bool(result.get("ok")),
+            "status": status,
+            "via": result.get("via"),
+        }
+        if result.get("error"):
+            entry["error"] = result.get("error")
+        detail_url = _detail_url(event.sid, eid)
+        if not result.get("ok"):
+            log_fetch_miss(
+                "detail-miss",
+                url=detail_url,
+                status=status,
+                error=str(result.get("error") or "request_failed"),
+                eid=eid,
+                via=result.get("via"),
+            )
+            return entry, None
+        body_text = result.get("body") or ""
+        try:
+            payload = json.loads(body_text)
+        except json.JSONDecodeError:
+            log_fetch_miss(
+                "detail-miss",
+                url=detail_url,
+                status=status,
+                error="invalid_json",
+                eid=eid,
+                via=result.get("via"),
+                body_head=body_text[:200],
+            )
+            return entry, None
+        log_raw("detail", payload, url=detail_url, status=status if status is not None else 200)
+        applied = apply_detail(event, payload)
+        if applied is None:
+            log_fetch_miss(
+                "detail-miss",
+                url=detail_url,
+                status=status,
+                error="apply_failed",
+                eid=eid,
+                via=result.get("via"),
+            )
+            return entry, None
+        score, items, labels = applied
+        for label in labels:
+            log_drop(logger, label, "goldbet label dropped %s", label)
+        with self._lock:
+            if seq < self._detail_applied.get(event.event_id, 0):
+                return entry, None
+            self._detail_applied[event.event_id] = seq
+            current = self._events.get(event.event_id)
+            if current is None:
+                return entry, None
+            current.score = score or current.score
+            current.list_items = _retarget_score(current.list_items, current.score)
+            current.detail_items = items
+            current.detail_at = self._now()
+            left = len(_missing_keys(current, current.detail_at))
+            if left and left >= before.get(event.event_id, 0):
+                current.detail_misses = min(3, current.detail_misses + 1)
+            else:
+                current.detail_misses = 0
+            sport = current.sport
+            self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
+            gen = self._sport_gen[sport]
+            sport_items = self._sport_items_locked(sport)
+        self._remember_quotes(sport, sport_items, self._now(), gen)
+        quotes = parse_goldbet({"ok": True, "items": items}, self._now()).quotes
+        return entry, len({(quote.market, quote.period) for quote in quotes})
+
+    def detail_pause(self, seconds: float, jobs: int, key: str = "*") -> float:
+        with self._lock:
+            registered = self._detail_registry_active
+        if registered:
+            return 0.0
+        return self.note_detail_round(seconds, jobs, key)
 
     def note_detail_round(self, seconds: float, jobs: int, key: str = "*") -> float:
         """Chooses the next batch and pause from how long this round took.
