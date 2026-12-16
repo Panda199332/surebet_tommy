@@ -12,6 +12,7 @@ from . import markets
 from .board import QuoteBoard
 from .config import PINNACLE_SOURCE_HUB, Settings
 from .engine import SurebetEngine
+from .event_board import build_event_board
 from .ev import annotate
 from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
@@ -65,6 +66,7 @@ class Scanner:
         collected = clock()
         quotes = self.board.active(now, self.settings.max_leg_age)
         matches = self.matcher.match(quotes)
+        events = build_event_board(quotes, matches)
         self._count_unmatched(matches)
         self._log_match_funnel(quotes, matches)
         self._warn_duplicate_matches(matches)
@@ -84,7 +86,7 @@ class Scanner:
         self._log_soccer_cause(quotes, matches, allowed, listed, result)
         self._log_quarter_moneyline(quotes, matches, result)
         self._log_line_ladder(listed)
-        self.sink.publish(result, self.board, matches, self.matcher.pending)
+        self.sink.publish(result, self.board, matches, self.matcher.pending, events)
         self._sample_clv(matches, now)
         self._watch_health(quotes, now)
         self._count_stages(started, collected, matched_at, computed, clock())

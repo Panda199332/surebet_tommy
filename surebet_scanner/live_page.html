@@ -32,7 +32,7 @@
   }
   header h1 { margin: 0; font-size: 18px; font-weight: 650; }
   header p { margin: 0; color: #c5d0dc; }
-  main { display: flex; min-height: calc(100vh - 48px); }
+  main { display: flex; height: calc(100vh - 48px); min-height: 560px; }
   aside {
     width: 300px;
     flex: none;
@@ -40,7 +40,7 @@
     background: var(--panel);
     border-right: 1px solid var(--line);
     overflow: auto;
-    max-height: calc(100vh - 48px);
+    max-height: 100%;
   }
   form { margin: 0; }
   .saved {
@@ -77,7 +77,108 @@ label.off { opacity: .4; }
   }
   .hint { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
   .book { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; }
-  section { flex: 1; padding: 12px 16px; min-width: 0; }
+  section {
+    flex: 1;
+    padding: 12px 16px;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow: hidden;
+  }
+  .board {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    height: min(42vh, 360px);
+    min-height: 170px;
+  }
+  .board-column {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+  }
+  .board-column h2 {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 10px;
+    font-size: 13px;
+    font-weight: 650;
+    background: #f7f9fb;
+    border-bottom: 1px solid var(--line);
+  }
+  .board-count { color: var(--muted); font-size: 12px; font-weight: 600; }
+  .board-list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .board-item {
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-left: 3px solid #c2ccd8;
+    border-radius: 3px;
+    background: #fff;
+  }
+  .board-item.matched { border-left-color: var(--green); }
+  .board-item.linked { border-color: #e6a817; box-shadow: 0 0 0 1px #e6a817; }
+  .team-line {
+    font-size: 13px;
+    font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-line.away { font-weight: 600; }
+  .board-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 6px;
+    align-items: center;
+    margin-top: 3px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .badge {
+    padding: 0 5px;
+    border: 1px solid #bfe3cc;
+    border-radius: 3px;
+    background: #edf8f1;
+    color: var(--green);
+    font-weight: 650;
+  }
+  .match-scores { margin-top: 3px; color: var(--ink); font-size: 11px; }
+  .board-empty { margin: 0; padding: 12px 6px; color: var(--muted); font-size: 12px; }
+  .tips { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .tips h2 {
+    margin: 0 0 8px;
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: .04em;
+  }
+  #list { flex: 1; min-height: 0; overflow: auto; padding-right: 2px; }
+  @media (max-width: 900px) {
+    main { height: auto; min-height: 0; }
+    section { overflow: visible; }
+    .board { grid-template-columns: 1fr; height: auto; }
+    .board-column { max-height: 320px; }
+    #list { overflow: visible; }
+  }
   article {
     display: flex;
     align-items: center;
@@ -195,7 +296,24 @@ label.off { opacity: .4; }
   </form>
   </aside>
   <section>
-    <div id="list"></div>
+    <div class="board" id="board">
+      <div class="board-column">
+        <h2>Goldbet events <span class="board-count" id="goldbetCount">0</span></h2>
+        <div class="board-list" id="goldbetEvents"></div>
+      </div>
+      <div class="board-column">
+        <h2>Matched events <span class="board-count" id="matchedCount">0</span></h2>
+        <div class="board-list" id="matchedEvents"></div>
+      </div>
+      <div class="board-column">
+        <h2>Pinnacle events <span class="board-count" id="pinnacleCount">0</span></h2>
+        <div class="board-list" id="pinnacleEvents"></div>
+      </div>
+    </div>
+    <div class="tips">
+      <h2>Surebet tips</h2>
+      <div id="list"></div>
+    </div>
   </section>
 </main>
 <script>
@@ -230,6 +348,12 @@ const ALWAYS_GROUPS = ["double_chance", "cross_market"];
 const form = document.getElementById("filters");
 const list = document.getElementById("list");
 const status = document.getElementById("status");
+const goldbetEvents = document.getElementById("goldbetEvents");
+const matchedEvents = document.getElementById("matchedEvents");
+const pinnacleEvents = document.getElementById("pinnacleEvents");
+const goldbetCount = document.getElementById("goldbetCount");
+const matchedCount = document.getElementById("matchedCount");
+const pinnacleCount = document.getElementById("pinnacleCount");
 
 function groupChosen(group, markets) {
   if (ALWAYS_GROUPS.includes(group)) return true;
@@ -569,6 +693,78 @@ function render(data) {
   }).join("");
 }
 
+const EMPTY_EVENTS = { goldbet: [], pinnacle: [], matched: [] };
+let eventSignature = "";
+
+function metaText(parts) {
+  return parts.filter(Boolean).map(esc).join(" · ");
+}
+
+function sideEventCard(item) {
+  const badge = item.matched ? ' <span class="badge">matched</span>' : "";
+  return "<div class=\"board-item" + (item.matched ? " matched" : "") + "\" data-key=\"" + esc(item.key || "") + "\">" +
+    "<div class=\"team-line\">" + esc(item.home || "-") + "</div>" +
+    "<div class=\"team-line away\">" + esc(item.away || "-") + "</div>" +
+    "<div class=\"board-meta\">" + metaText([item.sport, item.league, item.score]) + badge + "</div></div>";
+}
+
+function matchEventCard(item) {
+  const scores = item.scores && typeof item.scores === "object" ? Object.entries(item.scores) : [];
+  const scoreText = scores.length
+    ? scores.map(([book, score]) => esc(book) + " " + esc(score || "-")).join(" · ")
+    : "score -";
+  return "<div class=\"board-item match-item\" data-goldbet=\"" + esc(item.goldbet_key || "") +
+    "\" data-pinnacle=\"" + esc(item.pinnacle_key || "") + "\">" +
+    "<div class=\"team-line\">" + esc(item.home || "-") + "</div>" +
+    "<div class=\"team-line away\">" + esc(item.away || "-") + "</div>" +
+    "<div class=\"board-meta\">" + metaText([item.sport, item.league]) + "</div>" +
+    "<div class=\"match-scores\">" + scoreText + "</div></div>";
+}
+
+function renderEvents(data) {
+  const source = data && typeof data === "object" ? data : EMPTY_EVENTS;
+  const gold = Array.isArray(source.goldbet) ? source.goldbet : [];
+  const pin = Array.isArray(source.pinnacle) ? source.pinnacle : [];
+  const matched = Array.isArray(source.matched) ? source.matched : [];
+  const signature = JSON.stringify([gold, pin, matched]);
+  if (signature === eventSignature) return;
+  eventSignature = signature;
+  const boxes = [goldbetEvents, matchedEvents, pinnacleEvents];
+  const positions = boxes.map(node => node.scrollTop);
+  goldbetCount.textContent = String(gold.length);
+  matchedCount.textContent = String(matched.length);
+  pinnacleCount.textContent = String(pin.length);
+  goldbetEvents.innerHTML = gold.length
+    ? gold.map(sideEventCard).join("")
+    : '<p class="board-empty">No Goldbet events.</p>';
+  matchedEvents.innerHTML = matched.length
+    ? matched.map(matchEventCard).join("")
+    : '<p class="board-empty">No matched events.</p>';
+  pinnacleEvents.innerHTML = pin.length
+    ? pin.map(sideEventCard).join("")
+    : '<p class="board-empty">No Pinnacle events.</p>';
+  boxes.forEach((node, index) => { node.scrollTop = positions[index]; });
+}
+
+function highlightMatch(row, on) {
+  const keys = [row.dataset.goldbet, row.dataset.pinnacle].filter(Boolean);
+  if (!keys.length) return;
+  document.querySelectorAll(".board-item[data-key]").forEach(node => {
+    if (keys.includes(node.dataset.key)) node.classList.toggle("linked", on);
+  });
+}
+
+matchedEvents.addEventListener("mouseover", event => {
+  const row = event.target.closest(".match-item");
+  if (row) highlightMatch(row, true);
+});
+matchedEvents.addEventListener("mouseout", event => {
+  const row = event.target.closest(".match-item");
+  if (!row) return;
+  if (event.relatedTarget && row.contains(event.relatedTarget)) return;
+  highlightMatch(row, false);
+});
+
 let latest = { now: new Date().toISOString(), surebets: [] };
 let filters = [];
 let activeId = null;
@@ -684,15 +880,24 @@ function noteLatency(data) {
 }
 
 async function tick() {
-  try {
-    const response = await fetch("/api/tips?gate_only=1");
-    if (!response.ok) throw new Error(String(response.status));
-    latest = await response.json();
+  const [tipsResult, eventsResult] = await Promise.allSettled([
+    fetch("/api/tips?gate_only=1").then(response => {
+      if (!response.ok) throw new Error(String(response.status));
+      return response.json();
+    }),
+    fetch("/api/events").then(response => {
+      if (!response.ok) throw new Error(String(response.status));
+      return response.json();
+    })
+  ]);
+  if (tipsResult.status === "fulfilled") {
+    latest = tipsResult.value;
     render(latest);
     noteLatency(latest);
-  } catch {
+  } else {
     status.textContent = "Could not load the list";
   }
+  if (eventsResult.status === "fulfilled") renderEvents(eventsResult.value);
 }
 
 loadFilters();

@@ -63,6 +63,8 @@ class SurebetSink:
         # The latest matched events, so the tips endpoint can recompute EV from
         # the current Pinnacle and goldbet prices without changing a signal.
         self.matches: tuple = ()
+        # Raw per-book event lists and the pairs the matcher linked, for the page.
+        self.event_board: dict = {"goldbet": [], "pinnacle": [], "matched": []}
         self.ev_max_age = None
         self._match_ids: set[str] = set()
         self._pending_keys: set[tuple] = set()
@@ -74,6 +76,7 @@ class SurebetSink:
         board: QuoteBoard,
         matches: list[MatchedEvent],
         pending: list[Pending],
+        events: dict | None = None,
     ) -> None:
         current = {item.id for item in result.opened}
         for item in result.opened:
@@ -113,6 +116,8 @@ class SurebetSink:
         self.surebets = result.opened
         self.compares = result.compares
         self.matches = tuple(matches)
+        if events is not None:
+            self.event_board = events
 
     def _log_compares(self, compares: tuple) -> None:
         current = {item.id: _compare_text(item) for item in compares}

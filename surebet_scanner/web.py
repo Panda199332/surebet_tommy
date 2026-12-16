@@ -171,6 +171,20 @@ def _count_tip_drops(surebets: tuple, kept: tuple, specs: list, now: datetime, s
         stats.item("tips", "+".join(sorted(set(reasons))), item, False, "tips")
 
 
+def event_snapshot(sink, now: datetime | None = None) -> dict:
+    """The current raw events per book and the pairs the matcher linked."""
+    moment = now or datetime.now(timezone.utc)
+    board = getattr(sink, "event_board", None)
+    if not isinstance(board, dict):
+        board = {}
+    return {
+        "now": moment.isoformat(),
+        "goldbet": list(board.get("goldbet") or ()),
+        "pinnacle": list(board.get("pinnacle") or ()),
+        "matched": list(board.get("matched") or ()),
+    }
+
+
 def snapshot(
     surebets: tuple,
     compares: tuple = (),
@@ -437,6 +451,13 @@ def _handler(sink):
             if path == "/api/surebets":
                 body = json.dumps(
                     snapshot(sink.surebets, getattr(sink, "compares", ())),
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self._send(200, "application/json; charset=utf-8", body)
+                return
+            if path == "/api/events":
+                body = json.dumps(
+                    event_snapshot(sink),
                     ensure_ascii=False,
                 ).encode("utf-8")
                 self._send(200, "application/json; charset=utf-8", body)
