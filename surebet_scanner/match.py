@@ -105,6 +105,17 @@ class Candidate:
     score: float
 
 
+@dataclass(frozen=True)
+class PairComparison:
+    sport: str
+    left: RawEvent
+    right: RawEvent
+    score: float
+    flipped: bool
+    agree: bool
+    marker: str
+
+
 @dataclass
 class MatchedEvent:
     id: str
@@ -320,6 +331,8 @@ class EventMatcher:
         # The pairs a resolver may be asked about: the name is too far for the score,
         # the score agrees, and no marker rules the pair out.
         self.candidates: list[Candidate] = []
+        self.comparisons: list[PairComparison] = []
+        self.compared_goldbet: dict[str, RawEvent] = {}
         self._near: dict[str, tuple[RawEvent, float, bool, bool]] = {}
 
     def score_tolerance_for(self, sport: str) -> int:
@@ -330,6 +343,8 @@ class EventMatcher:
         events = _events(quotes)
         self.unmatched = []
         self.candidates = []
+        self.comparisons = []
+        self.compared_goldbet = {}
         self._near = {}
         by_sport: dict[str, list[RawEvent]] = {}
         for event in events:
@@ -387,6 +402,9 @@ class EventMatcher:
 
     def _cluster(self, sport: str, events: list[RawEvent]) -> tuple[list[MatchedEvent], list[Pending]]:
         pairs = []
+        for event in events:
+            if event.book == "goldbet":
+                self.compared_goldbet[event.uid] = event
         for i, left in enumerate(events):
             for right in events[i + 1 :]:
                 if left.book == right.book:
@@ -399,6 +417,10 @@ class EventMatcher:
                     second,
                     self.aliases,
                     tolerance=self.score_tolerance_for(sport),
+                )
+                marker = marker_clash(first, second, flipped, self.aliases)
+                self.comparisons.append(
+                    PairComparison(sport, first, second, value, flipped, agree, marker)
                 )
                 self._note_near(first, second, value, agree, flipped)
                 if not agree or value < REVIEW:

@@ -18,6 +18,7 @@ from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
 from .alias_ai import AliasResolver
 from .match import AliasBook, EventMatcher, MatchedEvent, refresh_match
+from .match_compare import log_match_comparisons
 from .models import MONEYLINE, OVER, TOTAL, UNDER, CycleResult
 from .page_filter import TipGate
 from .pinnacle import PinnacleApi, PinnacleSource
@@ -71,9 +72,18 @@ class Scanner:
         collected = clock()
         quotes = self.board.active(now, self.settings.max_leg_age)
         marker = self._overview_marker_now()
-        if marker is None or marker != self._overview_marker:
+        overview_match = marker is None or marker != self._overview_marker
+        if overview_match:
+            first_pass = not self._registered_matches
             self._overview_marker = marker
             matches = self._match_for_cycle(quotes, now, full=marker is None)
+            mode = "first overview" if first_pass else ("full match" if marker is None else "new events")
+            log_match_comparisons(
+                self.matcher.comparisons,
+                self.matcher.compared_goldbet.values(),
+                now,
+                mode,
+            )
         else:
             matches = self._refresh_registered_matches(quotes, now)
         events = build_event_board(quotes, matches)

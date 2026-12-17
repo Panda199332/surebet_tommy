@@ -9,6 +9,7 @@ import time
 from .config import Settings, load_env_file
 from .diag import DropStats
 from .goldbet_live import disable_old_logs
+from .match_compare import enable_match_compare_log
 from .scanner import build
 from .sink import attach_match_log
 from .web import start_live_page
@@ -24,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.CRITICAL, handlers=[logging.NullHandler()])
     logging.getLogger("surebet").setLevel(logging.INFO)
     disable_old_logs()
+    enable_match_compare_log()
     load_env_file()
     attach_match_log()
     # attach_drop_log()

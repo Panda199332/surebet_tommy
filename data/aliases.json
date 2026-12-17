@@ -2,13 +2,38 @@
   "manual": [
     {
       "book": "goldbet",
+      "raw": "Broska, Florian",
+      "canonical": "florian broska"
+    },
+    {
+      "book": "goldbet",
+      "raw": "CA Penarol",
+      "canonical": "penarol"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Hoole, Casey",
+      "canonical": "casey hoole"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Iona Gaels",
+      "canonical": "iona"
+    },
+    {
+      "book": "goldbet",
       "raw": "Martinica",
       "canonical": "martinique"
     },
     {
-      "book": "pinnacle",
-      "raw": "Martinique",
-      "canonical": "martinique"
+      "book": "goldbet",
+      "raw": "PARANA",
+      "canonical": "parana"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Paranaense PR",
+      "canonical": "athletico paranaense ii"
     },
     {
       "book": "goldbet",
@@ -17,23 +42,13 @@
     },
     {
       "book": "pinnacle",
-      "raw": "MD Baltimore County",
-      "canonical": "umbc"
-    },
-    {
-      "book": "goldbet",
-      "raw": "Iona Gaels",
-      "canonical": "iona"
+      "raw": "Athletico Paranaense II",
+      "canonical": "athletico paranaense ii"
     },
     {
       "book": "pinnacle",
-      "raw": "Iona",
-      "canonical": "iona"
-    },
-    {
-      "book": "goldbet",
-      "raw": "Hoole, Casey",
-      "canonical": "casey hoole"
+      "raw": "CA Penarol",
+      "canonical": "penarol"
     },
     {
       "book": "pinnacle",
@@ -41,9 +56,9 @@
       "canonical": "casey hoole"
     },
     {
-      "book": "goldbet",
-      "raw": "Broska, Florian",
-      "canonical": "florian broska"
+      "book": "pinnacle",
+      "raw": "Club Nacional",
+      "canonical": "nacional"
     },
     {
       "book": "pinnacle",
@@ -51,41 +66,27 @@
       "canonical": "florian broska"
     },
     {
-      "book": "goldbet",
-      "raw": "Paranaense PR",
-      "canonical": "athletico paranaense ii"
+      "book": "pinnacle",
+      "raw": "Iona",
+      "canonical": "iona"
     },
     {
       "book": "pinnacle",
-      "raw": "Athletico Paranaense II",
-      "canonical": "athletico paranaense ii"
+      "raw": "MD Baltimore County",
+      "canonical": "umbc"
     },
     {
-      "book": "goldbet",
-      "raw": "PARANA",
-      "canonical": "parana"
+      "book": "pinnacle",
+      "raw": "Martinique",
+      "canonical": "martinique"
     },
     {
       "book": "pinnacle",
       "raw": "Parana",
       "canonical": "parana"
-    },
-    {
-      "book": "goldbet",
-      "raw": "CA Penarol",
-      "canonical": "penarol"
-    },
-    {
-      "book": "pinnacle",
-      "raw": "CA Penarol",
-      "canonical": "penarol"
-    },
-    {
-      "book": "pinnacle",
-      "raw": "Club Nacional",
-      "canonical": "nacional"
     }
   ],
+  "llm": [],
   "auto": [
     {
       "book": "goldbet",
@@ -191,6 +192,11 @@
       "book": "goldbet",
       "raw": "Airtel Kitara",
       "canonical": "airtel kitara"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Akron Zips",
+      "canonical": "akron zips"
     },
     {
       "book": "goldbet",
@@ -524,6 +530,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Basquete Osasco",
+      "canonical": "basquete osasco"
+    },
+    {
+      "book": "goldbet",
       "raw": "Bauru Basket SP",
       "canonical": "bauru basket sp"
     },
@@ -729,6 +740,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Brasilia Basquete",
+      "canonical": "brasilia basquete"
+    },
+    {
+      "book": "goldbet",
       "raw": "Brisbane Bullets",
       "canonical": "brisbane bullets"
     },
@@ -756,6 +772,11 @@
       "book": "goldbet",
       "raw": "Bucsa, Cristina",
       "canonical": "bucsa cristina"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Buffalo Bulls",
+      "canonical": "buffalo bulls"
     },
     {
       "book": "goldbet",
@@ -1191,6 +1212,11 @@
       "book": "goldbet",
       "raw": "Dart, Harriet",
       "canonical": "dart harriet"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Dartmouth Big Green",
+      "canonical": "dartmouth big green"
     },
     {
       "book": "goldbet",
@@ -1671,6 +1697,11 @@
       "book": "goldbet",
       "raw": "Geerts, Michael",
       "canonical": "geerts michael"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Georgia Bulldogs",
+      "canonical": "georgia bulldogs"
     },
     {
       "book": "goldbet",
@@ -2721,6 +2752,11 @@
       "book": "goldbet",
       "raw": "Moeller, Marvin",
       "canonical": "moeller marvin"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Mogi das Cruzes",
+      "canonical": "mogi das cruzes"
     },
     {
       "book": "goldbet",
@@ -4044,6 +4080,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Temple Owls",
+      "canonical": "temple owls"
+    },
+    {
+      "book": "goldbet",
       "raw": "Terengganu FA U20",
       "canonical": "terengganu fa u20"
     },
@@ -4364,6 +4405,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "West Georgia Wolves",
+      "canonical": "west georgia wolves"
+    },
+    {
+      "book": "goldbet",
       "raw": "Wolf, Jeffrey John",
       "canonical": "wolf jeffrey john"
     },
@@ -4601,6 +4647,11 @@
       "book": "pinnacle",
       "raw": "Aidan Mayo",
       "canonical": "mayo aidan"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Akron",
+      "canonical": "akron zips"
     },
     {
       "book": "pinnacle",
@@ -5009,6 +5060,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Basket Osasco",
+      "canonical": "basquete osasco"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Bauru Basket SP",
       "canonical": "bauru basket sp"
     },
@@ -5109,6 +5165,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Brasilia Basquete",
+      "canonical": "brasilia basquete"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Briana Szabo",
       "canonical": "szabo"
     },
@@ -5131,6 +5192,11 @@
       "book": "pinnacle",
       "raw": "Bryce Nakashima",
       "canonical": "nakashima bryce"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Buffalo",
+      "canonical": "buffalo bulls"
     },
     {
       "book": "pinnacle",
@@ -5526,6 +5592,11 @@
       "book": "pinnacle",
       "raw": "Daria Zelinskaya",
       "canonical": "zelinskaya daria"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Dartmouth",
+      "canonical": "dartmouth big green"
     },
     {
       "book": "pinnacle",
@@ -6031,6 +6102,11 @@
       "book": "pinnacle",
       "raw": "Ganaderas de Hatillo",
       "canonical": "ganaderas de hatillo"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Georgia",
+      "canonical": "georgia bulldogs"
     },
     {
       "book": "pinnacle",
@@ -7384,6 +7460,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Mogi das Cruzes",
+      "canonical": "mogi das cruzes"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Moise Kouame",
       "canonical": "kouame moise"
     },
@@ -8469,6 +8550,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Temple",
+      "canonical": "temple owls"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Teodora Miron",
       "canonical": "miron teodora"
     },
@@ -8719,6 +8805,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "West Georgia",
+      "canonical": "west georgia wolves"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Whitney Osuigwe",
       "canonical": "osuigwe"
     },
@@ -8938,5 +9029,14 @@
       "canonical": "pawlikowska zuzanna"
     }
   ],
-  "pending": []
+  "leagues": [],
+  "rejects": [],
+  "pending": [
+    {
+      "sport": "Basketball",
+      "left": "goldbet:Penn State Nittany Lions/Martin Skyhawks",
+      "right": "pinnacle:Penn State/Tennessee Martin",
+      "score": 0.533
+    }
+  ]
 }
