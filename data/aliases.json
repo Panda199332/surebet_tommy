@@ -12,6 +12,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Dandenong Rangers",
+      "canonical": "southside flyers"
+    },
+    {
+      "book": "goldbet",
       "raw": "Hoole, Casey",
       "canonical": "casey hoole"
     },
@@ -19,6 +24,11 @@
       "book": "goldbet",
       "raw": "Iona Gaels",
       "canonical": "iona"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Khankendi FK",
+      "canonical": "khankendi"
     },
     {
       "book": "goldbet",
@@ -39,6 +49,11 @@
       "book": "goldbet",
       "raw": "Umbc Retrievers",
       "canonical": "umbc"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Wonju DB New Generation",
+      "canonical": "wonju dongbu promy"
     },
     {
       "book": "pinnacle",
@@ -72,6 +87,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Khankhedi",
+      "canonical": "khankendi"
+    },
+    {
+      "book": "pinnacle",
       "raw": "MD Baltimore County",
       "canonical": "umbc"
     },
@@ -84,6 +104,16 @@
       "book": "pinnacle",
       "raw": "Parana",
       "canonical": "parana"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Southside Flyers",
+      "canonical": "southside flyers"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Wonju Dongbu Promy",
+      "canonical": "wonju dongbu promy"
     }
   ],
   "llm": [],
@@ -105,6 +135,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "3K FC",
+      "canonical": "3k"
+    },
+    {
+      "book": "goldbet",
       "raw": "AEK Athens U19",
       "canonical": "aek athens u19"
     },
@@ -112,6 +147,11 @@
       "book": "goldbet",
       "raw": "AEL Limassol",
       "canonical": "ael limassol"
+    },
+    {
+      "book": "goldbet",
+      "raw": "AL Ittihad Kalba U19",
+      "canonical": "al ittihad kalba u19"
     },
     {
       "book": "goldbet",
@@ -127,6 +167,11 @@
       "book": "goldbet",
       "raw": "AS Kigali",
       "canonical": "kigali"
+    },
+    {
+      "book": "goldbet",
+      "raw": "ATK Mohun Bagan",
+      "canonical": "atk mohun bagan"
     },
     {
       "book": "goldbet",
@@ -195,13 +240,28 @@
     },
     {
       "book": "goldbet",
+      "raw": "Ajman U19",
+      "canonical": "ajman u19"
+    },
+    {
+      "book": "goldbet",
       "raw": "Akron Zips",
       "canonical": "akron zips"
     },
     {
       "book": "goldbet",
+      "raw": "Al Fath U19",
+      "canonical": "al fath u19"
+    },
+    {
+      "book": "goldbet",
       "raw": "Al Hada",
       "canonical": "al hada"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Al Hamriyah U19",
+      "canonical": "al hamriyah u19"
     },
     {
       "book": "goldbet",
@@ -212,6 +272,16 @@
       "book": "goldbet",
       "raw": "Al Jazeera Amman U20",
       "canonical": "al jazeera amman u20"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Al Jazira U19",
+      "canonical": "al jazira u19"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Al Nahda",
+      "canonical": "al nahda"
     },
     {
       "book": "goldbet",
@@ -240,8 +310,18 @@
     },
     {
       "book": "goldbet",
+      "raw": "Al Sharjah U19",
+      "canonical": "al sharjah u19"
+    },
+    {
+      "book": "goldbet",
       "raw": "Al Washm",
       "canonical": "al washm"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Al Wasl U19",
+      "canonical": "al wasl u19"
     },
     {
       "book": "goldbet",
@@ -337,6 +417,11 @@
       "book": "goldbet",
       "raw": "Angelini, L",
       "canonical": "angelini"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Aps Bomet FC",
+      "canonical": "aps bomet"
     },
     {
       "book": "goldbet",
@@ -495,6 +580,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Bandari FC",
+      "canonical": "bandari"
+    },
+    {
+      "book": "goldbet",
       "raw": "Bangalore City FC",
       "canonical": "bangalore city"
     },
@@ -507,6 +597,11 @@
       "book": "goldbet",
       "raw": "Bangkok FC",
       "canonical": "bangkok"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Bani Yas FC U19",
+      "canonical": "bani yas u19"
     },
     {
       "book": "goldbet",
@@ -640,6 +735,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Bianchi, Joaquin",
+      "canonical": "bianchi joaquin"
+    },
+    {
+      "book": "goldbet",
       "raw": "Bigun, Kaylan",
       "canonical": "bigun kaylan"
     },
@@ -677,6 +777,11 @@
       "book": "goldbet",
       "raw": "Bolt, Alex",
       "canonical": "bolt alex"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Bonding, Oliver",
+      "canonical": "bonding oliver"
     },
     {
       "book": "goldbet",
@@ -1160,6 +1265,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Cox, Nathan",
+      "canonical": "cox nathan"
+    },
+    {
+      "book": "goldbet",
       "raw": "Cretu, C",
       "canonical": "cretu"
     },
@@ -1177,6 +1287,11 @@
       "book": "goldbet",
       "raw": "Czestochowa",
       "canonical": "czestochowa"
+    },
+    {
+      "book": "goldbet",
+      "raw": "DAYROUT",
+      "canonical": "dayrout"
     },
     {
       "book": "goldbet",
@@ -1410,6 +1525,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "El Daklyeh",
+      "canonical": "el daklyeh"
+    },
+    {
+      "book": "goldbet",
       "raw": "Ellis, Blake",
       "canonical": "ellis blake"
     },
@@ -1592,6 +1712,11 @@
       "book": "goldbet",
       "raw": "Fighting Eagles Nagoya",
       "canonical": "fighting eagles nagoya"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Figl, Maximilian",
+      "canonical": "figl maximilian"
     },
     {
       "book": "goldbet",
@@ -1815,6 +1940,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Green Buffaloes",
+      "canonical": "green buffaloes"
+    },
+    {
+      "book": "goldbet",
       "raw": "Grenier, Hugo",
       "canonical": "grenier hugo"
     },
@@ -1830,6 +1960,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Guangdong Southern Tigers",
+      "canonical": "guangdong southern tigers"
+    },
+    {
+      "book": "goldbet",
       "raw": "Guangdong Sports Lottery Yuezhan Women",
       "canonical": "guangdong sports lottery yuezhan women"
     },
@@ -1837,6 +1972,11 @@
       "book": "goldbet",
       "raw": "Guangzhou Loong Lions",
       "canonical": "guangzhou loong lions"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Gulf United U19",
+      "canonical": "gulf united u19"
     },
     {
       "book": "goldbet",
@@ -2215,6 +2355,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Kahrabaa Ismailia",
+      "canonical": "kahrabaa ismailia"
+    },
+    {
+      "book": "goldbet",
       "raw": "Kalieva, Elvina",
       "canonical": "kalieva elvina"
     },
@@ -2370,6 +2515,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Kucmova, Aneta",
+      "canonical": "kucmova aneta"
+    },
+    {
+      "book": "goldbet",
       "raw": "Kudermetova, Polina",
       "canonical": "kudermetova polina"
     },
@@ -2417,6 +2567,11 @@
       "book": "goldbet",
       "raw": "La Union Formosa",
       "canonical": "la union formosa"
+    },
+    {
+      "book": "goldbet",
+      "raw": "La Viena FC",
+      "canonical": "la viena"
     },
     {
       "book": "goldbet",
@@ -2480,6 +2635,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Lim, Jenny",
+      "canonical": "lim jenny"
+    },
+    {
+      "book": "goldbet",
       "raw": "Lin, Yu Jun",
       "canonical": "lin yu jun"
     },
@@ -2487,6 +2647,11 @@
       "book": "goldbet",
       "raw": "Linette, Magda",
       "canonical": "linette magda"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Lion City Sailors FC",
+      "canonical": "lion city sailors"
     },
     {
       "book": "goldbet",
@@ -2530,6 +2695,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Lugazi Municipal FC",
+      "canonical": "lugazi municipal"
+    },
+    {
+      "book": "goldbet",
       "raw": "Luis Ángel Firpo",
       "canonical": "luis angel firpo"
     },
@@ -2537,6 +2707,11 @@
       "book": "goldbet",
       "raw": "MA, Yexin",
       "canonical": "ma yexin"
+    },
+    {
+      "book": "goldbet",
+      "raw": "MAROONS FC",
+      "canonical": "maroons"
     },
     {
       "book": "goldbet",
@@ -2587,6 +2762,11 @@
       "book": "goldbet",
       "raw": "Manzanera Pertusa, A",
       "canonical": "manzanera pertusa"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Mara Sugar FC",
+      "canonical": "mara sugar"
     },
     {
       "book": "goldbet",
@@ -2855,6 +3035,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Mumbai City FC",
+      "canonical": "mumbai city"
+    },
+    {
+      "book": "goldbet",
       "raw": "Municipal",
       "canonical": "municipal"
     },
@@ -2867,6 +3052,11 @@
       "book": "goldbet",
       "raw": "Mushika, Mio",
       "canonical": "mushika mio"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Mutondo Stars",
+      "canonical": "mutondo stars"
     },
     {
       "book": "goldbet",
@@ -3037,6 +3227,11 @@
       "book": "goldbet",
       "raw": "Nove Sady",
       "canonical": "nove sady"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Ntugasaze FC",
+      "canonical": "ntugasaze"
     },
     {
       "book": "goldbet",
@@ -3335,6 +3530,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Pharco FC",
+      "canonical": "pharco"
+    },
+    {
+      "book": "goldbet",
       "raw": "Philadelphia 76ers",
       "canonical": "philadelphia 76ers"
     },
@@ -3457,6 +3657,11 @@
       "book": "goldbet",
       "raw": "Poullain, Lucas",
       "canonical": "poullain lucas"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Preah Khan Reach Svay Rieng",
+      "canonical": "preah khan reach svay rieng"
     },
     {
       "book": "goldbet",
@@ -3850,6 +4055,21 @@
     },
     {
       "book": "goldbet",
+      "raw": "Shabab Al Ahli Dubai U19",
+      "canonical": "shabab al ahli dubai u19"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Shabana FC",
+      "canonical": "shabana"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Shan United",
+      "canonical": "shan united"
+    },
+    {
+      "book": "goldbet",
       "raw": "Shanghai Port",
       "canonical": "shanghai port"
     },
@@ -3952,6 +4172,11 @@
       "book": "goldbet",
       "raw": "Slavoj Boleraz",
       "canonical": "slavoj boleraz"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Sohar",
+      "canonical": "sohar"
     },
     {
       "book": "goldbet",
@@ -4125,6 +4350,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Tanta FC",
+      "canonical": "tanta"
+    },
+    {
+      "book": "goldbet",
       "raw": "Tararudee, Lanlana",
       "canonical": "tararudee lanlana"
     },
@@ -4267,6 +4497,11 @@
       "book": "goldbet",
       "raw": "Tsujioka, S",
       "canonical": "tsujioka"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Tusker Football Club",
+      "canonical": "tusker football"
     },
     {
       "book": "goldbet",
@@ -4457,6 +4692,11 @@
       "book": "goldbet",
       "raw": "Wehnelt, K",
       "canonical": "wehnelt"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Weis, Alexander",
+      "canonical": "weis alexander"
     },
     {
       "book": "goldbet",
@@ -4665,6 +4905,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "3K FC",
+      "canonical": "3k"
+    },
+    {
+      "book": "pinnacle",
       "raw": "ADMU Blue Eagles",
       "canonical": "ateneo blue eagles"
     },
@@ -4677,6 +4922,11 @@
       "book": "pinnacle",
       "raw": "AEL Limassol",
       "canonical": "ael limassol"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "APS Bomet",
+      "canonical": "aps bomet"
     },
     {
       "book": "pinnacle",
@@ -4720,8 +4970,18 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Ajman",
+      "canonical": "ajman u19"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Akron",
       "canonical": "akron zips"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Al Fath",
+      "canonical": "al fath u19"
     },
     {
       "book": "pinnacle",
@@ -4730,8 +4990,23 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Al Hamriyah",
+      "canonical": "al hamriyah u19"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Al Hussein",
       "canonical": "al hussein u20"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Al Ittihad Kalba",
+      "canonical": "al ittihad kalba u19"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Al Jazira",
+      "canonical": "al jazira u19"
     },
     {
       "book": "pinnacle",
@@ -4750,6 +5025,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Al Wasl",
+      "canonical": "al wasl u19"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Al Zawraa",
       "canonical": "al zawraa"
     },
@@ -4757,6 +5037,11 @@
       "book": "pinnacle",
       "raw": "Al-Jazeera Amman",
       "canonical": "al jazeera amman u20"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Al-Nahda",
+      "canonical": "al nahda"
     },
     {
       "book": "pinnacle",
@@ -4865,6 +5150,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Alexander Weis",
+      "canonical": "weis alexander"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Alexandre Aubriot",
       "canonical": "aubriot"
     },
@@ -4962,6 +5252,11 @@
       "book": "pinnacle",
       "raw": "Andres Andrade",
       "canonical": "andrade andres"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Aneta Kucmova",
+      "canonical": "kucmova aneta"
     },
     {
       "book": "pinnacle",
@@ -5120,6 +5415,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Bandari",
+      "canonical": "bandari"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Bangalore City FC",
       "canonical": "bangalore city"
     },
@@ -5132,6 +5432,11 @@
       "book": "pinnacle",
       "raw": "Bangkok FC",
       "canonical": "bangkok"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Bani Yas",
+      "canonical": "bani yas u19"
     },
     {
       "book": "pinnacle",
@@ -5710,6 +6015,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Dayrout",
+      "canonical": "dayrout"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Deborah Chiesa",
       "canonical": "chiesa deborah"
     },
@@ -5862,6 +6172,11 @@
       "book": "pinnacle",
       "raw": "Ekaterina Yashina",
       "canonical": "yashina ekaterina"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "El Daklyeh",
+      "canonical": "el daklyeh"
     },
     {
       "book": "pinnacle",
@@ -6270,8 +6585,18 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Green Buffaloes",
+      "canonical": "green buffaloes"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Greet Minnen",
       "canonical": "minnen greet"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Guangdong Southern Tigers",
+      "canonical": "guangdong southern tigers"
     },
     {
       "book": "pinnacle",
@@ -6287,6 +6612,11 @@
       "book": "pinnacle",
       "raw": "Guido Ivan Justo",
       "canonical": "justo guido ivan"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Gulf United",
+      "canonical": "gulf united u19"
     },
     {
       "book": "pinnacle",
@@ -6635,6 +6965,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Jenny Lim",
+      "canonical": "lim jenny"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Jenson Brooksby",
       "canonical": "brooksby jenson"
     },
@@ -6707,6 +7042,11 @@
       "book": "pinnacle",
       "raw": "Jo-Yee Chan",
       "canonical": "chan"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Joaquin Bianchi",
+      "canonical": "bianchi joaquin"
     },
     {
       "book": "pinnacle",
@@ -6787,6 +7127,11 @@
       "book": "pinnacle",
       "raw": "Kagawa Five Arrows",
       "canonical": "kagawa five arrows"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Kahraba Ismailia",
+      "canonical": "kahrabaa ismailia"
     },
     {
       "book": "pinnacle",
@@ -6960,6 +7305,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "La Viena",
+      "canonical": "la viena"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Lachlan Vickery",
       "canonical": "vickery"
     },
@@ -7065,6 +7415,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Lion City Sailors",
+      "canonical": "lion city sailors"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Lisa Pigato",
       "canonical": "pigato"
     },
@@ -7142,6 +7497,11 @@
       "book": "pinnacle",
       "raw": "Lucie Nguyen Tan",
       "canonical": "nguyen tan lucie"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Lugazi",
+      "canonical": "lugazi municipal"
     },
     {
       "book": "pinnacle",
@@ -7235,6 +7595,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Mara Sugar",
+      "canonical": "mara sugar"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Marathon",
       "canonical": "cd marathon"
     },
@@ -7292,6 +7657,11 @@
       "book": "pinnacle",
       "raw": "Maritimo",
       "canonical": "cs maritimo u23"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Maroons",
+      "canonical": "maroons"
     },
     {
       "book": "pinnacle",
@@ -7382,6 +7752,11 @@
       "book": "pinnacle",
       "raw": "Mattia Bellucci",
       "canonical": "bellucci mattia"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Maximillian Figl",
+      "canonical": "figl maximilian"
     },
     {
       "book": "pinnacle",
@@ -7570,6 +7945,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Mohun Bagan",
+      "canonical": "atk mohun bagan"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Moise Kouame",
       "canonical": "kouame moise"
     },
@@ -7605,6 +7985,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Mumbai City",
+      "canonical": "mumbai city"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Municipal Perez Zeledon",
       "canonical": "perez zeledon"
     },
@@ -7612,6 +7997,11 @@
       "book": "pinnacle",
       "raw": "Murkel Dellien",
       "canonical": "dellien velasco murkel alejandro"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Mutondo Stars FC",
+      "canonical": "mutondo stars"
     },
     {
       "book": "pinnacle",
@@ -7710,6 +8100,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Nathan Cox",
+      "canonical": "cox nathan"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Natsuho Arakawa",
       "canonical": "arakawa"
     },
@@ -7795,6 +8190,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Ntugasaze",
+      "canonical": "ntugasaze"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Nueva Chicago",
       "canonical": "ca nueva chicago reserves"
     },
@@ -7847,6 +8247,11 @@
       "book": "pinnacle",
       "raw": "Olimpia Queens",
       "canonical": "olimpia queens"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Oliver Bonding",
+      "canonical": "bonding oliver"
     },
     {
       "book": "pinnacle",
@@ -8037,6 +8442,11 @@
       "book": "pinnacle",
       "raw": "Petros Tsitsipas",
       "canonical": "tsitsipas"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Pharco FC",
+      "canonical": "pharco"
     },
     {
       "book": "pinnacle",
@@ -8465,6 +8875,21 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Shabab Al Ahli",
+      "canonical": "shabab al ahli dubai u19"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Shabana",
+      "canonical": "shabana"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Shan United",
+      "canonical": "shan united"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Shanghai Port",
       "canonical": "shanghai port"
     },
@@ -8487,6 +8912,11 @@
       "book": "pinnacle",
       "raw": "Shanxi Xihua",
       "canonical": "shanxi xihua women"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Sharjah",
+      "canonical": "al sharjah u19"
     },
     {
       "book": "pinnacle",
@@ -8547,6 +8977,11 @@
       "book": "pinnacle",
       "raw": "Sofia Kenin",
       "canonical": "kenin sofia"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Sohar Club",
+      "canonical": "sohar"
     },
     {
       "book": "pinnacle",
@@ -8635,6 +9070,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Svay Rieng",
+      "canonical": "preah khan reach svay rieng"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Svyatoslav Gulin",
       "canonical": "gulin"
     },
@@ -8662,6 +9102,11 @@
       "book": "pinnacle",
       "raw": "Talia Gibson",
       "canonical": "gibson"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Tanta",
+      "canonical": "tanta"
     },
     {
       "book": "pinnacle",
@@ -8787,6 +9232,11 @@
       "book": "pinnacle",
       "raw": "Tryhoop Okayama",
       "canonical": "tryhoop okayama"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Tusker",
+      "canonical": "tusker football"
     },
     {
       "book": "pinnacle",
@@ -9170,7 +9620,64 @@
     }
   ],
   "leagues": [],
-  "rejects": [],
+  "rejects": [
+    {
+      "left_book": "goldbet",
+      "left_name": "Adhyaksa",
+      "right_book": "pinnacle",
+      "right_name": "Isenmulang Kalteng",
+      "at": 1797513490.957906
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Dewa United",
+      "right_book": "pinnacle",
+      "right_name": "Dewa United",
+      "at": 1797513490.957906
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "El Daklyeh",
+      "right_book": "pinnacle",
+      "right_name": "Maleyet Kafr El Zayiat",
+      "at": 1797513495.812735
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "El Daklyeh",
+      "right_book": "pinnacle",
+      "right_name": "NA Hussein Dey",
+      "at": 1797513493.4562244
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Hai Phong",
+      "right_book": "pinnacle",
+      "right_name": "Hai Phong",
+      "at": 1797513492.2965133
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "Hanoi",
+      "right_book": "pinnacle",
+      "right_name": "Cong An Ha Noi",
+      "at": 1797513492.2965133
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "La Viena FC",
+      "right_book": "pinnacle",
+      "right_name": "El-Entag El-Harby",
+      "at": 1797513495.812735
+    },
+    {
+      "left_book": "goldbet",
+      "left_name": "La Viena FC",
+      "right_book": "pinnacle",
+      "right_name": "JS El Biar",
+      "at": 1797513493.4562244
+    }
+  ],
   "pending": [
     {
       "sport": "Basketball",

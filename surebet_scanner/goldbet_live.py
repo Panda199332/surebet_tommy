@@ -48,27 +48,13 @@ from .goldbet import parse_goldbet
 from .models import LINE_QUANT, ODDS_QUANT, SPORTS, line_token, parse_decimal
 
 logger = logging.getLogger("surebet")
-RAW_LOG_PATH = Path("logs") / "goldbet.log"
-TIMING_LOG_PATH = Path("logs") / "goldbet-timing.log"
-OLD_LOGS_ENABLED = True
-
-
-def disable_old_logs() -> None:
-    global OLD_LOGS_ENABLED
-    OLD_LOGS_ENABLED = False
-_raw_lock = threading.Lock()
-_raw_logger: logging.Logger | None = None
-_raw_queue: queue.Queue = queue.Queue(maxsize=8)
-_raw_thread: threading.Thread | None = None
-_raw_thread_lock = threading.Lock()
-_timing_lock = threading.Lock()
-_timing_logger: logging.Logger | None = None
+GOLDBET_OVERVIEW_PATH = Path("logs") / "goldbet-overview.txt"
 
 HOME_URL = "https://www.goldbet.it/"
 LIVE_URL = "https://www.goldbet.it/scommesse/live"
-OVERVIEW_IDS = (1, 2)
+OVERVIEW_IDS = (1, 2, 5)
 BASKETBALL_OVERVIEW_IDS = (2,)
-OTHER_OVERVIEW_IDS = (1,)
+OTHER_OVERVIEW_IDS = (1, 5)
 BASKETBALL_OVERVIEW_PAUSE = 10.0
 OVERVIEW_PAUSE = 10.0
 INTERVAL_MAX = 60.0
@@ -449,60 +435,22 @@ def run_session(
         while not source.stopped() and not done.is_set() and not source.session_needs_recover():
             started = time.monotonic()
             jobs = 0
-            detail_ok = True
             try:
                 jobs = source.refresh_details(session, detail_sports)
             except GoldbetBlocked:
-                detail_ok = False
                 # A block is answered with a long pause and the smallest batch, so the
                 # page is not hammered while it is refusing.
                 source.block_detail(key=pace_key)
                 source.reopen_live(session)
             except GoldbetSessionDead:
-                detail_ok = False
                 done.set()
-                spent = time.monotonic() - started
-                pause = source.detail_pause(spent, jobs, key=pace_key)
-                state = source.detail_state(key=pace_key)
-                timing = {
-                    "loop": "detail",
-                    "mode": getattr(source, "fetch_mode", ""),
-                    "sports": sorted(detail_sports) if detail_sports else [],
-                    "detail_s": round(spent, 3),
-                    "detail_jobs": jobs,
-                    "detail_ok": detail_ok,
-                    "detail_pause_s": round(pause, 3),
-                    "detail_batch": state["batch"],
-                    "detail_pending": state["pending"],
-                    "detail_blocked": state["blocked"],
-                }
-                timing.update(source.take_detail_diag())
-                log_timing(timing)
                 return
             except Exception:
-                detail_ok = False
                 logger.warning("goldbet detail loop failed")
             spent = time.monotonic() - started
             pause = source.detail_pause(spent, jobs, key=pace_key)
-            state = source.detail_state(key=pace_key)
             if source.stopped() or done.is_set() or source.session_needs_recover():
                 return
-            timing = {
-                "loop": "detail",
-                "mode": getattr(source, "fetch_mode", ""),
-                "sports": sorted(detail_sports) if detail_sports else [],
-                "detail_s": round(spent, 3),
-                "detail_jobs": jobs,
-                "detail_ok": detail_ok,
-                "detail_pause_s": round(pause, 3),
-                "detail_batch": state["batch"],
-                "detail_pending": state["pending"],
-                "detail_blocked": state["blocked"],
-            }
-            timing.update(source.take_detail_diag())
-            if timing.get("error"):
-                timing["detail_ok"] = False
-            log_timing(timing)
             if done.wait(pause):
                 return
 
@@ -523,19 +471,6 @@ def run_session(
             overview_s = time.monotonic() - started
             pause = pause_after(overview_s, interval)
             nxt = next_interval(interval, loop_floor, overview_ok)
-            timing = {
-                "loop": "overview",
-                "mode": getattr(source, "fetch_mode", ""),
-                "sports": list(sport_ids),
-                "overview_s": round(overview_s, 3),
-                "elapsed_s": round(overview_s, 3),
-                "sleep_s": round(pause, 3),
-                "interval_s": round(interval, 3),
-                "next_s": round(nxt, 3),
-                "overview_ok": overview_ok,
-            }
-            timing.update(source.take_overview_diag())
-            log_timing(timing)
             logger.info(
                 "goldbet interval overview=%.3f sleep=%.3f next=%.3f ok=%s sports=%s",
                 overview_s,
@@ -1348,160 +1283,13 @@ def next_interval(current: float, floor: float, overview_ok: bool) -> float:
     return max(floor, (current + floor) / 2)
 
 
-def log_timing(row: dict) -> None:
-    """Keeps only one cycle's measurements. The odds body is not included."""
-    if not OLD_LOGS_ENABLED:
-        return
-    record = {"ts": datetime.now(timezone.utc).isoformat(), **row}
-    _timing_file_logger().info(json.dumps(record, ensure_ascii=False))
-
-
-def _timing_file_logger() -> logging.Logger:
-    global _timing_logger
-    with _timing_lock:
-        if _timing_logger is not None:
-            return _timing_logger
-        TIMING_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        raw = logging.getLogger("surebet.goldbet.timing")
-        raw.setLevel(logging.INFO)
-        raw.propagate = False
-        handler = logging.FileHandler(TIMING_LOG_PATH, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        raw.addHandler(handler)
-        _timing_logger = raw
-        return raw
-
-
-def _reset_timing_logger() -> None:
-    global _timing_logger
-    with _timing_lock:
-        if _timing_logger is None:
-            return
-        for handler in list(_timing_logger.handlers):
-            handler.close()
-            _timing_logger.removeHandler(handler)
-        _timing_logger = None
-
-
-def _compact_raw_body(kind: str, body: object) -> object:
-    """Keeps goldbet.log small: success payloads store counts, not the full leo/detail JSON.
-
-    Miss rows (leo-miss / detail-miss) and other kinds stay as given. A full dump of
-    every overview made the log grow past a gigabyte in one evening.
-    """
-    if kind not in {"leo", "detail"} or not isinstance(body, dict):
-        return body
-    if body.get("error"):
-        return body
-    if kind == "leo":
-        leo = body.get("leo")
-        return {"ok": True, "leo_events": len(leo) if isinstance(leo, list) else 0}
-    keys = sorted(str(key) for key in body.keys())
-    return {"ok": True, "keys": keys[:16], "key_count": len(keys)}
-
-
-def log_raw(kind: str, body: object, *, url: str = "", status: int | None = None) -> None:
-    """Passes the received Goldbet body to another thread. Proxy and cookies are not included."""
-    if not OLD_LOGS_ENABLED:
-        return
-    record = {
-        "ts": datetime.now(timezone.utc).isoformat(),
-        "kind": kind,
-        "url": url,
-        "status": status,
-        "body": _compact_raw_body(kind, body),
-    }
-    _ensure_raw_thread()
-    try:
-        _raw_queue.put_nowait(record)
-    except queue.Full:
-        return
-
-
-_overview_log_lock = threading.Lock()
-
-
-def _overview_log_path() -> Path:
-    return RAW_LOG_PATH.with_name("goldbet-overview.txt")
-
-
-def _overview_text(value: object) -> str:
-    return str(value or "").replace("|", "/").replace("\r", " ").replace("\n", " ").strip()
-
-
 def log_overview_events(events, when: datetime) -> None:
     """Writes only newly added overview events as time | sport | home vs away."""
     rows = [
         (when, event.sport, event.home, event.away)
         for event in events
     ]
-    append_event_log(_overview_log_path(), rows)
-
-
-_detail_log_lock = threading.Lock()
-
-
-def _detail_log_path() -> Path:
-    return RAW_LOG_PATH.with_name("goldbet-detail.txt")
-
-
-def _detail_quote_lines(payload: dict, quotes, labels) -> tuple[int, list[str]]:
-    raw = payload.get("mktWbD")
-    raw_nodes = _market_nodes(raw)
-    raw_groups: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
-    for market in raw_nodes:
-        name = str(market.get("mn") or "").strip() or "(empty)"
-        for line, selections, group_key in _selection_groups(market):
-            period = _period_from_labels(selections, group_key) or "-"
-            for row in selections:
-                side = str(row.get("sn") or "").strip()
-                odds = _odds_text(row.get("ov"))
-                if not side or odds is None:
-                    continue
-                line_text = line_token(line) if line is not None else "-"
-                raw_groups.setdefault((name, period), []).append((line_text, side, odds))
-    lines = [f"RAW_COUNT | markets={len(raw_nodes)}"]
-    for (name, period), rows in sorted(raw_groups.items()):
-        parts = [f"{line} {side}({odds})" for line, side, odds in rows]
-        lines.append(f"RAW | {_overview_text(name)}({period}) | " + " | ".join(parts))
-
-    parsed: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
-    for quote in quotes:
-        raw_name = quote.goldbet.mark_name if quote.goldbet is not None else ""
-        name = raw_name or quote.market
-        line_text = line_token(quote.line) if quote.line is not None else "-"
-        parsed.setdefault((name, quote.period), []).append(
-            (line_text, quote.side, format(quote.odds, "f"))
-        )
-    lines.append(f"PARSED_COUNT | markets={len(parsed)}")
-    for (name, period), rows in sorted(parsed.items()):
-        parts = [f"{line} {side}({odds})" for line, side, odds in rows]
-        lines.append(f"PARSED | {_overview_text(name)}({period}) | " + " | ".join(parts))
-    for label in labels:
-        lines.append(f"REFUSED | {_overview_text(label)}")
-    return len(raw_nodes), lines
-
-
-def log_detail_batch(call_no: int, requested_at: datetime, entries, deadline: float) -> None:
-    rows = [f"=== [{call_no}] {requested_at.strftime('%H:%M:%S')} ==="]
-    for index, item in enumerate(entries, start=1):
-        elapsed, sport, home, away, markets, raw_count, detail_lines = item
-        if markets is None:
-            shown = "ERROR"
-        else:
-            shown = f"parsed={markets} raw={raw_count if raw_count is not None else '-'}"
-        rows.append(
-            f"{index}. +{elapsed:.3f}s | {_overview_text(sport)} | "
-            f"{_overview_text(home)} vs {_overview_text(away)} | {shown}"
-        )
-        for line in detail_lines:
-            rows.append(f"   {line}")
-    rows.append(f"=== 마감 +{deadline:.3f}s ===")
-    path = _detail_log_path()
-    with _detail_log_lock:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write("\n".join(rows) + "\n\n")
+    append_event_log(GOLDBET_OVERVIEW_PATH, rows)
 
 
 def _exception_label(exc: BaseException) -> str:
@@ -1510,99 +1298,6 @@ def _exception_label(exc: BaseException) -> str:
     if not text:
         return name
     return f"{name}: {text[:120]}"
-
-
-def log_fetch_miss(
-    kind: str,
-    *,
-    url: str = "",
-    status: int | None = None,
-    error: str | None = None,
-    blocked: bool = False,
-    **extra,
-) -> None:
-    """Writes a compact goldbet.log row when overview/detail did not yield a usable body.
-
-    Success still goes through log_raw with the full payload. Misses used to leave no
-    status at all, so a TLS hang or non-200 could not be told from a quiet book.
-    """
-    body = {"error": error or "request_failed", **extra}
-    if blocked:
-        body["blocked"] = True
-    log_raw(kind, body, url=url, status=status)
-
-
-def flush_raw_log(timeout: float = 5) -> bool:
-    """Drains the queue before tests read the file."""
-    with _raw_thread_lock:
-        thread = _raw_thread
-    if thread is None or not thread.is_alive():
-        return True
-    done = threading.Event()
-    _raw_queue.put(("flush", done))
-    return done.wait(timeout)
-
-
-def _ensure_raw_thread() -> None:
-    global _raw_thread
-    with _raw_thread_lock:
-        if _raw_thread is not None and _raw_thread.is_alive():
-            return
-        _raw_thread = threading.Thread(target=_raw_worker, name="goldbet-raw-log", daemon=True)
-        _raw_thread.start()
-
-
-def _raw_worker() -> None:
-    while True:
-        item = _raw_queue.get()
-        if item is None:
-            return
-        if isinstance(item, tuple) and item and item[0] == "flush":
-            item[1].set()
-            continue
-        try:
-            line = json.dumps(item, ensure_ascii=False, default=str)
-            _raw_file_logger().info(line)
-        except Exception:
-            logger.warning("goldbet raw log failed")
-
-
-def _raw_file_logger() -> logging.Logger:
-    global _raw_logger
-    with _raw_lock:
-        if _raw_logger is not None:
-            return _raw_logger
-        RAW_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        raw = logging.getLogger("surebet.goldbet.raw")
-        raw.setLevel(logging.INFO)
-        raw.propagate = False
-        handler = logging.FileHandler(RAW_LOG_PATH, encoding="utf-8")
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        raw.addHandler(handler)
-        _raw_logger = raw
-        return raw
-
-
-def _reset_raw_logger() -> None:
-    global _raw_logger, _raw_thread
-    with _raw_thread_lock:
-        thread = _raw_thread
-        _raw_thread = None
-    if thread is not None and thread.is_alive():
-        _raw_queue.put(None)
-        thread.join(timeout=5)
-    while True:
-        try:
-            _raw_queue.get_nowait()
-        except queue.Empty:
-            break
-    with _raw_lock:
-        if _raw_logger is None:
-            return
-        for handler in list(_raw_logger.handlers):
-            handler.close()
-            _raw_logger.removeHandler(handler)
-        _raw_logger = None
 
 
 def _free_port() -> int:
@@ -1873,7 +1568,7 @@ class CdpSession:
         # True once the direct client is refused, so the page is used for the rest
         # of the session instead of asking again on every call.
         self._http_down = False
-        # Last tls_skip reason already written to goldbet.log (avoid per-cycle spam).
+        # Last tls_skip reason already warned about (avoid per-cycle spam).
         self._tls_skip_logged: str | None = None
         self._page_lock = threading.Lock()
 
@@ -2034,13 +1729,7 @@ class CdpSession:
             expression = f"({FETCH_OVERVIEWS})({json.dumps(list(sport_ids))})"
             try:
                 value = self._evaluate(expression, await_promise=True)
-            except Exception as error:
-                log_fetch_miss(
-                    "leo-miss",
-                    error=_exception_label(error),
-                    via="page",
-                    sport_ids=list(sport_ids),
-                )
+            except Exception:
                 raise
             rows = value if isinstance(value, list) else []
         for row in rows:
@@ -2075,13 +1764,7 @@ class CdpSession:
             expression = f"({FETCH_DETAILS})({json.dumps(jobs)})"
             try:
                 value = self._evaluate(expression, await_promise=True)
-            except Exception as error:
-                log_fetch_miss(
-                    "detail-miss",
-                    error=_exception_label(error),
-                    via="page",
-                    jobs=len(jobs),
-                )
+            except Exception:
                 raise
             rows = value if isinstance(value, list) else []
         for row in rows:
@@ -2104,7 +1787,6 @@ class CdpSession:
         if self._tls_skip_logged == reason:
             return
         self._tls_skip_logged = reason
-        log_fetch_miss("leo-miss", error=f"tls_skip:{reason}", via="tls", **extra)
         logger.warning("goldbet tls skipped (%s), reading via the browser", reason)
 
     def _direct_down(self) -> bool:
@@ -2118,8 +1800,6 @@ class CdpSession:
     def _mark_direct_down(self, reason: object) -> None:
         self._http_down = True
         self._tls_skip_logged = None
-        label = _exception_label(reason) if isinstance(reason, BaseException) else str(reason)
-        log_fetch_miss("leo-miss", error=f"tls_down:{label}", via="tls")
         logger.warning("goldbet tls request failed (%s), reading again via the browser", reason)
 
     def _copy_auth(self) -> tuple[list[tuple[str, str]], str]:
@@ -2234,14 +1914,6 @@ class CdpSession:
             return
         payload = leo_payload(body)
         if payload is not None:
-            response = params.get("response") or {}
-            status = response.get("status")
-            log_raw(
-                "leo",
-                payload,
-                url=str(response.get("url") or ""),
-                status=status if isinstance(status, int) else None,
-            )
             self._on_leo(payload)
 
 
@@ -2254,23 +1926,6 @@ def _overview_url(sport_id: str) -> str:
         "https://www.goldbet.it/api/sport/live/getOverviewLive"
         f"?idDiscipline={sport_id}&idTab=0&isFromUser=false"
     )
-
-
-def _detail_url(sid: object, eid: object) -> str:
-    return "https://www.goldbet.it/api/sport/live/getDetailsEventLive/" + str(sid) + "/" + str(eid)
-
-
-def _row_status(row: dict) -> int | None:
-    status = row.get("status")
-    if isinstance(status, bool):
-        return None
-    if isinstance(status, int):
-        return status
-    if isinstance(status, float) and status.is_integer():
-        return int(status)
-    if isinstance(status, str) and status.isdigit():
-        return int(status)
-    return None
 
 
 def _has_spread(items: list[dict]) -> bool:
@@ -2466,7 +2121,6 @@ class GoldbetLiveSource:
         self._detail_inflight: set[str] = set()
         self._detail_slots = threading.Semaphore(DETAIL_BATCH)
         self._detail_registry_active = False
-        self._detail_call_no = 0
         self._detail_batch_by: dict[str, int] = {}
         self._detail_blocked_until_by: dict[str, datetime | None] = {}
         self._detail_pending_by: dict[str, int] = {}
@@ -2486,8 +2140,6 @@ class GoldbetLiveSource:
         self._seen_generation = -1
         self._fail_gen = 0
         self._applied_fail = 0
-        self._overview_diag: dict = {}
-        self._detail_diag: dict = {}
         self._board: QuoteBoard | None = None
         self._quotes: dict[str, list] = {}
         self._quote_at: dict[str, datetime] = {}
@@ -2866,26 +2518,6 @@ class GoldbetLiveSource:
         self._track_overview_events(sport, sport_events, when)
         return True
 
-    def take_overview_diag(self) -> dict:
-        with self._lock:
-            diag = self._overview_diag
-            self._overview_diag = {}
-        return dict(diag) if diag else {}
-
-    def take_detail_diag(self) -> dict:
-        with self._lock:
-            diag = self._detail_diag
-            self._detail_diag = {}
-        return dict(diag) if diag else {}
-
-    def _set_overview_diag(self, **fields) -> None:
-        with self._lock:
-            self._overview_diag = fields
-
-    def _set_detail_diag(self, **fields) -> None:
-        with self._lock:
-            self._detail_diag = fields
-
     def _take_overview_row(self, row: dict) -> bool:
         if not isinstance(row, dict) or not row.get("ok"):
             return False
@@ -2895,33 +2527,13 @@ class GoldbetLiveSource:
         seq = row.get("seq")
         if seq is None:
             seq = self._issue_overview(sport)
-        url = _overview_url(str(row.get("id") or ""))
         body_text = row.get("body") or ""
-        status = _row_status(row)
         try:
             payload = json.loads(body_text)
         except json.JSONDecodeError:
-            log_fetch_miss(
-                "leo-miss",
-                url=url,
-                status=status,
-                error="invalid_json",
-                id=str(row.get("id") or ""),
-                via=row.get("via"),
-                body_head=body_text[:200],
-            )
             return False
-        log_raw("leo", payload, url=url, status=status if status is not None else 200)
         leo = payload.get("leo") if isinstance(payload, dict) else None
         if not isinstance(leo, list):
-            log_fetch_miss(
-                "leo-miss",
-                url=url,
-                status=status,
-                error="leo_missing",
-                id=str(row.get("id") or ""),
-                via=row.get("via"),
-            )
             return False
         return self._commit_overview(sport, int(seq), leo)
 
@@ -2930,45 +2542,15 @@ class GoldbetLiveSource:
         if not ids:
             return False
         seen = {"rows": 0, "blocked": 0, "ok": 0}
-        diag_rows: list[dict] = []
 
         def on_row(row: dict) -> None:
             if not isinstance(row, dict):
                 return
             seen["rows"] += 1
-            status = _row_status(row)
-            entry = {
-                "id": str(row.get("id") or ""),
-                "ok": bool(row.get("ok")),
-                "status": status,
-                "blocked": bool(row.get("blocked")),
-                "via": row.get("via"),
-            }
-            if row.get("error"):
-                entry["error"] = row.get("error")
-            diag_rows.append(entry)
-            url = _overview_url(str(row.get("id") or ""))
             if row.get("blocked"):
                 seen["blocked"] += 1
-                log_fetch_miss(
-                    "leo-miss",
-                    url=url,
-                    status=status,
-                    error=str(row.get("error") or "blocked"),
-                    blocked=True,
-                    id=entry["id"],
-                    via=row.get("via"),
-                )
                 return
             if not row.get("ok"):
-                log_fetch_miss(
-                    "leo-miss",
-                    url=url,
-                    status=status,
-                    error=str(row.get("error") or "request_failed"),
-                    id=entry["id"],
-                    via=row.get("via"),
-                )
                 return
             if self._take_overview_row(row):
                 seen["ok"] += 1
@@ -2979,7 +2561,6 @@ class GoldbetLiveSource:
             except TypeError:
                 results = session.fetch_overviews(ids)
                 if not isinstance(results, list):
-                    self._set_overview_diag(rows=diag_rows, error="bad_result")
                     self._remember_miss()
                     return False
                 for row in results:
@@ -2989,26 +2570,17 @@ class GoldbetLiveSource:
                             row["seq"] = self._issue_overview(sport)
                     on_row(row)
         except GoldbetBlocked:
-            self._set_overview_diag(rows=diag_rows, blocked=seen["blocked"], error="blocked")
             raise
         except GoldbetSessionDead:
             raise
         except Exception as exc:
             label = _exception_label(exc)
-            log_fetch_miss("leo-miss", error=label, via="overview", sport_ids=list(ids))
-            self._set_overview_diag(rows=diag_rows, error=label)
             logger.warning("goldbet overview request failed (%s)", label)
             self._remember_miss()
             if _session_dead_error(exc):
                 self.mark_session_dead(exc)
                 raise GoldbetSessionDead(label) from exc
             return False
-        self._set_overview_diag(
-            rows=diag_rows,
-            ok=seen["ok"],
-            blocked=seen["blocked"],
-            statuses=[row.get("status") for row in diag_rows],
-        )
         if seen["rows"] and seen["blocked"] == seen["rows"] and seen["ok"] == 0:
             raise GoldbetBlocked()
         if seen["ok"]:
@@ -3066,25 +2638,20 @@ class GoldbetLiveSource:
                 self._detail_issued[event.event_id] = issued
                 seqs[event.event_id] = issued
         jobs = [{"sid": event.sid, "eid": event.event_id} for event in batch]
-        diag_rows: list[dict] = []
         try:
             results = session.fetch_details(jobs)
         except GoldbetBlocked:
-            self._set_detail_diag(jobs=len(jobs), error="blocked")
             raise
         except GoldbetSessionDead:
             raise
         except Exception as exc:
             label = _exception_label(exc)
-            log_fetch_miss("detail-miss", error=label, via="detail", jobs=len(jobs))
-            self._set_detail_diag(jobs=len(jobs), error=label)
             logger.warning("goldbet odds request failed (%s)", label)
             if _session_dead_error(exc):
                 self.mark_session_dead(exc)
                 raise GoldbetSessionDead(label) from exc
             return 0
         if not isinstance(results, list):
-            self._set_detail_diag(jobs=len(jobs), error="bad_result")
             return 0
         by_id = {event.event_id: event for event in batch}
         ok_count = 0
@@ -3092,63 +2659,16 @@ class GoldbetLiveSource:
             if not isinstance(result, dict):
                 continue
             eid = str(result.get("eid") or "")
-            status = _row_status(result)
-            entry = {
-                "eid": eid,
-                "ok": bool(result.get("ok")),
-                "status": status,
-                "via": result.get("via"),
-            }
-            if result.get("error"):
-                entry["error"] = result.get("error")
-            diag_rows.append(entry)
             event = by_id.get(eid)
-            detail_url = _detail_url(event.sid if event is not None else "", eid)
-            if not result.get("ok"):
-                log_fetch_miss(
-                    "detail-miss",
-                    url=detail_url,
-                    status=status,
-                    error=str(result.get("error") or "request_failed"),
-                    eid=eid,
-                    via=result.get("via"),
-                )
-                continue
-            if event is None:
-                log_fetch_miss(
-                    "detail-miss",
-                    url=detail_url,
-                    status=status,
-                    error="unknown_event",
-                    eid=eid,
-                    via=result.get("via"),
-                )
+            if not result.get("ok") or event is None:
                 continue
             body_text = result.get("body") or ""
             try:
                 payload = json.loads(body_text)
             except json.JSONDecodeError:
-                log_fetch_miss(
-                    "detail-miss",
-                    url=detail_url,
-                    status=status,
-                    error="invalid_json",
-                    eid=eid,
-                    via=result.get("via"),
-                    body_head=body_text[:200],
-                )
                 continue
-            log_raw("detail", payload, url=detail_url, status=status if status is not None else 200)
             applied = apply_detail(event, payload)
             if applied is None:
-                log_fetch_miss(
-                    "detail-miss",
-                    url=detail_url,
-                    status=status,
-                    error="apply_failed",
-                    eid=eid,
-                    via=result.get("via"),
-                )
                 continue
             score, items, labels = applied
             for label in labels:
@@ -3180,12 +2700,6 @@ class GoldbetLiveSource:
                 sport, sport_items, self._now(), gen, {event.event_id}
             )
             ok_count += 1
-        self._set_detail_diag(
-            jobs=len(jobs),
-            ok=ok_count,
-            rows=diag_rows,
-            statuses=[row.get("status") for row in diag_rows],
-        )
         return len(jobs)
 
     def refresh_details(self, session, sports: set[str] | None = None) -> int:
@@ -3196,7 +2710,6 @@ class GoldbetLiveSource:
     def refresh_registered_details(self, session, sports: set[str] | None = None) -> int:
         cursor_key = "*" if sports is None else ",".join(sorted(sports))
         now = self._now()
-        started = time.monotonic()
         with self._lock:
             blocked = self._detail_blocked_until_by.get(cursor_key)
             if blocked is not None and now < blocked:
@@ -3227,13 +2740,8 @@ class GoldbetLiveSource:
                 issued = self._detail_issued.get(event.event_id, 0) + 1
                 self._detail_issued[event.event_id] = issued
                 seqs[event.event_id] = issued
-            self._detail_call_no += 1
-            call_no = self._detail_call_no
         jobs = [{"sid": event.sid, "eid": event.event_id} for event in selected]
-        by_eid = {event.event_id: event for event in selected}
-        elapsed_by_eid: dict[str, float] = {}
         result_by_eid: dict[str, dict] = {}
-        diag_rows: list[dict] = []
         pool = ThreadPoolExecutor(max_workers=min(DETAIL_BATCH, len(jobs)))
         futures = {
             pool.submit(self._fetch_one_detail, session, job): job["eid"]
@@ -3242,7 +2750,6 @@ class GoldbetLiveSource:
         try:
             for future in as_completed(futures):
                 event_id = futures[future]
-                elapsed_by_eid[event_id] = time.monotonic() - started
                 try:
                     result_by_eid[event_id] = future.result()
                 except GoldbetBlocked:
@@ -3263,7 +2770,6 @@ class GoldbetLiveSource:
         finally:
             pool.shutdown(wait=True)
         ok_count = 0
-        log_entries = []
         for event in selected:
             event_id = event.event_id
             result = result_by_eid.get(event_id) or {
@@ -3272,32 +2778,12 @@ class GoldbetLiveSource:
                 "error": "no_response",
                 "via": "detail",
             }
-            entry, markets, raw_count, detail_lines = self._apply_detail_row(
+            markets = self._apply_detail_row(
                 event, result, seqs.get(event_id, 0), before
             )
-            diag_rows.append(entry)
-            if entry.get("ok") and markets is not None:
+            if markets is not None:
                 ok_count += 1
-            log_entries.append(
-                (
-                    elapsed_by_eid.get(event_id, time.monotonic() - started),
-                    event.sport,
-                    event.home,
-                    event.away,
-                    markets,
-                    raw_count,
-                    detail_lines,
-                )
-            )
-        deadline = time.monotonic() - started
-        log_detail_batch(call_no, now, log_entries, deadline)
         self._release_detail_batch(selected, cursor_key)
-        self._set_detail_diag(
-            jobs=len(jobs),
-            ok=ok_count,
-            rows=diag_rows,
-            statuses=[row.get("status") for row in diag_rows],
-        )
         return len(jobs)
 
     def _release_detail_batch(self, selected: list[LiveEvent], cursor_key: str) -> None:
@@ -3318,14 +2804,11 @@ class GoldbetLiveSource:
         try:
             rows = session.fetch_details([job])
         except GoldbetBlocked:
-            self._set_detail_diag(jobs=1, error="blocked")
             raise
         except GoldbetSessionDead:
             raise
         except Exception as exc:
             label = _exception_label(exc)
-            log_fetch_miss("detail-miss", error=label, via="detail", jobs=1)
-            self._set_detail_diag(jobs=1, error=label)
             logger.warning("goldbet odds request failed (%s)", label)
             if _session_dead_error(exc):
                 self.mark_session_dead(exc)
@@ -3339,63 +2822,26 @@ class GoldbetLiveSource:
         return result
 
     def _apply_detail_row(self, event: LiveEvent, result: dict, seq: int, before: dict):
-        eid = str(result.get("eid") or event.event_id)
-        status = _row_status(result)
-        entry = {
-            "eid": eid,
-            "ok": bool(result.get("ok")),
-            "status": status,
-            "via": result.get("via"),
-        }
-        if result.get("error"):
-            entry["error"] = result.get("error")
-        detail_url = _detail_url(event.sid, eid)
         if not result.get("ok"):
-            log_fetch_miss(
-                "detail-miss",
-                url=detail_url,
-                status=status,
-                error=str(result.get("error") or "request_failed"),
-                eid=eid,
-                via=result.get("via"),
-            )
-            return entry, None, None, []
+            return None
         body_text = result.get("body") or ""
         try:
             payload = json.loads(body_text)
         except json.JSONDecodeError:
-            log_fetch_miss(
-                "detail-miss",
-                url=detail_url,
-                status=status,
-                error="invalid_json",
-                eid=eid,
-                via=result.get("via"),
-                body_head=body_text[:200],
-            )
-            return entry, None, None, []
-        log_raw("detail", payload, url=detail_url, status=status if status is not None else 200)
+            return None
         applied = apply_detail(event, payload)
         if applied is None:
-            log_fetch_miss(
-                "detail-miss",
-                url=detail_url,
-                status=status,
-                error="apply_failed",
-                eid=eid,
-                via=result.get("via"),
-            )
-            return entry, None, None, []
+            return None
         score, items, labels = applied
         for label in labels:
             log_drop(logger, label, "goldbet label dropped %s", label)
         with self._lock:
             if seq < self._detail_applied.get(event.event_id, 0):
-                return entry, None, None, []
+                return None
             self._detail_applied[event.event_id] = seq
             current = self._events.get(event.event_id)
             if current is None:
-                return entry, None, None, []
+                return None
             current.score = score or current.score
             current.list_items = _retarget_score(current.list_items, current.score)
             current.detail_items = items
@@ -3413,8 +2859,7 @@ class GoldbetLiveSource:
             sport, sport_items, self._now(), gen, {event.event_id}
         )
         quotes = parse_goldbet({"ok": True, "items": items}, self._now()).quotes
-        raw_count, detail_lines = _detail_quote_lines(payload, quotes, labels)
-        return entry, len({(quote.market, quote.period) for quote in quotes}), raw_count, detail_lines
+        return len({(quote.market, quote.period) for quote in quotes})
 
     def detail_pause(self, seconds: float, jobs: int, key: str = "*") -> float:
         with self._lock:

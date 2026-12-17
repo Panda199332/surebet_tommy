@@ -17,10 +17,10 @@ class OverviewLogTests(unittest.TestCase):
         payload = json.loads((ROOT / "samples" / "goldbet_leo.json").read_text(encoding="utf-8"))
         events = parse_leo(payload).events
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "goldbet.log"
-            with patch.object(goldbet_live, "RAW_LOG_PATH", path):
+            path = Path(folder) / "goldbet-overview.txt"
+            with patch.object(goldbet_live, "GOLDBET_OVERVIEW_PATH", path):
                 log_overview_events(events, NOW)
-                text = (Path(folder) / "goldbet-overview.txt").read_text(encoding="utf-8")
+                text = path.read_text(encoding="utf-8")
 
         lines = text.splitlines()
         self.assertEqual(lines, ["03:00:00 | Soccer | Juventus vs Milan"])
@@ -36,12 +36,12 @@ class OverviewLogTests(unittest.TestCase):
         third["enm"] = "Lazio - Napoli"
         source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
         with tempfile.TemporaryDirectory() as folder:
-            raw = Path(folder) / "goldbet.log"
-            with patch.object(goldbet_live, "RAW_LOG_PATH", raw):
+            path = Path(folder) / "goldbet-overview.txt"
+            with patch.object(goldbet_live, "GOLDBET_OVERVIEW_PATH", path):
                 source._commit_overview("Soccer", 1, [first, second])
                 source._commit_overview("Soccer", 2, [first, second])
                 source._commit_overview("Soccer", 3, [first, second, third])
-                lines = (Path(folder) / "goldbet-overview.txt").read_text(encoding="utf-8").splitlines()
+                lines = path.read_text(encoding="utf-8").splitlines()
 
         self.assertEqual(len(lines), 3)
         self.assertIn("03:00:00 | Soccer | Juventus vs Milan", lines)
@@ -56,31 +56,17 @@ class OverviewLogTests(unittest.TestCase):
         second["enm"] = "Inter - Roma"
         source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
         with tempfile.TemporaryDirectory() as folder:
-            raw = Path(folder) / "goldbet.log"
-            with patch.object(goldbet_live, "RAW_LOG_PATH", raw):
+            path = Path(folder) / "goldbet-overview.txt"
+            with patch.object(goldbet_live, "GOLDBET_OVERVIEW_PATH", path):
                 source._commit_overview("Soccer", 1, [first, second])
                 source._commit_overview("Soccer", 2, [second])
                 source._commit_overview("Soccer", 3, [second])
                 source._commit_overview("Soccer", 4, [second])
                 source._commit_overview("Soccer", 5, [first, second])
-                lines = (Path(folder) / "goldbet-overview.txt").read_text(encoding="utf-8").splitlines()
+                lines = path.read_text(encoding="utf-8").splitlines()
 
         self.assertEqual(lines.count("03:00:00 | Soccer | Juventus vs Milan"), 2)
         self.assertEqual(lines.count("03:00:00 | Soccer | Inter vs Roma"), 1)
-
-    def test_disabled_old_logs_write_no_files(self):
-        with tempfile.TemporaryDirectory() as folder:
-            raw = Path(folder) / "goldbet.log"
-            timing = Path(folder) / "goldbet-timing.log"
-            with (
-                patch.object(goldbet_live, "RAW_LOG_PATH", raw),
-                patch.object(goldbet_live, "TIMING_LOG_PATH", timing),
-                patch.object(goldbet_live, "OLD_LOGS_ENABLED", False),
-            ):
-                goldbet_live.log_raw("leo", {"leo": []})
-                goldbet_live.log_timing({"loop": "overview"})
-            self.assertFalse(raw.exists())
-            self.assertFalse(timing.exists())
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from .page_filter import TipGate
 from .pinnacle import PinnacleApi, PinnacleSource, is_placeholder_name
 from .price_edge import goldbet_beats_pinnacle
 from .sink import SurebetSink
+from .tip_history import TipHistoryTracker
 
 logger = logging.getLogger("surebet")
 _QUARTER_PERIODS = frozenset({"Q1", "Q2", "Q3", "Q4"})
@@ -49,13 +50,16 @@ class _TrackedEvent:
 
 
 class Scanner:
-    def __init__(self, settings, sources, matcher, engine, sink, clock=None, resolver=None):
+    def __init__(
+        self, settings, sources, matcher, engine, sink, clock=None, resolver=None, tip_history=None
+    ):
         self.settings = settings
         self.sources = sources
         self.matcher = matcher
         self.engine = engine
         self.sink = sink
         self.resolver = resolver
+        self.tip_history = tip_history or TipHistoryTracker()
         self.board = QuoteBoard()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._quarter_seen: dict[tuple, str] = {}
@@ -131,6 +135,10 @@ class Scanner:
         listed = allowed if specs else self._price_edge_matches(allowed, now)
         result = self.engine.update(listed, now, specs or None)
         result = annotate(result, listed, now, self.settings.max_leg_age)
+        try:
+            self.tip_history.observe(result.opened, result.closed, matches, now)
+        except Exception:
+            logger.exception("tip history failed")
         computed = clock()
         self._log_soccer_cause(quotes, matches, allowed, listed, result)
         self._log_quarter_moneyline(quotes, matches, result)
@@ -280,6 +288,7 @@ class Scanner:
                 break
 
     def _match_live_events(self, now) -> None:
+        self.matcher.candidates = []
         sports = sorted({key[0] for key in self._pinnacle_unmatched})
         for sport in sports:
             pin_items = [
@@ -586,7 +595,10 @@ class Scanner:
         if resolver is None:
             return
         learned = resolver.drain()
+        if learned:
+            self._live_match_dirty = True
         queued = resolver.submit(self.matcher.candidates)
+        self.matcher.candidates = []
         stats = self.engine.stats
         if stats.enabled and (learned or queued):
             stats.gauge("alias_learned", learned, float(learned), float(learned))

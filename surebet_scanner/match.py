@@ -28,6 +28,11 @@ logger = logging.getLogger("surebet")
 AUTO = 0.82
 REVIEW = 0.45
 LEAGUE_BONUS = 0.05
+HIGH_SIDE = 0.90
+ONE_SIDE_BONUS = 0.45
+MIN_OTHER_SIDE = 0.60
+FORCED_SCORE = 0.85
+PENDING_CAP = AUTO - 0.01
 
 _FLIP_SIDE = {"Home": "Away", "Away": "Home", "1X": "X2", "X2": "1X"}
 _FLIP_MARKET = {HOME_TOTAL: AWAY_TOTAL, AWAY_TOTAL: HOME_TOTAL}
@@ -491,6 +496,7 @@ class EventMatcher:
         """Choose the highest-scoring Goldbet event for one Pinnacle event."""
         comparisons: list[PairComparison] = []
         best: tuple[float, RawEvent, bool] | None = None
+        best_low: tuple[float, RawEvent, bool] | None = None
         for goldbet in goldbet_events:
             value, flipped, agree = explain_pair(
                 goldbet,
@@ -504,11 +510,20 @@ class EventMatcher:
                     pinnacle.sport, goldbet, pinnacle, value, flipped, agree, marker
                 )
             )
-            if marker or not agree or value < AUTO:
+            if marker or not agree:
+                continue
+            if value < AUTO:
+                if value > 0 and (best_low is None or value > best_low[0]):
+                    best_low = (value, goldbet, flipped)
                 continue
             if best is None or value > best[0]:
                 best = (value, goldbet, flipped)
         if best is None:
+            if best_low is not None:
+                value, goldbet, flipped = best_low
+                self.candidates.append(
+                    Candidate(pinnacle.sport, goldbet, pinnacle, value)
+                )
             return None, comparisons
         _value, goldbet, flipped = best
         cluster = {
@@ -697,5 +712,14 @@ def explain_pair(
     if agree and best >= REVIEW:
         if _league_score(left, right, aliases) >= 0.5:
             best = min(1.0, best + LEAGUE_BONUS)
+    high_side = max(home, away) >= HIGH_SIDE
+    other_side = min(home, away)
+    if high_side:
+        best = min(1.0, best + ONE_SIDE_BONUS)
+        if other_side < MIN_OTHER_SIDE:
+            best = min(best, PENDING_CAP)
+        elif agree:
+            best = FORCED_SCORE
+            agree = True
     return best, flipped, agree
 

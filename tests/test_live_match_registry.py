@@ -82,6 +82,51 @@ class LiveMatchRegistryTests(unittest.TestCase):
         self.assertEqual(scan._registered_matches, {})
         self.assertIn(("Soccer", "9"), scan._pinnacle_unmatched)
 
+    def test_live_match_queues_below_auto_candidate_for_resolver(self):
+        scan = make_scanner()
+        quotes = [
+            q(
+                sport="Basketball",
+                source_event_id="1",
+                home="Perth Lynx",
+                away="Dandenong Rangers",
+                score="20-24",
+            ),
+            q(
+                book="pinnacle",
+                sport="Basketball",
+                source_event_id="9",
+                home="Perth Lynx",
+                away="Southside Flyers",
+                score="20-24",
+            ),
+        ]
+        scan._sync_live_events(quotes, NOW, True)
+        scan._match_live_events(NOW)
+
+        self.assertEqual(scan._registered_matches, {})
+        self.assertEqual(len(scan.matcher.candidates), 1)
+        self.assertEqual(scan.matcher.candidates[0].sport, "Basketball")
+        self.assertGreater(scan.matcher.candidates[0].score, 0)
+
+    def test_alias_learning_marks_live_matching_dirty(self):
+        scan = make_scanner()
+
+        class Resolver:
+            def drain(self):
+                return 1
+
+            def submit(self, candidates):
+                return 0
+
+        scan.resolver = Resolver()
+        scan._live_match_dirty = False
+        scan.matcher.candidates = [object()]
+        scan._drain_aliases()
+
+        self.assertTrue(scan._live_match_dirty)
+        self.assertEqual(scan.matcher.candidates, [])
+
 
 if __name__ == "__main__":
     unittest.main()

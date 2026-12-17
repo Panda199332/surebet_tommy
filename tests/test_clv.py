@@ -113,6 +113,11 @@ class IntegerTipGateTests(unittest.TestCase):
         self.assertEqual(gate.reason(tip(line="3"), NOW), "integer_line_blocked")
         self.assertIsNone(gate.reason(tip(line="2.5"), NOW))
 
+    def test_tip_gate_allows_integer_middles(self):
+        gate = TipGate(block_integer=True)
+        self.assertIsNone(gate.reason(tip(line="2-3", kind="middle"), NOW))
+        self.assertIsNone(gate.reason(tip(line="2.5-3.5", kind="middle"), NOW))
+
     def test_european_handicap_integer_line_is_not_a_push_tip(self):
         pick = GoldbetPick(sel_id="s", event_id="1", discipline_id="d")
         row = Surebet(

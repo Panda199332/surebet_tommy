@@ -15,9 +15,8 @@ if TYPE_CHECKING:
     from .ev import EvResult
 
 
-# Live books only request these sports (no Tennis overview/detail/Pin subscribe).
-SPORTS = ("Soccer", "Basketball")
-# Parsers and markets still know Tennis so historical fixtures and unit tests parse.
+# Live books request these sports. Parsers and markets also know Tennis.
+SPORTS = ("Soccer", "Basketball", "Tennis")
 ALL_SPORTS = ("Soccer", "Basketball", "Tennis")
 
 MONEYLINE = "Moneyline"

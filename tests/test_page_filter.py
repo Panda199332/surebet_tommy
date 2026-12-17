@@ -120,8 +120,8 @@ class PageFilterTests(unittest.TestCase):
         # Team totals are not offered on the page, so they never show.
         home = surebet(market="HomeTotal", line="0.5")
         self.assertFalse(keep(home, LiveFilter(), NOW))
-        # Tennis is off the live page/feeds; totals from that sport never show.
-        self.assertFalse(
+        # Tennis totals are offered on the live page/feeds.
+        self.assertTrue(
             keep(
                 surebet(sport="Tennis", period="Set1", market="SetTotal", line="8.5"),
                 LiveFilter(markets=frozenset({"total"})),
@@ -147,8 +147,9 @@ class PageFilterTests(unittest.TestCase):
         self.assertFalse(keep(surebet(period="Set1", **ball), every, NOW))
         self.assertFalse(keep(surebet(market="Moneyline", line="", period="Q1", **ball), every, NOW))
         tennis = dict(sport="Tennis", home="A", away="B")
-        self.assertFalse(keep(surebet(period="FT", **tennis), every, NOW))
-        self.assertFalse(keep(surebet(period="Set2", **tennis), every, NOW))
+        self.assertTrue(keep(surebet(period="FT", **tennis), every, NOW))
+        self.assertTrue(keep(surebet(period="Set2", **tennis), every, NOW))
+        self.assertFalse(keep(surebet(period="Q1", **tennis), every, NOW))
 
     def test_double_chance_and_cross_market_are_always_allowed(self):
         for market in ("DC-01", "DC-03", "DC-05", "CrossMarket"):

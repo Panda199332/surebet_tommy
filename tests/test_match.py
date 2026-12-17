@@ -6,7 +6,15 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from surebet_scanner.match import AliasBook, EventMatcher, orient
+from surebet_scanner.match import (
+    AUTO,
+    PENDING_CAP,
+    AliasBook,
+    EventMatcher,
+    RawEvent,
+    explain_pair,
+    orient,
+)
 from surebet_scanner.names import (
     normalize_tennis_name,
     player_score,
@@ -299,6 +307,50 @@ class MatchTests(unittest.TestCase):
         unchanged = orient(q(market=DOUBLE_CHANCE, side=ONE_X, score="1-0"), False)
         self.assertEqual(unchanged.side, ONE_X)
         self.assertEqual(unchanged.home, "Juventus")
+
+
+class OneSideNameBoostTests(unittest.TestCase):
+    def raw(self, book, home, away, score="1-0", sport="Basketball"):
+        return RawEvent(book, sport, book + ":1", "League", home, away, score, [])
+
+    def test_one_exact_side_boosts_but_stays_below_auto_when_other_side_is_weak(self):
+        score, _flipped, agree = explain_pair(
+            self.raw("goldbet", "Perth Lynx", "Dandenong Rangers", "20-24"),
+            self.raw("pinnacle", "Perth Lynx", "Southside Flyers", "20-24"),
+            AliasBook(),
+        )
+        self.assertAlmostEqual(score, 0.60)
+        self.assertTrue(agree)
+        self.assertLess(score, AUTO)
+
+    def test_one_exact_side_is_capped_below_auto_when_other_side_is_medium(self):
+        score, _flipped, agree = explain_pair(
+            self.raw("goldbet", "Boston Celtics", "Los Angeles Lakers", "20-18"),
+            self.raw("pinnacle", "Boston Celtics", "Los Angeles Clippers", "20-18"),
+            AliasBook(),
+        )
+        self.assertAlmostEqual(score, PENDING_CAP)
+        self.assertTrue(agree)
+        self.assertLess(score, AUTO)
+
+    def test_one_exact_side_forces_085_when_other_side_is_at_least_060(self):
+        score, _flipped, agree = explain_pair(
+            self.raw("goldbet", "Same Team", "Alpha Beta Gamma Delta", "20-18"),
+            self.raw("pinnacle", "Same Team", "Alpha Beta Gamma Epsilon", "20-18"),
+            AliasBook(),
+        )
+        self.assertAlmostEqual(score, 0.85)
+        self.assertTrue(agree)
+
+    def test_score_disagreement_does_not_force_085(self):
+        score, _flipped, agree = explain_pair(
+            self.raw("goldbet", "Same Team", "Alpha Beta Gamma Delta", "1-0", sport="Soccer"),
+            self.raw("pinnacle", "Same Team", "Alpha Beta Gamma Epsilon", "0-1", sport="Soccer"),
+            AliasBook(),
+        )
+        self.assertNotAlmostEqual(score, 0.85)
+        self.assertFalse(agree)
+
 
 class UnmatchedReasonTests(unittest.TestCase):
     """Every event no other book took says why, with its closest candidate."""

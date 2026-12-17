@@ -32,7 +32,7 @@ from .models import (
 _PUSH_LINE_MARKETS = frozenset({TOTAL, SET_TOTAL, SPREAD, SET_SPREAD, GAME_SPREAD})
 
 BOOKS = ("goldbet", "pinnacle", "bet365")
-PAGE_SPORTS = ("Soccer", "Basketball")
+PAGE_SPORTS = ("Soccer", "Basketball", "Tennis")
 PAGE_PERIODS = (
     "FT",
     "1H",
@@ -137,7 +137,7 @@ class TipGate:
             return "goldbet_pick_incomplete"
         if self.block_middle and surebet.kind == "middle":
             return "middle_blocked"
-        if self.block_integer and integer_line_tip(surebet):
+        if self.block_integer and surebet.kind != "middle" and integer_line_tip(surebet):
             return "integer_line_blocked"
         extreme = _tennis_extreme_odds_reason(surebet, self.extreme_odds_cap)
         if extreme is not None:

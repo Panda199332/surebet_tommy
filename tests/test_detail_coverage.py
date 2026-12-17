@@ -144,13 +144,11 @@ class DetailCoverageTests(unittest.TestCase):
             _SPORT_DETAIL_PRIORITY["Soccer"], _SPORT_DETAIL_PRIORITY["Basketball"]
         )
 
-    def test_live_feeds_skip_tennis_and_open_soccer_then_basketball(self):
-        self.assertEqual(SPORTS, ("Soccer", "Basketball"))
-        self.assertNotIn("Tennis", SPORTS)
+    def test_live_feeds_open_soccer_basketball_and_tennis(self):
+        self.assertEqual(SPORTS, ("Soccer", "Basketball", "Tennis"))
         source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
         specs = _edge_specs(source)
-        self.assertEqual([sport_ids for sport_ids, _floor in specs], [(1,), (2,)])
-        self.assertNotIn((5,), [sport_ids for sport_ids, _floor in specs])
+        self.assertEqual([sport_ids for sport_ids, _floor in specs], [(1,), (2,), (5,)])
 
     def test_basketball_and_tennis_refresh_complete_details_fast(self):
         list_items: list = []

@@ -331,22 +331,12 @@ class SessionModeTests(unittest.TestCase):
         self.assertFalse(session._http_down)
         self.assertEqual(session.fetch_mode, "tls")
 
-    def test_a_missing_curl_cffi_logs_tls_skip_once(self):
+    def test_a_missing_curl_cffi_records_tls_skip_once(self):
         session = self._session("tls")
-        misses = []
 
-        with (
-            patch.object(goldbet_live, "tls_available", lambda: False),
-            patch.object(
-                goldbet_live,
-                "log_fetch_miss",
-                lambda kind, **fields: misses.append((kind, fields)),
-            ),
-        ):
+        with patch.object(goldbet_live, "tls_available", lambda: False):
             session.fetch_overviews([1])
             session.fetch_overviews([1])
-        skips = [row for row in misses if row[1].get("error") == "tls_skip:no_curl"]
-        self.assertEqual(len(skips), 1)
         self.assertEqual(session._tls_skip_logged, "no_curl")
 
     def test_empty_cookies_are_not_cached_so_tls_can_retry(self):
@@ -443,7 +433,7 @@ class SourceWiringTests(unittest.TestCase):
         def runner(current, session, sleep, sport_ids=None, loop_floor=None, *, skip_nav=False):
             asked.append((sport_ids, loop_floor, skip_nav))
             # Stop after every sport worker has reported in.
-            if len(asked) >= 2:
+            if len(asked) >= 3:
                 current._stop.set()
 
         with (
@@ -458,6 +448,7 @@ class SourceWiringTests(unittest.TestCase):
             [
                 ((1,), source.interval, True),
                 ((2,), goldbet_live.BASKETBALL_OVERVIEW_PAUSE, True),
+                ((5,), source.interval, True),
             ],
         )
         self.assertEqual(sessions[0].mode, "tls")
@@ -516,7 +507,7 @@ class SourceWiringTests(unittest.TestCase):
         every_sport = GoldbetLiveSource(runner=lambda _source: None)
         self.assertEqual(
             goldbet_live._id_groups(every_sport),
-            (((2,), goldbet_live.BASKETBALL_OVERVIEW_PAUSE), ((1,), every_sport.interval)),
+            (((2,), goldbet_live.BASKETBALL_OVERVIEW_PAUSE), ((1, 5), every_sport.interval)),
         )
 
 
