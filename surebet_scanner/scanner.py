@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from . import markets
@@ -17,8 +17,8 @@ from .ev import annotate
 from .goldbet import GoldbetFileSource
 from .goldbet_live import GoldbetLiveSource
 from .alias_ai import AliasResolver
-from .match import AliasBook, EventMatcher, MatchedEvent, refresh_match
-from .match_compare import log_match_comparisons
+from .match import AliasBook, EventMatcher, MatchedEvent, RawEvent, refresh_match
+from .match_compare import log_match_comparisons, log_pinnacle_comparisons
 from .models import MONEYLINE, OVER, TOTAL, UNDER, CycleResult
 from .page_filter import TipGate
 from .pinnacle import PinnacleApi, PinnacleSource
@@ -32,6 +32,20 @@ FUNNEL_SPORTS = frozenset({"Soccer"})
 FUNNEL_SECONDS = 10.0
 _SOCCER = "Soccer"
 MATCH_GRACE = timedelta(seconds=20)
+PINNACLE_EVENT_GRACE = timedelta(seconds=60)
+GOLDBET_MISS_LIMIT = 3
+
+
+@dataclass
+class _TrackedEvent:
+    event: RawEvent
+    last_seen: datetime
+    misses: int = 0
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.event.sport, str(self.event.source_event_id))
+
 
 
 class Scanner:
@@ -54,6 +68,13 @@ class Scanner:
         self._match_seen: dict[str, datetime] = {}
         self._overview_marker = None
         self._detail_ids_by_source: dict[int, set[str]] = {}
+        self._live_goldbet_events: dict[tuple[str, str], _TrackedEvent] = {}
+        self._live_pinnacle_events: dict[tuple[str, str], _TrackedEvent] = {}
+        self._goldbet_unmatched: dict[tuple[str, str], _TrackedEvent] = {}
+        self._pinnacle_unmatched: dict[tuple[str, str], _TrackedEvent] = {}
+        self._g2p: dict[tuple[str, str], tuple[str, str]] = {}
+        self._p2g: dict[tuple[str, str], tuple[str, str]] = {}
+        self._live_match_dirty = False
 
     def run_once(self) -> CycleResult:
         now = self.clock()
@@ -72,19 +93,21 @@ class Scanner:
         collected = clock()
         quotes = self.board.active(now, self.settings.max_leg_age)
         marker = self._overview_marker_now()
-        overview_match = marker is None or marker != self._overview_marker
-        if overview_match:
-            first_pass = not self._registered_matches
-            self._overview_marker = marker
-            matches = self._match_for_cycle(quotes, now, full=marker is None)
-            mode = "first overview" if first_pass else ("full match" if marker is None else "new events")
+        if marker is None:
+            matches = self._match_for_cycle(quotes, now, full=True)
             log_match_comparisons(
                 self.matcher.comparisons,
                 self.matcher.compared_goldbet.values(),
                 now,
-                mode,
+                "full match",
             )
         else:
+            overview_changed = marker != self._overview_marker
+            self._overview_marker = marker
+            self._sync_live_events(quotes, now, overview_changed)
+            if self._live_match_dirty:
+                self._match_live_events(now)
+                self._live_match_dirty = False
             matches = self._refresh_registered_matches(quotes, now)
         events = build_event_board(quotes, matches)
         self._count_unmatched(self.matcher.unmatched)
@@ -157,6 +180,125 @@ class Scanner:
             self._registered_matches[match.id] = match
             self._match_seen[match.id] = now
         return self._refresh_registered_matches(quotes, now)
+
+    def _sync_live_events(self, quotes, now, overview_changed: bool) -> None:
+        current = self._raw_events(self._matching_quotes(quotes))
+        current_gold = {
+            (event.sport, str(event.source_event_id)): event
+            for (book, _sport, _event_id), event in current.items()
+            if book == "goldbet"
+        }
+        current_pin = {
+            (event.sport, str(event.source_event_id)): event
+            for (book, _sport, _event_id), event in current.items()
+            if book == "pinnacle"
+        }
+        for key, event in current_gold.items():
+            tracked = self._live_goldbet_events.get(key)
+            if tracked is None:
+                tracked = _TrackedEvent(event, now)
+                self._live_goldbet_events[key] = tracked
+                self._goldbet_unmatched[key] = tracked
+                self._live_match_dirty = True
+            else:
+                tracked.event = event
+                tracked.last_seen = now
+                tracked.misses = 0
+        for key, event in current_pin.items():
+            tracked = self._live_pinnacle_events.get(key)
+            if tracked is None:
+                tracked = _TrackedEvent(event, now)
+                self._live_pinnacle_events[key] = tracked
+                self._pinnacle_unmatched[key] = tracked
+                self._live_match_dirty = True
+            else:
+                tracked.event = event
+                tracked.last_seen = now
+        if overview_changed:
+            for key, tracked in list(self._live_goldbet_events.items()):
+                if key in current_gold:
+                    continue
+                tracked.misses += 1
+                if tracked.misses >= GOLDBET_MISS_LIMIT:
+                    self._drop_live_event("goldbet", key)
+        for key, tracked in list(self._live_pinnacle_events.items()):
+            if key in current_pin:
+                continue
+            if now - tracked.last_seen > PINNACLE_EVENT_GRACE:
+                self._drop_live_event("pinnacle", key)
+
+    def _raw_events(self, quotes) -> dict[tuple[str, str, str], RawEvent]:
+        grouped: dict[tuple[str, str, str], list] = {}
+        for quote in quotes:
+            grouped.setdefault(
+                (quote.book, quote.sport, str(quote.source_event_id)), []
+            ).append(quote)
+        found = {}
+        for (book, sport, event_id), rows in grouped.items():
+            head = rows[0]
+            score = next((row.score for row in rows if row.score.strip()), "")
+            found[(book, sport, event_id)] = RawEvent(
+                book, sport, event_id, head.league, head.home, head.away, score, rows
+            )
+        return found
+
+    def _drop_live_event(self, book: str, key: tuple[str, str]) -> None:
+        if book == "goldbet":
+            self._live_goldbet_events.pop(key, None)
+            self._goldbet_unmatched.pop(key, None)
+            match_key = self._g2p.pop(key, None)
+        else:
+            self._live_pinnacle_events.pop(key, None)
+            self._pinnacle_unmatched.pop(key, None)
+            match_key = self._p2g.pop(key, None)
+        if match_key is None:
+            return
+        if book == "goldbet":
+            self._p2g.pop(match_key, None)
+            other = self._live_pinnacle_events.get(match_key)
+            if other is not None:
+                self._pinnacle_unmatched[match_key] = other
+                self._live_match_dirty = True
+        else:
+            self._g2p.pop(match_key, None)
+            other = self._live_goldbet_events.get(match_key)
+            if other is not None:
+                self._goldbet_unmatched[match_key] = other
+                self._live_match_dirty = True
+        for match_id, match in list(self._registered_matches.items()):
+            source_id = match.source_ids.get(book)
+            if source_id is not None and (match.sport, str(source_id)) == key:
+                self._registered_matches.pop(match_id, None)
+                self._match_seen.pop(match_id, None)
+                break
+
+    def _match_live_events(self, now) -> None:
+        sports = sorted({key[0] for key in self._pinnacle_unmatched})
+        for sport in sports:
+            pin_items = [
+                (key, tracked)
+                for key, tracked in self._pinnacle_unmatched.items()
+                if key[0] == sport
+            ]
+            for pin_key, pin_tracked in pin_items:
+                gold_items = [
+                    tracked
+                    for key, tracked in self._goldbet_unmatched.items()
+                    if key[0] == sport
+                ]
+                match, comparisons = self.matcher.match_pinnacle_event(
+                    pin_tracked.event, [tracked.event for tracked in gold_items]
+                )
+                log_pinnacle_comparisons(pin_tracked.event, comparisons, now, "new events")
+                if match is None:
+                    continue
+                gold_key = (match.sport, str(match.source_ids["goldbet"]))
+                self._pinnacle_unmatched.pop(pin_key, None)
+                self._goldbet_unmatched.pop(gold_key, None)
+                self._g2p[gold_key] = pin_key
+                self._p2g[pin_key] = gold_key
+                self._registered_matches[match.id] = match
+                self._match_seen[match.id] = now
 
     def _matching_quotes(self, active_quotes) -> list:
         seen = {

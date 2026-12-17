@@ -104,3 +104,45 @@ def log_match_comparisons(
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
             handle.write("\n".join(rows) + "\n\n")
+
+
+def log_pinnacle_comparisons(
+    pinnacle: RawEvent,
+    comparisons: list[PairComparison],
+    when,
+    mode: str = "new pinnacle",
+    path: Path | None = None,
+) -> None:
+    global _call_no
+    if path is None:
+        if not ENABLED:
+            return
+        path = LOG_PATH
+    rows_for_pin = []
+    for item in comparisons:
+        gold, pin = _goldbet_and_pinnacle(item)
+        if gold is None or pin is None or pin.uid != pinnacle.uid:
+            continue
+        flip = "yes" if item.flipped else "no"
+        agree = "yes" if item.agree else "no"
+        gold_score = _clean(gold.score) or "-"
+        pin_score = _clean(pin.score) or "-"
+        rows_for_pin.append(
+            f" - {_clean(gold.home)} vs {_clean(gold.away)} | "
+            f"score={item.score:.3f} | flip={flip} | "
+            f"score {gold_score} / {pin_score} | agree={agree} | {_result(item)}"
+        )
+    if not rows_for_pin:
+        return
+    stamp = when.strftime("%H:%M:%S")
+    with _lock:
+        _call_no += 1
+        call_no = _call_no
+        rows = [
+            f"=== [{call_no}] {stamp} | {mode} ===",
+            f"1. Pinnacle: {_clean(pinnacle.home)} vs {_clean(pinnacle.away)}",
+            *rows_for_pin,
+        ]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(rows) + "\n\n")

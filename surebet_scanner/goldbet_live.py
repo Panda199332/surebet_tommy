@@ -2434,7 +2434,8 @@ class GoldbetLiveSource:
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._events: dict[str, LiveEvent] = {}
-        self._overview_seen: dict[str, set[str]] = {}
+        self._overview_logged: set[tuple[str, str]] = set()
+        self._overview_misses: dict[str, dict[str, int]] = {}
         self._spread_cursor: dict[str, int] = {}
         self._items: list[dict] | None = None
         self._success_at: datetime | None = None
@@ -2588,6 +2589,29 @@ class GoldbetLiveSource:
             board.fail_book(self.book, self.sports)
             self._applied_fail = fail_gen
 
+    def _track_overview_events(self, sport: str, events, when: datetime) -> None:
+        with self._lock:
+            current_ids = {event.event_id for event in events}
+            misses = self._overview_misses.setdefault(sport, {})
+            for key in list(self._overview_logged):
+                if key[0] != sport or key[1] in current_ids:
+                    continue
+                count = misses.get(key[1], 0) + 1
+                if count >= 3:
+                    self._overview_logged.discard(key)
+                    misses.pop(key[1], None)
+                else:
+                    misses[key[1]] = count
+            for event_id in current_ids:
+                misses.pop(event_id, None)
+            added = [
+                event
+                for event in events
+                if (sport, event.event_id) not in self._overview_logged
+            ]
+            self._overview_logged.update((sport, event_id) for event_id in current_ids)
+        log_overview_events(added, when)
+
     def ingest_leo(self, payload: object, replace_sports: set[str] | None = None) -> None:
         if not isinstance(payload, dict) or not isinstance(payload.get("leo"), list):
             return
@@ -2598,10 +2622,6 @@ class GoldbetLiveSource:
             log_drop(logger, name, "goldbet name split failed %s", name)
         with self._lock:
             affected = set(self.sports) if replace_sports is None else set(replace_sports)
-            old_ids: dict[str, set[str]] = {}
-            for event_id, event in self._events.items():
-                if event.sport in affected:
-                    old_ids.setdefault(event.sport, set()).add(event_id)
             if replace_sports is None:
                 merged: dict[str, LiveEvent] = {}
             else:
@@ -2610,7 +2630,6 @@ class GoldbetLiveSource:
                     for event_id, event in self._events.items()
                     if event.sport not in replace_sports
                 }
-            added: list[LiveEvent] = []
             for event in parsed.events:
                 old = self._events.get(event.event_id)
                 if old is not None and old.detail_items is not None:
@@ -2619,18 +2638,17 @@ class GoldbetLiveSource:
                     if not event.score:
                         event.score = old.score
                 merged[event.event_id] = event
-                if event.sport in affected and event.event_id not in old_ids.get(event.sport, set()):
-                    added.append(event)
             self._events = merged
-            for sport in affected:
-                self._overview_seen[sport] = {
-                    event_id for event_id, event in merged.items() if event.sport == sport
-                }
             empty = not merged
+            sport_events = {
+                sport: [event for event in merged.values() if event.sport == sport]
+                for sport in affected
+            }
         when = self._now()
         if empty:
             self.publish(when)
-        log_overview_events(added, when)
+        for sport, events in sport_events.items():
+            self._track_overview_events(sport, events, when)
 
     def _issue_overview(self, sport: str) -> int:
         with self._lock:
@@ -2776,16 +2794,12 @@ class GoldbetLiveSource:
                 merged[event.event_id] = event
             self._events = merged
             sport_events = [event for event in parsed.events if event.sport == sport]
-            current_ids = {event.event_id for event in sport_events}
-            previous_ids = self._overview_seen.get(sport, set())
-            added = [event for event in sport_events if event.event_id not in previous_ids]
-            self._overview_seen[sport] = current_ids
             self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
             gen = self._sport_gen[sport]
             items = self._sport_items_locked(sport)
         when = self._now()
         self._remember_quotes(sport, items, when, gen)
-        log_overview_events(added, when)
+        self._track_overview_events(sport, sport_events, when)
         return True
 
     def take_overview_diag(self) -> dict:

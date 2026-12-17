@@ -483,6 +483,40 @@ class EventMatcher:
         self.unmatched.extend(self._explain(events, set(index)))
         return results, pending
 
+    def match_pinnacle_event(
+        self,
+        pinnacle: RawEvent,
+        goldbet_events: list[RawEvent],
+    ) -> tuple[MatchedEvent | None, list[PairComparison]]:
+        """Choose the highest-scoring Goldbet event for one Pinnacle event."""
+        comparisons: list[PairComparison] = []
+        best: tuple[float, RawEvent, bool] | None = None
+        for goldbet in goldbet_events:
+            value, flipped, agree = explain_pair(
+                goldbet,
+                pinnacle,
+                self.aliases,
+                tolerance=self.score_tolerance_for(pinnacle.sport),
+            )
+            marker = marker_clash(goldbet, pinnacle, flipped, self.aliases)
+            comparisons.append(
+                PairComparison(
+                    pinnacle.sport, goldbet, pinnacle, value, flipped, agree, marker
+                )
+            )
+            if marker or not agree or value < AUTO:
+                continue
+            if best is None or value > best[0]:
+                best = (value, goldbet, flipped)
+        if best is None:
+            return None, comparisons
+        _value, goldbet, flipped = best
+        cluster = {
+            goldbet.book: _Member(goldbet, False),
+            pinnacle.book: _Member(pinnacle, flipped),
+        }
+        return self._finish(pinnacle.sport, cluster), comparisons
+
     def _finish(self, sport: str, cluster: dict[str, _Member]) -> MatchedEvent:
         root = next(member for member in cluster.values() if not member.flipped)
         if all(member.flipped for member in cluster.values()):

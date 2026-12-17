@@ -32,6 +32,7 @@ import ssl
 import struct
 import threading
 import time
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -1061,7 +1062,10 @@ class PinnacleSource:
         self._backfill_lock = threading.Lock()
         self._backfill_thread: threading.Thread | None = None
         self._events: dict[str, dict[str, dict]] = {sport: {} for sport in sports}
-        self._overview_seen: dict[str, set[str]] = {sport: set() for sport in sports}
+        self._logged_events: dict[tuple[str, str], datetime] = {}
+        self._state_lock = threading.RLock()
+        self._bootstrap_sports: set[str] = set()
+        self._pending_messages: dict[str, deque[dict]] = defaultdict(deque)
         self._lock = threading.Lock()
         self._funnel_at: dict[str, datetime] = {}
         self.feed = LiveFeed(self)
@@ -1148,6 +1152,33 @@ class PinnacleSource:
             return
         board.restamp_book(self.book, now)
 
+    def begin_bootstrap(self, sports) -> None:
+        with self._state_lock:
+            for sport in sports:
+                self._bootstrap_sports.add(sport)
+                self._pending_messages[sport].clear()
+
+    def _buffer_message(self, message: dict) -> bool:
+        kind = message.get("type")
+        if kind not in {"snapshot", "live"}:
+            return False
+        sport = _sport_of(message)
+        if not sport:
+            return False
+        with self._state_lock:
+            if sport not in self._bootstrap_sports:
+                return False
+            self._pending_messages[sport].append(message)
+            return True
+
+    def _dispatch_market_message(self, message: dict, board: QuoteBoard, now: datetime) -> str:
+        kind = message.get("type")
+        if kind == "snapshot":
+            self._apply_snapshot(message, board, now)
+        elif kind == "live":
+            self._apply_live(message, board, now)
+        return "continue"
+
     def handle(self, message: dict, board: QuoteBoard, now: datetime) -> str:
         with self._lock:
             self.last_message_at = now
@@ -1174,17 +1205,14 @@ class PinnacleSource:
                 # Exclude locks out merge/live until replace_sport. A cleared stale
                 # flag alone leaves the board dark, so REST must rewrite it now.
                 logger.warning("pinnacle stale cleared, recovering with REST backfill")
+                self.begin_bootstrap(self.sports)
                 self.backfill_later(board)
             return "continue"
         if self.feed_stale:
             return "continue"
-        if kind == "snapshot":
-            self._apply_snapshot(message, board, now)
+        if self._buffer_message(message):
             return "continue"
-        if kind == "live":
-            self._apply_live(message, board, now)
-            return "continue"
-        return "continue"
+        return self._dispatch_market_message(message, board, now)
 
     def backfill(self, board: QuoteBoard, now: datetime) -> None:
         if self.feed_stale:
@@ -1193,12 +1221,32 @@ class PinnacleSource:
         for sport, status, events in self._fetch_all(log=True):
             if status in {"rate", "error"}:
                 board.fail_sport(self.book, sport)
+                self.abort_bootstrap(sport, board)
             elif status == "stale":
                 board.exclude_sport(self.book, sport)
+                self.abort_bootstrap(sport, board)
             else:
-                self._store_sport(sport, events, now)
-                self._publish(sport, board, now)
+                self.apply_bootstrap(sport, events, board, now)
         logger.info("pinnacle backfill took %.1fs", time.monotonic() - started)
+
+    def apply_bootstrap(self, sport: str, events: list, board: QuoteBoard, now: datetime) -> None:
+        self._store_sport(sport, events, now)
+        self._publish(sport, board, now)
+        self._flush_bootstrap_messages(sport, board)
+
+    def abort_bootstrap(self, sport: str, board: QuoteBoard) -> None:
+        self._flush_bootstrap_messages(sport, board)
+
+    def _flush_bootstrap_messages(self, sport: str, board: QuoteBoard) -> None:
+        while True:
+            with self._state_lock:
+                batch = list(self._pending_messages[sport])
+                self._pending_messages[sport].clear()
+                if not batch:
+                    self._bootstrap_sports.discard(sport)
+                    return
+            for message in batch:
+                self._dispatch_market_message(message, board, datetime.now(timezone.utc))
 
     def backfill_later(self, board: QuoteBoard) -> None:
         """Backfills on its own thread: the socket thread must keep answering pings meanwhile."""
@@ -1319,26 +1367,33 @@ class PinnacleSource:
             store = self._events.setdefault(sport, {})
             if op == "del":
                 removed = store.pop(event_id, None)
-                self._overview_seen.setdefault(sport, set()).discard(event_id)
                 if removed is None:
                     return
                 cluster = self._cluster_locked(sport, removed, include_self=False)
             elif op in {"add", "upd"} and isinstance(rec.get("periods"), dict):
                 current = store.get(event_id, {})
-                was_new = event_id not in store
+                if event_id not in store:
+                    logged_at = self._logged_events.get((sport, event_id))
+                    if logged_at is not None and now - logged_at > timedelta(seconds=60):
+                        self._logged_events.pop((sport, event_id), None)
+                was_logged = (sport, event_id) in self._logged_events
                 incoming = dict(rec)
                 incoming["event_id"] = rec.get("event_id", event_id)
                 if op == "upd" and current:
                     store[event_id] = _merge_event(current, incoming)
                 else:
                     store[event_id] = incoming
-                if was_new:
-                    self._overview_seen.setdefault(sport, set()).add(event_id)
+                if not was_logged:
+                    self._logged_events[(sport, event_id)] = now
                     added = store[event_id]
                 cluster = self._cluster_locked(sport, store[event_id], include_self=True)
             elif op in {"add", "upd"} and _is_matchup(rec):
                 current = store.get(event_id, {})
-                was_new = event_id not in store
+                if event_id not in store:
+                    logged_at = self._logged_events.get((sport, event_id))
+                    if logged_at is not None and now - logged_at > timedelta(seconds=60):
+                        self._logged_events.pop((sport, event_id), None)
+                was_logged = (sport, event_id) in self._logged_events
                 incoming = dict(rec)
                 incoming["event_id"] = rec.get("event_id", event_id)
                 if op == "upd" and current:
@@ -1349,8 +1404,8 @@ class PinnacleSource:
                     store[event_id] = {**current, **incoming}
                 else:
                     store[event_id] = incoming
-                if was_new:
-                    self._overview_seen.setdefault(sport, set()).add(event_id)
+                if not was_logged:
+                    self._logged_events[(sport, event_id)] = now
                     added = store[event_id]
                 cluster = self._cluster_locked(sport, store[event_id], include_self=True)
             else:
@@ -1403,11 +1458,21 @@ class PinnacleSource:
             stored["event_id"] = event.get("event_id", event_id)
             store[event_id] = stored
         with self._lock:
-            previous = self._overview_seen.get(sport, set())
-            added = [store[event_id] for event_id in store if event_id not in previous]
+            now = now or datetime.now(timezone.utc)
+            added = [
+                store[event_id]
+                for event_id in store
+                if (sport, event_id) not in self._logged_events
+            ]
             self._events[sport] = store
-            self._overview_seen[sport] = set(store)
-        log_pinnacle_events(sport, added, now or datetime.now(timezone.utc))
+            for event_id in store:
+                self._logged_events[(sport, event_id)] = now
+            for key, seen_at in list(self._logged_events.items()):
+                if key[0] != sport or key[1] in store:
+                    continue
+                if now - seen_at > timedelta(seconds=60):
+                    self._logged_events.pop(key, None)
+        log_pinnacle_events(sport, added, now)
 
     def _publish(self, sport: str, board: QuoteBoard, now: datetime) -> None:
         with self._lock:
@@ -1531,6 +1596,7 @@ class LiveFeed:
                 # log_raw("ws", conn.denied, url=FEED_URL, status=conn.status)
                 self.source.handle(conn.denied, self._board, datetime.now(timezone.utc))
                 return
+            self.source.begin_bootstrap(self.source.sports)
             message = self.source.subscribe_message()
             _send_text(conn, json.dumps(message))
             logger.info(
@@ -1538,8 +1604,7 @@ class LiveFeed:
                 message.get("sport_ids"),
                 ",".join(sport for sport, sid in SPORT_IDS.items() if sid in (message.get("sport_ids") or [])),
             )
-            if reconnect:
-                self.source.backfill_later(self._board)
+            self.source.backfill_later(self._board)
             while not self._stop.is_set() and self.reconnect:
                 text = _recv_text(conn)
                 if text is None:
@@ -1675,11 +1740,13 @@ def _send_text(conn: _FeedConn, text: str) -> None:
 
 
 def _recv_text(conn: _FeedConn) -> str | None:
+    fragments = bytearray()
+    assembling = False
     while True:
         frame = _read_frame(conn)
         if frame is None:
             return None
-        opcode, payload = frame
+        fin, opcode, payload = frame
         if opcode == 8:
             code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else None
             reason = payload[2:].decode("utf-8", "replace")
@@ -1691,7 +1758,15 @@ def _recv_text(conn: _FeedConn) -> str | None:
         if opcode == 10:
             continue
         if opcode == 1:
-            return payload.decode("utf-8", "replace")
+            fragments = bytearray(payload)
+            assembling = True
+        elif opcode == 0 and assembling:
+            fragments.extend(payload)
+        else:
+            assembling = False
+            continue
+        if fin:
+            return fragments.decode("utf-8", "replace")
 
 
 def _send_control(conn: _FeedConn, opcode: int, payload: bytes) -> None:
@@ -1704,10 +1779,11 @@ def _send_control(conn: _FeedConn, opcode: int, payload: bytes) -> None:
     conn.sock.sendall(bytes(header) + masked)
 
 
-def _read_frame(conn: _FeedConn) -> tuple[int, bytes] | None:
+def _read_frame(conn: _FeedConn) -> tuple[bool, int, bytes] | None:
     header = _take(conn, 2)
     if header is None:
         return None
+    fin = bool(header[0] & 0x80)
     opcode = header[0] & 0x0F
     masked = header[1] & 0x80
     length = header[1] & 0x7F
@@ -1732,7 +1808,7 @@ def _read_frame(conn: _FeedConn) -> tuple[int, bytes] | None:
     if masked:
         payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
     conn.last_frame_at = time.monotonic()
-    return opcode, payload
+    return fin, opcode, payload
 
 
 def _take(conn: _FeedConn, count: int) -> bytes | None:

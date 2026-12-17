@@ -800,10 +800,10 @@ class ConfigTests(unittest.TestCase):
             else:
                 os.environ["SUREBET_PINNACLE_REFRESH"] = previous
 
-    def test_pinnacle_refresh_defaults_to_one_second(self):
+    def test_pinnacle_refresh_defaults_to_off(self):
         previous = os.environ.pop("SUREBET_PINNACLE_REFRESH", None)
         try:
-            self.assertEqual(Settings.from_env().pinnacle_refresh, 1.0)
+            self.assertEqual(Settings.from_env().pinnacle_refresh, 0.0)
         finally:
             if previous is not None:
                 os.environ["SUREBET_PINNACLE_REFRESH"] = previous

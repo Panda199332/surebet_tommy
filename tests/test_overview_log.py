@@ -48,6 +48,26 @@ class OverviewLogTests(unittest.TestCase):
         self.assertIn("03:00:00 | Soccer | Inter vs Roma", lines)
         self.assertIn("03:00:00 | Soccer | Lazio vs Napoli", lines)
 
+    def test_event_missing_three_overviews_is_logged_again_when_it_returns(self):
+        payload = json.loads((ROOT / "samples" / "goldbet_leo.json").read_text(encoding="utf-8"))
+        first = payload["leo"][0]
+        second = json.loads(json.dumps(first))
+        second["eid"] = "11"
+        second["enm"] = "Inter - Roma"
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+        with tempfile.TemporaryDirectory() as folder:
+            raw = Path(folder) / "goldbet.log"
+            with patch.object(goldbet_live, "RAW_LOG_PATH", raw):
+                source._commit_overview("Soccer", 1, [first, second])
+                source._commit_overview("Soccer", 2, [second])
+                source._commit_overview("Soccer", 3, [second])
+                source._commit_overview("Soccer", 4, [second])
+                source._commit_overview("Soccer", 5, [first, second])
+                lines = (Path(folder) / "goldbet-overview.txt").read_text(encoding="utf-8").splitlines()
+
+        self.assertEqual(lines.count("03:00:00 | Soccer | Juventus vs Milan"), 2)
+        self.assertEqual(lines.count("03:00:00 | Soccer | Inter vs Roma"), 1)
+
     def test_disabled_old_logs_write_no_files(self):
         with tempfile.TemporaryDirectory() as folder:
             raw = Path(folder) / "goldbet.log"

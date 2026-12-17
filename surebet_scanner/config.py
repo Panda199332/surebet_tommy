@@ -163,7 +163,7 @@ class Settings:
     basketball_score_tolerance: int = 2
     tennis_score_tolerance: int = 0
     pinnacle_rps: float = 20
-    pinnacle_refresh: float = 1.0
+    pinnacle_refresh: float = 0.0
     loop_interval: float = 0.05
     pinnacle_base: str = "https://pinnapi.com"
     pinnacle_key: str = ""
