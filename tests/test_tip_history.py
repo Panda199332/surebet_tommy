@@ -16,7 +16,7 @@ from surebet_scanner.models import (
     UNDER,
 )
 from surebet_scanner.tip_history import (
-    CSV_FIELDS,
+    CSV_BASE_FIELDS,
     TipHistoryTracker,
     attach_tip_history,
     reset_tip_history,
@@ -115,13 +115,14 @@ class TipHistoryTests(unittest.TestCase):
         reset_tip_history()
         self.temp.cleanup()
 
-    def rows(self):
+    def table(self):
         if not self.path.exists():
-            return []
+            return [], []
         with self.path.open("r", encoding="utf-8", newline="") as handle:
-            return list(csv.DictReader(handle))
+            reader = csv.DictReader(handle)
+            return list(reader), list(reader.fieldnames or [])
 
-    def test_csv_rows_and_timeline(self):
+    def test_csv_one_row_per_tip_and_timeline(self):
         tracker = TipHistoryTracker()
         tracker.observe([tip()], [], [event([quote("goldbet", OVER, "2.10")])], NOW)
         tracker.observe(
@@ -137,24 +138,46 @@ class TipHistoryTests(unittest.TestCase):
             NOW + timedelta(seconds=2),
         )
 
-        rows = self.rows()
-        self.assertEqual([row["sample_index"] for row in rows], ["1", "2"])
-        self.assertEqual([row["odds"] for row in rows], ["2.10", "2.20"])
-        first = rows[0]
-        self.assertEqual(first["event"], "Inter vs Milan")
-        self.assertEqual(first["period"], "FT")
-        self.assertEqual(first["market"], "Total")
-        self.assertEqual(first["line"], "2.5")
-        self.assertEqual(first["side"], "Over")
-        self.assertEqual(first["surebet_profit_pct"], "2.0000")
-        self.assertEqual(first["initial_odds"], "2.10")
-        self.assertEqual(first["sport"], "Soccer")
-        self.assertEqual(first["league"], "Serie A")
-        self.assertEqual(
-            list(CSV_FIELDS[:5]),
-            ["tip_id", "detected_at", "surebet_profit_pct", "initial_odds", "sport"],
-        )
+        rows, fields = self.table()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(fields[:8], list(CSV_BASE_FIELDS))
+        self.assertEqual(fields[8:], ["sample_1", "sample_2"])
+        row = rows[0]
+        self.assertEqual(row["surebet_profit_pct"], "2.0000")
+        self.assertEqual(row["initial_odds"], "2.10")
+        self.assertEqual(row["sport"], "Soccer")
+        self.assertEqual(row["period"], "FT")
+        self.assertEqual(row["market"], "Total")
+        self.assertEqual(row["line"], "2.5")
+        self.assertEqual(row["side"], "Over")
+        self.assertEqual(row["event"], "Inter vs Milan")
+        self.assertEqual(row["sample_1"], "(12:00:00:2.10)")
+        self.assertEqual(row["sample_2"], "(12:00:02:2.20)")
+        self.assertNotIn("tip_id", fields)
+        self.assertNotIn("detected_at", fields)
+        self.assertNotIn("state", fields)
         self.assertFalse(list(Path(self.temp.name).glob("*.txt")))
+
+    def test_two_tips_are_two_rows(self):
+        tracker = TipHistoryTracker()
+        tracker.observe(
+            [tip(), tip(line="3.5")],
+            [],
+            [
+                event(
+                    [
+                        quote("goldbet", OVER, "2.10", line="2.5"),
+                        quote("goldbet", OVER, "3.10", line="3.5"),
+                    ]
+                )
+            ],
+            NOW,
+        )
+
+        rows, _fields = self.table()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([row["line"] for row in rows], ["2.5", "3.5"])
+        self.assertEqual([row["sample_1"] for row in rows], ["(12:00:00:2.10)", "(12:00:00:3.10)"])
 
     def test_other_lines_and_sides_are_ignored(self):
         tracker = TipHistoryTracker()
@@ -174,9 +197,10 @@ class TipHistoryTests(unittest.TestCase):
             NOW + timedelta(seconds=1),
         )
 
-        rows = self.rows()
+        rows, fields = self.table()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["odds"], "2.10")
+        self.assertEqual(fields[8:], ["sample_1"])
+        self.assertEqual(rows[0]["sample_1"], "(12:00:00:2.10)")
 
     def test_closed_tip_keeps_recording_until_the_event_ends(self):
         tracker = TipHistoryTracker(event_end_grace=timedelta(seconds=5))
@@ -191,9 +215,10 @@ class TipHistoryTests(unittest.TestCase):
         tracker.observe([], [], [], NOW + timedelta(seconds=3))
         tracker.observe([], [], [], NOW + timedelta(seconds=8))
 
-        rows = self.rows()
-        self.assertEqual([row["odds"] for row in rows], ["2.10", "2.30"])
-        self.assertTrue(all(row["state"] == "event_end" for row in rows))
+        rows, _fields = self.table()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["sample_1"], "(12:00:00:2.10)")
+        self.assertEqual(rows[0]["sample_2"], "(12:00:02:2.30)")
 
     def test_event_reappearing_before_grace_keeps_tracking(self):
         tracker = TipHistoryTracker(event_end_grace=timedelta(seconds=5))
@@ -206,11 +231,11 @@ class TipHistoryTests(unittest.TestCase):
             NOW + timedelta(seconds=2),
         )
 
-        rows = self.rows()
-        self.assertEqual([row["odds"] for row in rows], ["2.10", "2.20"])
-        self.assertTrue(all(row["state"] == "open" for row in rows))
+        rows, _fields = self.table()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["sample_2"], "(12:00:02:2.20)")
 
-    def test_csv_history_is_reloaded_and_continues_same_tip(self):
+    def test_restart_keeps_historical_rows_and_adds_new_rows(self):
         first = TipHistoryTracker()
         first.observe([tip()], [], [event([quote("goldbet", OVER, "2.10")])], NOW)
 
@@ -222,10 +247,11 @@ class TipHistoryTests(unittest.TestCase):
             NOW + timedelta(seconds=1),
         )
 
-        rows = self.rows()
+        rows, fields = self.table()
         self.assertEqual(len(rows), 2)
-        self.assertEqual(len({row["history_id"] for row in rows}), 1)
-        self.assertEqual([row["odds"] for row in rows], ["2.10", "2.20"])
+        self.assertEqual(fields[8:], ["sample_1"])
+        self.assertEqual(rows[0]["sample_1"], "(12:00:00:2.10)")
+        self.assertEqual(rows[1]["sample_1"], "(12:00:01:2.20)")
 
     def test_integer_middle_goldbet_leg_is_tracked(self):
         tracker = TipHistoryTracker()
@@ -236,11 +262,11 @@ class TipHistoryTests(unittest.TestCase):
             NOW,
         )
 
-        rows = self.rows()
+        rows, _fields = self.table()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["line"], "2")
         self.assertEqual(rows[0]["side"], "Over")
-        self.assertEqual(rows[0]["odds"], "2.10")
+        self.assertEqual(rows[0]["sample_1"], "(12:00:00:2.10)")
 
 
 if __name__ == "__main__":

@@ -1,46 +1,39 @@
-"""CSV history of the Goldbet price of every generated tip leg.
+"""Wide CSV history of the Goldbet price of every generated tip leg.
 
 The tracker follows the exact market line of the Goldbet leg that produced the
 tip. It keeps a closed tip in the tracker until its event ends, so the price
-movement after the tip disappears is still recorded. One CSV row is written per
-odds sample so the file is ready for pandas groupby/pivot analysis.
+movement after the tip disappears is still recorded. One CSV row holds one tip
+and all of its odds samples as ``(HH:MM:SS:odds)`` cells.
 """
 
 from __future__ import annotations
 
 import csv
 import logging
+import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from .audit_common import decimal_text, iso_utc
+from .audit_common import decimal_text
 from .models import Surebet, line_token, parse_decimal
 
 TIP_HISTORY_CSV_PATH = Path("logs") / "tip-goldbet-odds.csv"
 EVENT_END_GRACE = timedelta(seconds=60)
 
-CSV_FIELDS = (
-    "tip_id",
-    "detected_at",
+CSV_BASE_FIELDS = (
     "surebet_profit_pct",
     "initial_odds",
     "sport",
-    "league",
-    "event",
     "period",
     "market",
     "line",
     "side",
-    "sample_index",
-    "sample_time",
-    "odds",
-    "state",
-    "history_id",
-    "source_event_id",
+    "event",
 )
+_SAMPLE_COLUMN = re.compile(r"^sample_(\d+)$")
 
 logger = logging.getLogger("surebet.tip_history")
 logger.propagate = False
@@ -69,6 +62,19 @@ def reset_tip_history() -> None:
 
 def flush_tip_history() -> None:
     return None
+
+
+@dataclass
+class _HistoryRow:
+    profit: str
+    initial_odds: str
+    sport: str
+    period: str
+    market: str
+    line: str
+    side: str
+    event: str
+    samples: list[str]
 
 
 @dataclass
@@ -104,6 +110,7 @@ class TipHistoryTracker:
         self.event_end_grace = event_end_grace
         self._lock = threading.Lock()
         self._entries: dict[str, _Entry] = {}
+        self._historical_rows: list[_HistoryRow] = []
         self._loaded = False
         self._csv_dirty = False
 
@@ -174,19 +181,37 @@ class TipHistoryTracker:
             return
         try:
             with path.open("r", encoding="utf-8", newline="") as handle:
-                rows = list(csv.DictReader(handle))
+                reader = csv.DictReader(handle)
+                fields = reader.fieldnames or []
+                if any(name not in fields for name in CSV_BASE_FIELDS):
+                    return
+                rows = list(reader)
         except (OSError, csv.Error):
             return
-        grouped: dict[str, list[dict]] = {}
-        for row in rows:
-            history_id = str(row.get("history_id") or "")
-            if history_id:
-                grouped.setdefault(history_id, []).append(row)
+        sample_fields = [
+            name for name in fields if _SAMPLE_COLUMN.match(name)
+        ]
+        sample_fields.sort(key=lambda name: int(_SAMPLE_COLUMN.match(name).group(1)))
         with self._lock:
-            for history_id, group in grouped.items():
-                entry = _entry_from_rows(history_id, group)
-                if entry is not None:
-                    self._entries[history_id] = entry
+            for row in rows:
+                samples = [
+                    str(row.get(name) or "").strip()
+                    for name in sample_fields
+                    if str(row.get(name) or "").strip()
+                ]
+                self._historical_rows.append(
+                    _HistoryRow(
+                        profit=str(row.get("surebet_profit_pct") or ""),
+                        initial_odds=str(row.get("initial_odds") or ""),
+                        sport=str(row.get("sport") or ""),
+                        period=str(row.get("period") or ""),
+                        market=str(row.get("market") or ""),
+                        line=str(row.get("line") or ""),
+                        side=str(row.get("side") or ""),
+                        event=str(row.get("event") or ""),
+                        samples=samples,
+                    )
+                )
 
     def _render_csv(self) -> None:
         if not _attached:
@@ -198,37 +223,44 @@ class TipHistoryTracker:
                 if entry.samples
             ]
             entries.sort(key=lambda entry: (entry.samples[0][0], entry.history_id))
+            max_samples = max(
+                [len(row.samples) for row in self._historical_rows]
+                + [len(entry.samples) for entry in entries]
+                + [0]
+            )
+            sample_fields = [
+                f"sample_{index}" for index in range(1, max_samples + 1)
+            ]
             rows = []
+            for history in self._historical_rows:
+                row = _history_base(history)
+                for index, name in enumerate(sample_fields):
+                    row[name] = history.samples[index] if index < len(history.samples) else ""
+                rows.append(row)
             for entry in entries:
-                event = f"{entry.home} vs {entry.away}"
                 profit = (
                     f"{entry.profit * Decimal(100):.4f}"
                     if entry.profit is not None
                     else ""
                 )
-                initial = decimal_text(entry.initial_odds)
-                for index, (moment, odds) in enumerate(entry.samples, start=1):
-                    rows.append(
-                        {
-                            "tip_id": entry.tip_id,
-                            "detected_at": iso_utc(entry.detected_at),
-                            "surebet_profit_pct": profit,
-                            "initial_odds": initial,
-                            "sport": entry.sport,
-                            "league": entry.league,
-                            "event": event,
-                            "period": entry.period,
-                            "market": entry.market,
-                            "line": entry.line,
-                            "side": entry.side,
-                            "sample_index": index,
-                            "sample_time": iso_utc(moment),
-                            "odds": decimal_text(odds),
-                            "state": entry.state,
-                            "history_id": entry.history_id,
-                            "source_event_id": entry.source_event_id,
-                        }
-                    )
+                row = {
+                    "surebet_profit_pct": profit,
+                    "initial_odds": decimal_text(entry.initial_odds),
+                    "sport": entry.sport,
+                    "period": entry.period,
+                    "market": entry.market,
+                    "line": entry.line,
+                    "side": entry.side,
+                    "event": f"{entry.home} vs {entry.away}",
+                }
+                for index, name in enumerate(sample_fields):
+                    if index < len(entry.samples):
+                        moment, odds = entry.samples[index]
+                        row[name] = f"({moment:%H:%M:%S}:{decimal_text(odds)})"
+                    else:
+                        row[name] = ""
+                rows.append(row)
+            fields = list(CSV_BASE_FIELDS) + sample_fields
             self._csv_dirty = False
         try:
             path = _csv_path
@@ -236,7 +268,7 @@ class TipHistoryTracker:
             temporary = path.with_suffix(path.suffix + ".tmp")
             with temporary.open("w", encoding="utf-8", newline="") as handle:
                 writer = csv.DictWriter(
-                    handle, fieldnames=CSV_FIELDS, lineterminator="\n"
+                    handle, fieldnames=fields, lineterminator="\n"
                 )
                 writer.writeheader()
                 writer.writerows(rows)
@@ -245,63 +277,17 @@ class TipHistoryTracker:
             logger.warning("tip history csv write failed", exc_info=True)
 
 
-def _entry_from_rows(history_id: str, rows: list[dict]) -> _Entry | None:
-    rows = sorted(rows, key=lambda row: int(row.get("sample_index") or 0))
-    first = rows[0]
-    detected_at = _parse_time(first.get("detected_at"))
-    if detected_at is None:
-        return None
-    event = str(first.get("event") or "")
-    home, separator, away = event.partition(" vs ")
-    if not separator:
-        home, away = event, ""
-    samples = []
-    for row in rows:
-        moment = _parse_time(row.get("sample_time"))
-        odds = parse_decimal(row.get("odds"))
-        if moment is not None and odds is not None:
-            samples.append((moment, odds))
-    if not samples:
-        return None
-    profit_pct = parse_decimal(first.get("surebet_profit_pct"))
-    profit = profit_pct / Decimal(100) if profit_pct is not None else None
-    initial = parse_decimal(first.get("initial_odds"))
-    if initial is None:
-        initial = samples[0][1]
-    return _Entry(
-        history_id=history_id,
-        tip_id=str(first.get("tip_id") or ""),
-        detected_at=detected_at,
-        sport=str(first.get("sport") or ""),
-        league=str(first.get("league") or ""),
-        home=home,
-        away=away,
-        period=str(first.get("period") or ""),
-        market=str(first.get("market") or ""),
-        line=str(first.get("line") or ""),
-        side=str(first.get("side") or ""),
-        source_event_id=str(first.get("source_event_id") or ""),
-        profit=profit,
-        initial_odds=initial,
-        state=str(rows[-1].get("state") or "open"),
-        last_odds=samples[-1][1],
-        samples=samples,
-    )
-
-
-def _parse_time(value: object) -> datetime | None:
-    if not value:
-        return None
-    text = str(value)
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        moment = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc)
+def _history_base(history: _HistoryRow) -> dict:
+    return {
+        "surebet_profit_pct": history.profit,
+        "initial_odds": history.initial_odds,
+        "sport": history.sport,
+        "period": history.period,
+        "market": history.market,
+        "line": history.line,
+        "side": history.side,
+        "event": history.event,
+    }
 
 
 def _entries_for_tip(tip: Surebet) -> list[_Entry]:
