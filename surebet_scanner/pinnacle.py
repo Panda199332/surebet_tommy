@@ -43,6 +43,7 @@ from urllib.parse import quote, urlparse
 from .markets import derivative
 from .board import PROTECT_WINDOW, QuoteBoard, QuoteRef
 from .diag import log_drop
+from .event_log import append_event_log
 from .models import (
     AWAY,
     DOUBLE_CHANCE,
@@ -839,6 +840,38 @@ def _clean_name(value: object) -> str:
     return _GAMES_SUFFIX.sub("", text).strip()
 
 
+def _pinnacle_overview_path() -> Path:
+    return RAW_LOG_PATH.with_name("pinnacle-overview.txt")
+
+
+def _display_names(event: dict) -> tuple[str, str] | None:
+    home = _clean_name(event.get("home"))
+    away = _clean_name(event.get("away"))
+    if home and away:
+        return home, away
+    participants = event.get("participants")
+    if isinstance(participants, list):
+        home_row = _aligned(participants, "home")
+        away_row = _aligned(participants, "away")
+        if home_row is not None and away_row is not None:
+            home = str(home_row.get("name") or "").strip()
+            away = str(away_row.get("name") or "").strip()
+            if home and away:
+                return home, away
+    return None
+
+
+def log_pinnacle_events(sport: str, events, when: datetime) -> None:
+    rows = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        names = _display_names(event)
+        if names is not None:
+            rows.append((when, sport, names[0], names[1]))
+    append_event_log(_pinnacle_overview_path(), rows)
+
+
 def _match_score(event: dict, sport: str) -> str:
     state = event.get("state") or {}
     if not isinstance(state, dict):
@@ -1028,6 +1061,7 @@ class PinnacleSource:
         self._backfill_lock = threading.Lock()
         self._backfill_thread: threading.Thread | None = None
         self._events: dict[str, dict[str, dict]] = {sport: {} for sport in sports}
+        self._overview_seen: dict[str, set[str]] = {sport: set() for sport in sports}
         self._lock = threading.Lock()
         self._funnel_at: dict[str, datetime] = {}
         self.feed = LiveFeed(self)
@@ -1162,7 +1196,7 @@ class PinnacleSource:
             elif status == "stale":
                 board.exclude_sport(self.book, sport)
             else:
-                self._store_sport(sport, events)
+                self._store_sport(sport, events, now)
                 self._publish(sport, board, now)
         logger.info("pinnacle backfill took %.1fs", time.monotonic() - started)
 
@@ -1268,7 +1302,7 @@ class PinnacleSource:
         if events and not any(_feed_event(item) for item in events):
             logger.info("pinnacle snapshot format differs from the snapshot parser %s", sport)
             return
-        self._store_sport(sport, events)
+        self._store_sport(sport, events, now)
         self._publish(sport, board, now)
 
     def _apply_live(self, message: dict, board: QuoteBoard, now: datetime) -> None:
@@ -1280,24 +1314,31 @@ class PinnacleSource:
         if event_id is None:
             return
         op = message.get("op")
+        added = None
         with self._lock:
             store = self._events.setdefault(sport, {})
             if op == "del":
                 removed = store.pop(event_id, None)
+                self._overview_seen.setdefault(sport, set()).discard(event_id)
                 if removed is None:
                     return
                 cluster = self._cluster_locked(sport, removed, include_self=False)
             elif op in {"add", "upd"} and isinstance(rec.get("periods"), dict):
                 current = store.get(event_id, {})
+                was_new = event_id not in store
                 incoming = dict(rec)
                 incoming["event_id"] = rec.get("event_id", event_id)
                 if op == "upd" and current:
                     store[event_id] = _merge_event(current, incoming)
                 else:
                     store[event_id] = incoming
+                if was_new:
+                    self._overview_seen.setdefault(sport, set()).add(event_id)
+                    added = store[event_id]
                 cluster = self._cluster_locked(sport, store[event_id], include_self=True)
             elif op in {"add", "upd"} and _is_matchup(rec):
                 current = store.get(event_id, {})
+                was_new = event_id not in store
                 incoming = dict(rec)
                 incoming["event_id"] = rec.get("event_id", event_id)
                 if op == "upd" and current:
@@ -1308,12 +1349,17 @@ class PinnacleSource:
                     store[event_id] = {**current, **incoming}
                 else:
                     store[event_id] = incoming
+                if was_new:
+                    self._overview_seen.setdefault(sport, set()).add(event_id)
+                    added = store[event_id]
                 cluster = self._cluster_locked(sport, store[event_id], include_self=True)
             else:
                 logger.info("pinnacle live record not passed to the parser %s %s", sport, event_id)
                 return
             cluster = list(cluster)
         self._publish_cluster(sport, event_id, cluster, board, now)
+        if added is not None:
+            log_pinnacle_events(sport, [added], now)
 
     def _cluster_locked(self, sport: str, event: dict, *, include_self: bool) -> list[dict]:
         event_id = _event_id(event)
@@ -1345,7 +1391,7 @@ class PinnacleSource:
         ids.add(event_id)
         board.replace_event(self.book, sport, ids, parsed.quotes, now)
 
-    def _store_sport(self, sport: str, events: list) -> None:
+    def _store_sport(self, sport: str, events: list, now: datetime | None = None) -> None:
         store: dict[str, dict] = {}
         for event in events:
             if not isinstance(event, dict) or not _feed_event(event):
@@ -1357,7 +1403,11 @@ class PinnacleSource:
             stored["event_id"] = event.get("event_id", event_id)
             store[event_id] = stored
         with self._lock:
+            previous = self._overview_seen.get(sport, set())
+            added = [store[event_id] for event_id in store if event_id not in previous]
             self._events[sport] = store
+            self._overview_seen[sport] = set(store)
+        log_pinnacle_events(sport, added, now or datetime.now(timezone.utc))
 
     def _publish(self, sport: str, board: QuoteBoard, now: datetime) -> None:
         with self._lock:

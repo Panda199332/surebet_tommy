@@ -13,10 +13,12 @@ import logging
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from websockets.sync.client import connect
 
 from .board import QuoteBoard
+from .event_log import append_event_log
 from .market_contract import PROTOCOL_VERSION
 from .pinnacle_wire import quotes_from_wire
 
@@ -24,6 +26,7 @@ logger = logging.getLogger("surebet.hub")
 
 CONNECT_MIN = 1.0
 CONNECT_MAX = 30.0
+OVERVIEW_LOG_PATH = Path("logs") / "pinnacle-overview.txt"
 
 
 class PinnacleHubSource:
@@ -56,6 +59,7 @@ class PinnacleHubSource:
         self._hub_silent: float | None = None
         self._protected_total = 0
         self._protected_seen = 0
+        self._overview_seen: dict[str, set[str]] = {}
 
     @property
     def connected(self) -> bool:
@@ -149,6 +153,22 @@ class PinnacleHubSource:
             self._hub_silent = 0.0
         logger.info("pinnacle hub connected %s contract=%s", self.url, contract or "-")
 
+    def _log_added_quotes(self, sport: str, quotes, now: datetime, *, full: bool, ids=None) -> None:
+        first = {}
+        for quote in quotes:
+            first.setdefault(str(quote.source_event_id), quote)
+        current = {str(item) for item in (ids if ids is not None else first)}
+        with self._lock:
+            previous = self._overview_seen.get(sport, set())
+            added = [event_id for event_id in current if event_id not in previous]
+            self._overview_seen[sport] = current if full else (previous | current)
+        rows = [
+            (now, sport, first[event_id].home, first[event_id].away)
+            for event_id in added
+            if event_id in first
+        ]
+        append_event_log(OVERVIEW_LOG_PATH, rows)
+
     def _on_snapshot(self, message: dict, now: datetime) -> None:
         board = self._board
         if board is None:
@@ -163,7 +183,9 @@ class PinnacleHubSource:
         if status in {"stale", "excluded"} or message.get("excluded") is True:
             board.exclude_sport(self.book, sport)
             return
-        board.replace_sport(self.book, sport, quotes_from_wire(message.get("quotes"), now), now)
+        quotes = quotes_from_wire(message.get("quotes"), now)
+        board.replace_sport(self.book, sport, quotes, now)
+        self._log_added_quotes(sport, quotes, now, full=True)
 
     def _on_event(self, message: dict, now: datetime) -> None:
         board = self._board
@@ -173,7 +195,9 @@ class PinnacleHubSource:
         ids = {str(item) for item in message.get("source_ids") or [] if item is not None}
         if not sport or not ids:
             return
-        board.replace_event(self.book, sport, ids, quotes_from_wire(message.get("quotes"), now), now)
+        quotes = quotes_from_wire(message.get("quotes"), now)
+        board.replace_event(self.book, sport, ids, quotes, now)
+        self._log_added_quotes(sport, quotes, now, full=False, ids=ids)
 
     def _on_remove(self, message: dict, now: datetime) -> None:
         board = self._board
@@ -184,6 +208,8 @@ class PinnacleHubSource:
         if not sport or not ids:
             return
         board.replace_event(self.book, sport, ids, [], now)
+        with self._lock:
+            self._overview_seen.setdefault(sport, set()).difference_update(ids)
 
     def _on_health(self, message: dict, now: datetime) -> None:
         with self._lock:

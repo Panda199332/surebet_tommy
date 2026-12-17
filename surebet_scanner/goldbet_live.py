@@ -43,6 +43,7 @@ from .board import QuoteBoard
 from . import markets
 from .config import DEFAULT_GOLDBET_FETCH, DEFAULT_GOLDBET_IMPERSONATE, FETCH_TLS, GOLDBET_FETCH_MODES
 from .diag import log_drop
+from .event_log import append_event_log
 from .goldbet import parse_goldbet
 from .models import LINE_QUANT, ODDS_QUANT, SPORTS, line_token, parse_decimal
 
@@ -1428,29 +1429,13 @@ def _overview_text(value: object) -> str:
     return str(value or "").replace("|", "/").replace("\r", " ").replace("\n", " ").strip()
 
 
-def log_overview_markets(events, when: datetime) -> None:
-    """Writes every parsed overview selection as time | event | market | line | odds."""
-    items = [item for event in events for item in event.list_items]
-    quotes = parse_goldbet({"ok": True, "items": items}, when).quotes
-    if not quotes:
-        return
-    stamp = when.strftime("%H:%M:%S")
-    rows = []
-    for quote in quotes:
-        raw_name = quote.goldbet.mark_name if quote.goldbet is not None else ""
-        market = raw_name or quote.market
-        if quote.side:
-            market = f"{market} {quote.side}"
-        line = line_token(quote.line) if quote.line is not None else "-"
-        rows.append(
-            f"{stamp} | {_overview_text(quote.home)} vs {_overview_text(quote.away)} | "
-            f"{_overview_text(market)} | {line} | {format(quote.odds, 'f')}"
-        )
-    path = _overview_log_path()
-    with _overview_log_lock:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write("\n".join(rows) + "\n")
+def log_overview_events(events, when: datetime) -> None:
+    """Writes only newly added overview events as time | sport | home vs away."""
+    rows = [
+        (when, event.sport, event.home, event.away)
+        for event in events
+    ]
+    append_event_log(_overview_log_path(), rows)
 
 
 _detail_log_lock = threading.Lock()
@@ -2449,6 +2434,7 @@ class GoldbetLiveSource:
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._events: dict[str, LiveEvent] = {}
+        self._overview_seen: dict[str, set[str]] = {}
         self._spread_cursor: dict[str, int] = {}
         self._items: list[dict] | None = None
         self._success_at: datetime | None = None
@@ -2611,6 +2597,11 @@ class GoldbetLiveSource:
         for name in parsed.bad_names:
             log_drop(logger, name, "goldbet name split failed %s", name)
         with self._lock:
+            affected = set(self.sports) if replace_sports is None else set(replace_sports)
+            old_ids: dict[str, set[str]] = {}
+            for event_id, event in self._events.items():
+                if event.sport in affected:
+                    old_ids.setdefault(event.sport, set()).add(event_id)
             if replace_sports is None:
                 merged: dict[str, LiveEvent] = {}
             else:
@@ -2619,6 +2610,7 @@ class GoldbetLiveSource:
                     for event_id, event in self._events.items()
                     if event.sport not in replace_sports
                 }
+            added: list[LiveEvent] = []
             for event in parsed.events:
                 old = self._events.get(event.event_id)
                 if old is not None and old.detail_items is not None:
@@ -2627,10 +2619,18 @@ class GoldbetLiveSource:
                     if not event.score:
                         event.score = old.score
                 merged[event.event_id] = event
+                if event.sport in affected and event.event_id not in old_ids.get(event.sport, set()):
+                    added.append(event)
             self._events = merged
+            for sport in affected:
+                self._overview_seen[sport] = {
+                    event_id for event_id, event in merged.items() if event.sport == sport
+                }
             empty = not merged
+        when = self._now()
         if empty:
-            self.publish(self._now())
+            self.publish(when)
+        log_overview_events(added, when)
 
     def _issue_overview(self, sport: str) -> int:
         with self._lock:
@@ -2775,12 +2775,17 @@ class GoldbetLiveSource:
                         event.score = old.score
                 merged[event.event_id] = event
             self._events = merged
+            sport_events = [event for event in parsed.events if event.sport == sport]
+            current_ids = {event.event_id for event in sport_events}
+            previous_ids = self._overview_seen.get(sport, set())
+            added = [event for event in sport_events if event.event_id not in previous_ids]
+            self._overview_seen[sport] = current_ids
             self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
             gen = self._sport_gen[sport]
             items = self._sport_items_locked(sport)
         when = self._now()
         self._remember_quotes(sport, items, when, gen)
-        log_overview_markets([event for event in parsed.events if event.sport == sport], when)
+        log_overview_events(added, when)
         return True
 
     def take_overview_diag(self) -> dict:

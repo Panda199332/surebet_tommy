@@ -255,6 +255,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Alabama Crimson Tide",
+      "canonical": "alabama crimson tide"
+    },
+    {
+      "book": "goldbet",
       "raw": "Alame, R",
       "canonical": "alame"
     },
@@ -477,6 +482,11 @@
       "book": "goldbet",
       "raw": "Baker, Nikolas",
       "canonical": "baker nikolas"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Ball State Cardinals",
+      "canonical": "ball state cardinals"
     },
     {
       "book": "goldbet",
@@ -1082,6 +1092,11 @@
       "book": "goldbet",
       "raw": "Clube do Remo",
       "canonical": "clube do remo"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Coastal Carolina Chanticleers",
+      "canonical": "coastal carolina chanticleers"
     },
     {
       "book": "goldbet",
@@ -1705,6 +1720,16 @@
     },
     {
       "book": "goldbet",
+      "raw": "Georgia Southern Eagles",
+      "canonical": "georgia southern eagles"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Georgia State Panthers",
+      "canonical": "georgia state panthers"
+    },
+    {
+      "book": "goldbet",
       "raw": "Ghetu, G",
       "canonical": "ghetu"
     },
@@ -2077,6 +2102,11 @@
       "book": "goldbet",
       "raw": "Jaguares de Cordoba",
       "canonical": "jaguares de cordoba"
+    },
+    {
+      "book": "goldbet",
+      "raw": "James Madison Dukes",
+      "canonical": "james madison dukes"
     },
     {
       "book": "goldbet",
@@ -2575,6 +2605,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "Marshall Thundering Herd",
+      "canonical": "marshall thundering herd"
+    },
+    {
+      "book": "goldbet",
       "raw": "Marti Pujolras, A",
       "canonical": "marti pujolras"
     },
@@ -3020,6 +3055,16 @@
     },
     {
       "book": "goldbet",
+      "raw": "Oakland Golden Grizzlies",
+      "canonical": "oakland golden grizzlies"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Ohio Bobcats",
+      "canonical": "ohio bobcats"
+    },
+    {
+      "book": "goldbet",
       "raw": "Okinawa Ryukyu Golden Kings",
       "canonical": "okinawa ryukyu golden kings"
     },
@@ -3027,6 +3072,11 @@
       "book": "goldbet",
       "raw": "Oklahoma City Thunder",
       "canonical": "oklahoma city thunder"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Old Dominion Monarchs",
+      "canonical": "old dominion monarchs"
     },
     {
       "book": "goldbet",
@@ -3297,6 +3347,11 @@
       "book": "goldbet",
       "raw": "Philippine Army",
       "canonical": "philippine army"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Phoenix Suns",
+      "canonical": "phoenix suns"
     },
     {
       "book": "goldbet",
@@ -3930,6 +3985,11 @@
     },
     {
       "book": "goldbet",
+      "raw": "South Florida Bulls",
+      "canonical": "south florida bulls"
+    },
+    {
+      "book": "goldbet",
       "raw": "Spartak Hluk",
       "canonical": "spartak hluk"
     },
@@ -4147,6 +4207,11 @@
       "book": "goldbet",
       "raw": "Tokyo United Basketball Club",
       "canonical": "tokyo united basketball club"
+    },
+    {
+      "book": "goldbet",
+      "raw": "Toledo Rockets",
+      "canonical": "toledo rockets"
     },
     {
       "book": "goldbet",
@@ -4407,6 +4472,11 @@
       "book": "goldbet",
       "raw": "West Georgia Wolves",
       "canonical": "west georgia wolves"
+    },
+    {
+      "book": "goldbet",
+      "raw": "West Virginia Mountaineers",
+      "canonical": "west virginia mountaineers"
     },
     {
       "book": "goldbet",
@@ -4725,6 +4795,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Alabama",
+      "canonical": "alabama crimson tide"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Alafia Ayeni",
       "canonical": "ayeni alafia"
     },
@@ -5032,6 +5107,11 @@
       "book": "pinnacle",
       "raw": "Baish",
       "canonical": "baish"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Ball State",
+      "canonical": "ball state cardinals"
     },
     {
       "book": "pinnacle",
@@ -5462,6 +5542,11 @@
       "book": "pinnacle",
       "raw": "Club Tijuana",
       "canonical": "club tijuana de caliente"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Coastal Carolina",
+      "canonical": "coastal carolina chanticleers"
     },
     {
       "book": "pinnacle",
@@ -6115,6 +6200,16 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Georgia Southern",
+      "canonical": "georgia southern eagles"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Georgia State",
+      "canonical": "georgia state panthers"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Georgii Kravchenko",
       "canonical": "kravchenko georgii"
     },
@@ -6492,6 +6587,11 @@
       "book": "pinnacle",
       "raw": "Jakub Filip",
       "canonical": "filip"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "James Madison",
+      "canonical": "james madison dukes"
     },
     {
       "book": "pinnacle",
@@ -7195,6 +7295,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Marshall",
+      "canonical": "marshall thundering herd"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Marta Lombardini",
       "canonical": "lombardini marta"
     },
@@ -7700,6 +7805,16 @@
     },
     {
       "book": "pinnacle",
+      "raw": "Oakland",
+      "canonical": "oakland golden grizzlies"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Ohio",
+      "canonical": "ohio bobcats"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Oklahoma City Thunder",
       "canonical": "oklahoma city thunder"
     },
@@ -7707,6 +7822,11 @@
       "book": "pinnacle",
       "raw": "Oksana Selekhmeteva",
       "canonical": "selekhmeteva oksana"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Old Dominion",
+      "canonical": "old dominion monarchs"
     },
     {
       "book": "pinnacle",
@@ -7942,6 +8062,11 @@
       "book": "pinnacle",
       "raw": "Philippine Army",
       "canonical": "philippine army"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Phoenix Suns",
+      "canonical": "phoenix suns"
     },
     {
       "book": "pinnacle",
@@ -8445,6 +8570,11 @@
     },
     {
       "book": "pinnacle",
+      "raw": "South Florida",
+      "canonical": "south florida bulls"
+    },
+    {
+      "book": "pinnacle",
       "raw": "Spartak Hluk",
       "canonical": "spartak hluk"
     },
@@ -8612,6 +8742,11 @@
       "book": "pinnacle",
       "raw": "Tokyo United BC",
       "canonical": "tokyo united basketball club"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "Toledo",
+      "canonical": "toledo rockets"
     },
     {
       "book": "pinnacle",
@@ -8807,6 +8942,11 @@
       "book": "pinnacle",
       "raw": "West Georgia",
       "canonical": "west georgia wolves"
+    },
+    {
+      "book": "pinnacle",
+      "raw": "West Virginia",
+      "canonical": "west virginia mountaineers"
     },
     {
       "book": "pinnacle",
