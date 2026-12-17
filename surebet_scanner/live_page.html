@@ -292,6 +292,11 @@ label.off { opacity: .4; }
       <legend>Lines</legend>
       <label><input type="checkbox" id="hideInteger"> Hide integer values</label>
       <label><input type="checkbox" id="hideQuarter"> Hide quarter values</label>
+      <label><input type="checkbox" id="compareSameLine"> Compare with the same line in pinnacle</label>
+      <div class="pair">
+        <input id="minSameLineDiff" type="number" step="0.01" value="0.08" placeholder="Min odds diff">
+        <input id="maxSameLineDiff" type="number" step="0.01" value="0.5" placeholder="Max odds diff">
+      </div>
     </fieldset>
   </form>
   </aside>
@@ -451,6 +456,9 @@ function specFromForm() {
     markets: checked("[data-market]"),
     hideInteger: document.getElementById("hideInteger").checked,
     hideQuarter: document.getElementById("hideQuarter").checked,
+    compareSameLine: document.getElementById("compareSameLine").checked,
+    minSameLineDiff: document.getElementById("minSameLineDiff").value,
+    maxSameLineDiff: document.getElementById("maxSameLineDiff").value,
     euroSplit: true
   };
 }
@@ -475,6 +483,9 @@ function applySpec(spec) {
   setChecked("[data-market]", spec.markets);
   document.getElementById("hideInteger").checked = Boolean(spec.hideInteger);
   document.getElementById("hideQuarter").checked = Boolean(spec.hideQuarter);
+  document.getElementById("compareSameLine").checked = Boolean(spec.compareSameLine);
+  document.getElementById("minSameLineDiff").value = spec.minSameLineDiff ?? "0.08";
+  document.getElementById("maxSameLineDiff").value = spec.maxSameLineDiff ?? "0.5";
   syncAvailability();
 }
 
@@ -881,7 +892,7 @@ function noteLatency(data) {
 
 async function tick() {
   const [tipsResult, eventsResult] = await Promise.allSettled([
-    fetch("/api/tips?gate_only=1").then(response => {
+    fetch("/api/tips").then(response => {
       if (!response.ok) throw new Error(String(response.status));
       return response.json();
     }),

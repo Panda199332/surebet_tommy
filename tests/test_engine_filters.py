@@ -131,5 +131,44 @@ class FilterScopedEngineTests(unittest.TestCase):
         self.assertEqual(len(result.opened), 1)
 
 
+    def test_checked_same_line_requires_matching_pinnacle_and_diff_range(self):
+        rows = [
+            event(
+                [
+                    q(book="goldbet", side=OVER, odds=Decimal("2.10")),
+                    q(book="pinnacle", side=OVER, odds=Decimal("2.00"), source_event_id="2"),
+                    q(book="pinnacle", side=UNDER, odds=Decimal("2.10"), source_event_id="2"),
+                ]
+            )
+        ]
+        ok = LiveFilter(compare_same_line=True)
+        self.assertEqual(len(SurebetEngine(Settings()).update(rows, NOW, [ok]).opened), 1)
+
+        low = LiveFilter(compare_same_line=True, min_same_line_diff=Decimal("0.11"))
+        self.assertEqual(SurebetEngine(Settings()).update(rows, NOW, [low]).opened, ())
+
+        missing = [
+            event(
+                [
+                    q(book="goldbet", side=OVER, odds=Decimal("2.10")),
+                    q(book="pinnacle", side=UNDER, odds=Decimal("2.10"), source_event_id="2"),
+                ]
+            )
+        ]
+        self.assertEqual(SurebetEngine(Settings()).update(missing, NOW, [ok]).opened, ())
+
+    def test_unchecked_same_line_skips_the_pinnacle_bar(self):
+        rows = [
+            event(
+                [
+                    q(book="goldbet", side=OVER, odds=Decimal("2.10")),
+                    q(book="pinnacle", side=UNDER, odds=Decimal("2.10"), source_event_id="2"),
+                ]
+            )
+        ]
+        result = SurebetEngine(Settings()).update(rows, NOW, [LiveFilter()])
+        self.assertEqual(len(result.opened), 1)
+        self.assertIn("same_line_skipped", result.opened[0].flags)
+
 if __name__ == "__main__":
     unittest.main()

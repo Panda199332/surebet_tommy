@@ -103,7 +103,11 @@ class SurebetEngine:
             compared = 0
             for index, spec in enumerate(specs):
                 stats.scope = f"filter{index}"
-                part_found, part_views, part_compared = self._scan(_restrict(matches, spec, stats), now)
+                part_found, part_views, part_compared = self._scan(
+                    _restrict(matches, spec, stats, now, self.settings.max_leg_age),
+                    now,
+                    spec.compare_same_line,
+                )
                 compared = max(compared, part_compared)
                 # The age rule is judged when the page or tips show a row. Judging it
                 # here would drop a new row before it could ever grow old.
@@ -161,7 +165,7 @@ class SurebetEngine:
             stats.item("closed", reason.replace(":", "_"), item)
 
     def _scan(
-        self, matches: list[MatchedEvent], now: datetime
+        self, matches: list[MatchedEvent], now: datetime, same_line_checked: bool = True
     ) -> tuple[dict[str, Surebet], list[Surebet], int]:
         stats = self.stats
         found: dict[str, Surebet] = {}
@@ -174,6 +178,8 @@ class SurebetEngine:
                 self.settings.require_score,
                 tolerance,
             )
+            if not same_line_checked:
+                flags = flags + ("same_line_skipped",)
             if not allowed:
                 reason = _score_reason(event, tolerance)
                 stats.drop("scan", reason, event)
@@ -295,7 +301,31 @@ class SurebetEngine:
         return found, views, compared
 
 
-def _restrict(matches: list[MatchedEvent], spec, stats=NULL_STATS) -> list[MatchedEvent]:
+def _same_line_bar(quote: Quote, event: MatchedEvent, now: datetime | None, max_age) -> Decimal | None:
+    if now is None or max_age is None:
+        return None
+    best: Decimal | None = None
+    line = line_token(quote.line)
+    for other in event.quotes:
+        if (
+            other.book != "pinnacle"
+            or other.sport != quote.sport
+            or other.period != quote.period
+            or other.market != quote.market
+            or other.side != quote.side
+            or line_token(other.line) != line
+        ):
+            continue
+        if now - other.received_at > max_age:
+            continue
+        if best is None or other.odds > best:
+            best = other.odds
+    return best
+
+
+def _restrict(
+    matches: list[MatchedEvent], spec, stats=NULL_STATS, now: datetime | None = None, max_age=None
+) -> list[MatchedEvent]:
     """Keep only the quotes one filter can use; its other rules apply to the result."""
     restricted: list[MatchedEvent] = []
     for event in matches:
@@ -312,6 +342,19 @@ def _restrict(matches: list[MatchedEvent], spec, stats=NULL_STATS) -> list[Match
                 stats.count("restrict", "min_odds", quote.sport, quote.period, quote.market, event.id)
             elif spec.max_odds is not None and quote.odds > spec.max_odds:
                 stats.count("restrict", "max_odds", quote.sport, quote.period, quote.market, event.id)
+            elif quote.book == "goldbet" and spec.compare_same_line:
+                bar = _same_line_bar(quote, event, now, max_age)
+                if bar is None:
+                    stats.count("restrict", "same_line_missing", quote.sport, quote.period, quote.market, event.id)
+                    continue
+                diff = quote.odds - bar
+                if spec.min_same_line_diff is not None and diff < spec.min_same_line_diff:
+                    stats.count("restrict", "same_line_diff_low", quote.sport, quote.period, quote.market, event.id)
+                    continue
+                if spec.max_same_line_diff is not None and diff > spec.max_same_line_diff:
+                    stats.count("restrict", "same_line_diff_high", quote.sport, quote.period, quote.market, event.id)
+                    continue
+                quotes.append(quote)
             else:
                 quotes.append(quote)
         if quotes:

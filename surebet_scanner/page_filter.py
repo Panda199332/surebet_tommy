@@ -89,6 +89,9 @@ class LiveFilter:
     markets: frozenset[str] = frozenset(MARKET_GROUPS)
     hide_integer: bool = False
     hide_quarter: bool = False
+    compare_same_line: bool = False
+    min_same_line_diff: Decimal | None = Decimal("0.08")
+    max_same_line_diff: Decimal | None = Decimal("0.5")
 
 
 @dataclass(frozen=True)
@@ -201,6 +204,8 @@ def _goldbet_longer_reason(
     Without `margin`, Goldbet must be strictly longer. With a margin (Tennis),
     Goldbet must beat Pin by at least that many decimal odds points.
     """
+    if "same_line_skipped" in (surebet.flags or ()):
+        return None
     if surebet.market in _LONGER_EXEMPT_ITEMS:
         return None
     gold = next((leg for leg in surebet.legs if leg.book == "goldbet"), None)
@@ -359,6 +364,9 @@ def _parse_spec(item: object) -> LiveFilter | None:
             markets=_names(item, "markets", MARKET_GROUPS),
             hide_integer=bool(item.get("hideInteger")),
             hide_quarter=bool(item.get("hideQuarter")),
+            compare_same_line=bool(item.get("compareSameLine")),
+            min_same_line_diff=_bound(item.get("minSameLineDiff", "0.08")),
+            max_same_line_diff=_bound(item.get("maxSameLineDiff", "0.5")),
         )
     except (InvalidOperation, ValueError, TypeError):
         return None

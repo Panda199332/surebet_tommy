@@ -127,8 +127,8 @@ class Scanner:
             if register:
                 register(detail_ids)
         allowed = self._allowed_matches(matches)
-        listed = self._price_edge_matches(allowed, now)
         specs = getattr(self.sink, "specs", ())
+        listed = allowed if specs else self._price_edge_matches(allowed, now)
         result = self.engine.update(listed, now, specs or None)
         result = annotate(result, listed, now, self.settings.max_leg_age)
         computed = clock()

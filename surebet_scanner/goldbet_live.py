@@ -1445,14 +1445,57 @@ def _detail_log_path() -> Path:
     return RAW_LOG_PATH.with_name("goldbet-detail.txt")
 
 
+def _detail_quote_lines(payload: dict, quotes, labels) -> tuple[int, list[str]]:
+    raw = payload.get("mktWbD")
+    raw_nodes = _market_nodes(raw)
+    raw_groups: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for market in raw_nodes:
+        name = str(market.get("mn") or "").strip() or "(empty)"
+        for line, selections, group_key in _selection_groups(market):
+            period = _period_from_labels(selections, group_key) or "-"
+            for row in selections:
+                side = str(row.get("sn") or "").strip()
+                odds = _odds_text(row.get("ov"))
+                if not side or odds is None:
+                    continue
+                line_text = line_token(line) if line is not None else "-"
+                raw_groups.setdefault((name, period), []).append((line_text, side, odds))
+    lines = [f"RAW_COUNT | markets={len(raw_nodes)}"]
+    for (name, period), rows in sorted(raw_groups.items()):
+        parts = [f"{line} {side}({odds})" for line, side, odds in rows]
+        lines.append(f"RAW | {_overview_text(name)}({period}) | " + " | ".join(parts))
+
+    parsed: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for quote in quotes:
+        raw_name = quote.goldbet.mark_name if quote.goldbet is not None else ""
+        name = raw_name or quote.market
+        line_text = line_token(quote.line) if quote.line is not None else "-"
+        parsed.setdefault((name, quote.period), []).append(
+            (line_text, quote.side, format(quote.odds, "f"))
+        )
+    lines.append(f"PARSED_COUNT | markets={len(parsed)}")
+    for (name, period), rows in sorted(parsed.items()):
+        parts = [f"{line} {side}({odds})" for line, side, odds in rows]
+        lines.append(f"PARSED | {_overview_text(name)}({period}) | " + " | ".join(parts))
+    for label in labels:
+        lines.append(f"REFUSED | {_overview_text(label)}")
+    return len(raw_nodes), lines
+
+
 def log_detail_batch(call_no: int, requested_at: datetime, entries, deadline: float) -> None:
     rows = [f"=== [{call_no}] {requested_at.strftime('%H:%M:%S')} ==="]
-    for index, (elapsed, sport, home, away, markets) in enumerate(entries, start=1):
-        shown = str(markets) if markets is not None else "ERROR"
+    for index, item in enumerate(entries, start=1):
+        elapsed, sport, home, away, markets, raw_count, detail_lines = item
+        if markets is None:
+            shown = "ERROR"
+        else:
+            shown = f"parsed={markets} raw={raw_count if raw_count is not None else '-'}"
         rows.append(
             f"{index}. +{elapsed:.3f}s | {_overview_text(sport)} | "
             f"{_overview_text(home)} vs {_overview_text(away)} | {shown}"
         )
+        for line in detail_lines:
+            rows.append(f"   {line}")
     rows.append(f"=== 마감 +{deadline:.3f}s ===")
     path = _detail_log_path()
     with _detail_log_lock:
@@ -3229,7 +3272,7 @@ class GoldbetLiveSource:
                 "error": "no_response",
                 "via": "detail",
             }
-            entry, markets = self._apply_detail_row(
+            entry, markets, raw_count, detail_lines = self._apply_detail_row(
                 event, result, seqs.get(event_id, 0), before
             )
             diag_rows.append(entry)
@@ -3242,6 +3285,8 @@ class GoldbetLiveSource:
                     event.home,
                     event.away,
                     markets,
+                    raw_count,
+                    detail_lines,
                 )
             )
         deadline = time.monotonic() - started
@@ -3314,7 +3359,7 @@ class GoldbetLiveSource:
                 eid=eid,
                 via=result.get("via"),
             )
-            return entry, None
+            return entry, None, None, []
         body_text = result.get("body") or ""
         try:
             payload = json.loads(body_text)
@@ -3328,7 +3373,7 @@ class GoldbetLiveSource:
                 via=result.get("via"),
                 body_head=body_text[:200],
             )
-            return entry, None
+            return entry, None, None, []
         log_raw("detail", payload, url=detail_url, status=status if status is not None else 200)
         applied = apply_detail(event, payload)
         if applied is None:
@@ -3340,17 +3385,17 @@ class GoldbetLiveSource:
                 eid=eid,
                 via=result.get("via"),
             )
-            return entry, None
+            return entry, None, None, []
         score, items, labels = applied
         for label in labels:
             log_drop(logger, label, "goldbet label dropped %s", label)
         with self._lock:
             if seq < self._detail_applied.get(event.event_id, 0):
-                return entry, None
+                return entry, None, None, []
             self._detail_applied[event.event_id] = seq
             current = self._events.get(event.event_id)
             if current is None:
-                return entry, None
+                return entry, None, None, []
             current.score = score or current.score
             current.list_items = _retarget_score(current.list_items, current.score)
             current.detail_items = items
@@ -3368,7 +3413,8 @@ class GoldbetLiveSource:
             sport, sport_items, self._now(), gen, {event.event_id}
         )
         quotes = parse_goldbet({"ok": True, "items": items}, self._now()).quotes
-        return entry, len({(quote.market, quote.period) for quote in quotes})
+        raw_count, detail_lines = _detail_quote_lines(payload, quotes, labels)
+        return entry, len({(quote.market, quote.period) for quote in quotes}), raw_count, detail_lines
 
     def detail_pause(self, seconds: float, jobs: int, key: str = "*") -> float:
         with self._lock:

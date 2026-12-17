@@ -93,8 +93,10 @@ class DetailBatchTests(unittest.TestCase):
         lines = [line for line in text.splitlines() if re.match(r"^\d+\. \+", line)]
         self.assertEqual(len(lines), 30)
         self.assertTrue(
-            all(re.match(r"^\d+\. \+\d+\.\d{3}s \| Soccer \| Home \d+ vs Away \d+ \| \d+$", line) for line in lines)
+            all(re.match(r"^\d+\. \+\d+\.\d{3}s \| Soccer \| Home \d+ vs Away \d+ \| parsed=\d+ raw=\d+$", line) for line in lines)
         )
+        self.assertIn("RAW | Handicap(-) | -1.5 1(1.800) | -1.5 2(2.000)", text)
+        self.assertIn("PARSED | Handicap(FT) | -1.5 Home(1.800) | -1.5 Away(2.000)", text)
 
     def test_missing_detail_logs_error_row_and_closes_batch(self):
         source = self.source_with_events(1)
