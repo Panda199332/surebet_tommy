@@ -398,7 +398,7 @@ class ParserTests(unittest.TestCase):
             {("1H", "Total", OVER, "1.5"), ("1H", "Total", UNDER, "1.5")},
         )
 
-    def test_unchanged_goldbet_odds_keep_their_received_at(self):
+    def test_unchanged_goldbet_odds_refresh_confirmation_but_keep_change_time(self):
         source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
         event = LiveEvent(
             sport="Soccer",
@@ -436,6 +436,7 @@ class ParserTests(unittest.TestCase):
             if quote.market == "Total" and quote.side == OVER
         ][0]
         self.assertEqual(first.received_at, NOW)
+        self.assertEqual(first.price_changed_at, NOW)
         later = NOW + timedelta(seconds=4)
         source._sport_gen["Soccer"] = 2
         source._remember_quotes("Soccer", items, later, 2)
@@ -445,7 +446,49 @@ class ParserTests(unittest.TestCase):
             if quote.market == "Total" and quote.side == OVER
         ][0]
         self.assertEqual(again.odds, Decimal("1.95"))
-        self.assertEqual(again.received_at, NOW)
+        self.assertEqual(again.received_at, later)
+        self.assertEqual(again.price_changed_at, NOW)
+
+    def test_detail_confirmation_refreshes_only_its_own_event(self):
+        source = GoldbetLiveSource(runner=lambda _source: None, now=lambda: NOW)
+        first = LiveEvent(
+            sport="Soccer", sid="1", event_id="10", league="Serie A",
+            home="Inter", away="Milan", score="0-0",
+        )
+        second = LiveEvent(
+            sport="Soccer", sid="1", event_id="11", league="Serie A",
+            home="Roma", away="Lazio", score="1-0",
+        )
+        market = {
+            "mn": "Under/Over",
+            "ms": {
+                "line": {
+                    "sl": "2.5",
+                    "asl": [
+                        {"sn": "Over", "ov": 1.95, "ms": 1, "sNL": ""},
+                        {"sn": "Under", "ov": 1.90, "ms": 1, "sNL": ""},
+                    ],
+                }
+            },
+        }
+        items_a, _ = markets_to_items({"uo": market}, first)
+        items_b, _ = markets_to_items({"uo": market}, second)
+        board = QuoteBoard()
+        source._board = board
+        source._sport_gen["Soccer"] = 1
+        source._remember_quotes("Soccer", items_a + items_b, NOW, 1, {"10", "11"})
+        later = NOW + timedelta(seconds=4)
+        source._sport_gen["Soccer"] = 2
+        source._remember_quotes("Soccer", items_a + items_b, later, 2, {"10"})
+        quotes = {
+            quote.source_event_id: quote
+            for quote in board.active(later, timedelta(seconds=30))
+            if quote.side == OVER
+        }
+        self.assertEqual(quotes["10"].received_at, later)
+        self.assertEqual(quotes["10"].price_changed_at, NOW)
+        self.assertEqual(quotes["11"].received_at, NOW)
+        self.assertEqual(quotes["11"].price_changed_at, NOW)
 
     def test_tennis_match_winner_is_full_time_moneyline(self):
         parsed = parse_leo(

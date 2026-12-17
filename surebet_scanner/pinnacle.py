@@ -141,6 +141,7 @@ _PERIOD_BY_DESCRIPTION = {
 _GAMES_SUFFIX = re.compile(r"\s*\(Games\)\s*$", re.IGNORECASE)
 _DERIVATIVE_NAME = re.compile(r"\s*\([^)]+\)\s*$")
 _DESIGNATION = {"home": HOME, "away": AWAY, "draw": DRAW}
+PLACEHOLDER_NAMES = frozenset({"?", "??", "tbd", "unknown", "-", "n/a", "na"})
 _DC_DESIGNATION = {
     "1x": "1X",
     "x2": "X2",
@@ -370,7 +371,7 @@ def _matchup_quotes(
         return []
     home_name = str(home.get("name") or "").strip()
     away_name = str(away.get("name") or "").strip()
-    if not home_name or not away_name:
+    if not _valid_names(home_name, away_name):
         return []
     games = bool(_GAMES_SUFFIX.search(home_name) and _GAMES_SUFFIX.search(away_name))
     if (_DERIVATIVE_NAME.search(home_name) or _DERIVATIVE_NAME.search(away_name)) and not games:
@@ -682,7 +683,7 @@ def _event_quotes(event, names_from, sport, kind, received_at, note) -> tuple[li
         return [], []
     home = _clean_name(names_from.get("home"))
     away = _clean_name(names_from.get("away"))
-    if not home or not away:
+    if not _valid_names(home, away):
         return [], []
     league = str(names_from.get("league_name") or names_from.get("league") or "")
     score = _match_score(names_from if names_from.get("state") else event, sport)
@@ -841,6 +842,28 @@ def _clean_name(value: object) -> str:
     return _GAMES_SUFFIX.sub("", text).strip()
 
 
+def is_placeholder_name(value: object) -> bool:
+    return _clean_name(value).casefold() in PLACEHOLDER_NAMES
+
+
+def _valid_names(home: object, away: object) -> bool:
+    return bool(home and away and not is_placeholder_name(home) and not is_placeholder_name(away))
+
+
+def _valid_event(event: dict) -> bool:
+    names = _display_names(event)
+    return names is not None and _valid_names(names[0], names[1])
+
+
+def _invalid_event_identity(event: dict) -> bool:
+    """A full record with placeholder names; partial updates without names are fine."""
+    if event.get("home") is not None or event.get("away") is not None:
+        return not _valid_names(event.get("home"), event.get("away"))
+    if event.get("participants") is not None:
+        return _display_names(event) is None
+    return False
+
+
 def _pinnacle_overview_path() -> Path:
     return RAW_LOG_PATH.with_name("pinnacle-overview.txt")
 
@@ -848,7 +871,7 @@ def _pinnacle_overview_path() -> Path:
 def _display_names(event: dict) -> tuple[str, str] | None:
     home = _clean_name(event.get("home"))
     away = _clean_name(event.get("away"))
-    if home and away:
+    if _valid_names(home, away):
         return home, away
     participants = event.get("participants")
     if isinstance(participants, list):
@@ -857,7 +880,7 @@ def _display_names(event: dict) -> tuple[str, str] | None:
         if home_row is not None and away_row is not None:
             home = str(home_row.get("name") or "").strip()
             away = str(away_row.get("name") or "").strip()
-            if home and away:
+            if _valid_names(home, away):
                 return home, away
     return None
 
@@ -1362,6 +1385,17 @@ class PinnacleSource:
         if event_id is None:
             return
         op = message.get("op")
+        if op in {"add", "upd"} and _invalid_event_identity(rec):
+            with self._lock:
+                removed = self._events.get(sport, {}).pop(event_id, None)
+                cluster = (
+                    self._cluster_locked(sport, removed, include_self=False)
+                    if removed is not None
+                    else []
+                )
+            if removed is not None:
+                self._publish_cluster(sport, event_id, list(cluster), board, now)
+            return
         added = None
         with self._lock:
             store = self._events.setdefault(sport, {})
@@ -1449,7 +1483,11 @@ class PinnacleSource:
     def _store_sport(self, sport: str, events: list, now: datetime | None = None) -> None:
         store: dict[str, dict] = {}
         for event in events:
-            if not isinstance(event, dict) or not _feed_event(event):
+            if (
+                not isinstance(event, dict)
+                or not _feed_event(event)
+                or not _valid_event(event)
+            ):
                 continue
             event_id = _event_id(event)
             if event_id is None:

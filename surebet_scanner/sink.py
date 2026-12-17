@@ -69,6 +69,7 @@ class SurebetSink:
         self.event_board: dict = {"goldbet": [], "pinnacle": [], "matched": []}
         self.ev_max_age = None
         self._match_ids: set[str] = set()
+        self.match_diff_logging = True
         self._pending_keys: set[tuple] = set()
         self._compare_lines: dict[str, str] = {}
 
@@ -132,12 +133,16 @@ class SurebetSink:
             logger.info("compare removed %s", key)
         self._compare_lines = current
 
+    def log_match_once(self, match: MatchedEvent) -> None:
+        logger.info("%s", _match_text(match))
+
     def _log_matches(self, matches: list[MatchedEvent]) -> None:
         current = {item.id: item for item in matches}
-        for key in sorted(set(current) - self._match_ids):
-            logger.info("%s", _match_text(current[key]))
-        for key in sorted(self._match_ids - set(current)):
-            logger.info("match removed %s", key)
+        if self.match_diff_logging:
+            for key in sorted(set(current) - self._match_ids):
+                logger.info("%s", _match_text(current[key]))
+            for key in sorted(self._match_ids - set(current)):
+                logger.info("match removed %s", key)
         self._match_ids = set(current)
 
     def _log_pending(self, pending: list[Pending]) -> None:

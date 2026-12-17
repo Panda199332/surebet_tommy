@@ -21,7 +21,7 @@ from .match import AliasBook, EventMatcher, MatchedEvent, RawEvent, refresh_matc
 from .match_compare import log_match_comparisons, log_pinnacle_comparisons
 from .models import MONEYLINE, OVER, TOTAL, UNDER, CycleResult
 from .page_filter import TipGate
-from .pinnacle import PinnacleApi, PinnacleSource
+from .pinnacle import PinnacleApi, PinnacleSource, is_placeholder_name
 from .price_edge import goldbet_beats_pinnacle
 from .sink import SurebetSink
 
@@ -75,6 +75,7 @@ class Scanner:
         self._g2p: dict[tuple[str, str], tuple[str, str]] = {}
         self._p2g: dict[tuple[str, str], tuple[str, str]] = {}
         self._live_match_dirty = False
+        self._logged_match_ids: set[str] = set()
 
     def run_once(self) -> CycleResult:
         now = self.clock()
@@ -102,6 +103,7 @@ class Scanner:
                 "full match",
             )
         else:
+            self.sink.match_diff_logging = False
             overview_changed = marker != self._overview_marker
             self._overview_marker = marker
             self._sync_live_events(quotes, now, overview_changed)
@@ -230,6 +232,10 @@ class Scanner:
     def _raw_events(self, quotes) -> dict[tuple[str, str, str], RawEvent]:
         grouped: dict[tuple[str, str, str], list] = {}
         for quote in quotes:
+            if quote.book == "pinnacle" and (
+                is_placeholder_name(quote.home) or is_placeholder_name(quote.away)
+            ):
+                continue
             grouped.setdefault(
                 (quote.book, quote.sport, str(quote.source_event_id)), []
             ).append(quote)
@@ -270,6 +276,7 @@ class Scanner:
             if source_id is not None and (match.sport, str(source_id)) == key:
                 self._registered_matches.pop(match_id, None)
                 self._match_seen.pop(match_id, None)
+                self._logged_match_ids.discard(match_id)
                 break
 
     def _match_live_events(self, now) -> None:
@@ -299,6 +306,11 @@ class Scanner:
                 self._p2g[pin_key] = gold_key
                 self._registered_matches[match.id] = match
                 self._match_seen[match.id] = now
+                if match.id not in self._logged_match_ids:
+                    log_match = getattr(self.sink, "log_match_once", None)
+                    if log_match is not None:
+                        log_match(match)
+                    self._logged_match_ids.add(match.id)
 
     def _matching_quotes(self, active_quotes) -> list:
         seen = {

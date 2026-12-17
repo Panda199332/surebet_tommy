@@ -156,6 +156,8 @@ class Quote:
     # The market text the book sent, kept so a derivative market (corners, cards,
     # team totals) can be refused even when its key would look ordinary.
     label: str = ""
+    # When the odds last changed, kept apart from the last confirmation time.
+    price_changed_at: Optional[datetime] = None
 
     @property
     def key(self) -> MarketKey:

@@ -2736,7 +2736,14 @@ class GoldbetLiveSource:
             dict(sorted(keys.items())),
         )
 
-    def _remember_quotes(self, sport: str, items: list[dict], when: datetime, gen: int) -> None:
+    def _remember_quotes(
+        self,
+        sport: str,
+        items: list[dict],
+        when: datetime,
+        gen: int,
+        confirmed_ids: set[str] | None = None,
+    ) -> None:
         parsed = parse_goldbet({"ok": True, "items": items}, when)
         for label in parsed.unknown_labels:
             log_drop(logger, label, "goldbet label dropped %s", label)
@@ -2745,17 +2752,29 @@ class GoldbetLiveSource:
         with self._lock:
             if self._sport_gen.get(sport) != gen:
                 return
-            # Overview republishes merged detail rows every cycle. An unchanged
-            # price must keep the stamp from when it last moved, or tip age gates
-            # see a fresh quote while the site odds are already old.
+            # A successful overview or detail confirms the quote is still offered.
+            # Keep the price-change time separate so diagnostics can still tell how
+            # long the odds themselves have been unchanged.
             previous = {_board_quote_key(quote): quote for quote in self._quotes.get(sport, [])}
             quotes = []
             for quote in parsed.quotes:
                 old = previous.get(_board_quote_key(quote))
                 if old is not None and old.odds == quote.odds:
-                    quotes.append(replace(quote, received_at=old.received_at))
+                    confirmed = (
+                        confirmed_ids is None
+                        or str(quote.source_event_id) in confirmed_ids
+                    )
+                    quotes.append(
+                        replace(
+                            quote,
+                            received_at=when if confirmed else old.received_at,
+                            price_changed_at=old.price_changed_at or old.received_at,
+                        )
+                    )
                 else:
-                    quotes.append(quote)
+                    quotes.append(
+                        replace(quote, received_at=when, price_changed_at=when)
+                    )
             self._quotes[sport] = quotes
             self._quote_at[sport] = when
             self._success_at = when
@@ -2798,7 +2817,9 @@ class GoldbetLiveSource:
             gen = self._sport_gen[sport]
             items = self._sport_items_locked(sport)
         when = self._now()
-        self._remember_quotes(sport, items, when, gen)
+        self._remember_quotes(
+            sport, items, when, gen, {event.event_id for event in sport_events}
+        )
         self._track_overview_events(sport, sport_events, when)
         return True
 
@@ -3112,7 +3133,9 @@ class GoldbetLiveSource:
                 self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
                 gen = self._sport_gen[sport]
                 sport_items = self._sport_items_locked(sport)
-            self._remember_quotes(sport, sport_items, self._now(), gen)
+            self._remember_quotes(
+                sport, sport_items, self._now(), gen, {event.event_id}
+            )
             ok_count += 1
         self._set_detail_diag(
             jobs=len(jobs),
@@ -3341,7 +3364,9 @@ class GoldbetLiveSource:
             self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
             gen = self._sport_gen[sport]
             sport_items = self._sport_items_locked(sport)
-        self._remember_quotes(sport, sport_items, self._now(), gen)
+        self._remember_quotes(
+            sport, sport_items, self._now(), gen, {event.event_id}
+        )
         quotes = parse_goldbet({"ok": True, "items": items}, self._now()).quotes
         return entry, len({(quote.market, quote.period) for quote in quotes})
 
@@ -3404,7 +3429,12 @@ class GoldbetLiveSource:
                 self._sport_gen[sport] = self._sport_gen.get(sport, 0) + 1
                 gen = self._sport_gen[sport]
                 items = self._sport_items_locked(sport)
-            self._remember_quotes(sport, items, when, gen)
+                confirmed = {
+                    event_id
+                    for event_id, event in self._events.items()
+                    if event.sport == sport
+                }
+            self._remember_quotes(sport, items, when, gen, confirmed)
 
     def _remember_miss(self) -> None:
         now = self._now()
